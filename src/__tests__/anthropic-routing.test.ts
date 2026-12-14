@@ -145,7 +145,7 @@ describe("production Anthropic routing middleware", () => {
         type: "error",
         error: {
           type: "rate_limit_error",
-          message: "All available accounts are at their limit for the requested model; the first one frees up in 3s",
+          message: "All available accounts are paused for the requested model (limit reached or overloaded); the first one frees up in 3s",
         },
       });
       expect(localFailure).toHaveBeenCalledTimes(1);
@@ -194,7 +194,7 @@ describe("production Anthropic routing middleware", () => {
       expect(response.headers["retry-after"]).toBeUndefined();
       expect(JSON.parse(response.body).error).toEqual({
         type: "rate_limit_error",
-        message: "All available accounts are at their limit for the requested model",
+        message: "All available accounts are paused for the requested model (limit reached or overloaded)",
       });
       expect(forwarded).not.toHaveBeenCalled();
       expect(sessionRouter.getBindingCount()).toBe(0);
@@ -483,18 +483,18 @@ describe("sendAnthropicNoEligibleResponse", () => {
     expect(minutes.status).toBe(429);
     expect(minutes.headers["Retry-After"]).toBe("720");
     expect(minutes.body.error.message).toBe(
-      "All available accounts are at their limit for the requested model; the first one frees up in 12m",
+      "All available accounts are paused for the requested model (limit reached or overloaded); the first one frees up in 12m",
     );
 
     const hours = capture(new NoEligibleAccountError("rate_limited", 2, now + (2 * 60 + 13) * 60_000), now);
     expect(hours.body.error.message).toBe(
-      "All available accounts are at their limit for the requested model; the first one frees up in 2h 13m",
+      "All available accounts are paused for the requested model (limit reached or overloaded); the first one frees up in 2h 13m",
     );
 
     const due = capture(new NoEligibleAccountError("rate_limited", 1, now - 1), now);
     expect(due.headers["Retry-After"]).toBe("0");
     expect(due.body.error.message).toBe(
-      "All available accounts are at their limit for the requested model; the first one frees up in a moment",
+      "All available accounts are paused for the requested model (limit reached or overloaded); the first one frees up in a moment",
     );
   });
 

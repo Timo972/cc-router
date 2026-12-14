@@ -15,7 +15,8 @@ export function describeRateLimitActivity(log: ActivityLog): string | undefined 
   // space-separated flags such as `client-cancelled`.
   const [code = "", ...flags] = (log.details ?? "").split(" ");
   const segments = code.split(":");
-  if (segments[0] === "no-eligible") return "every available account is at its limit";
+  // A local rejection covers every cooldown, a 529 overload included.
+  if (segments[0] === "no-eligible") return "every available account is paused (limit or overload)";
 
   const limited = segments.indexOf("rate-limited");
   const tail = limited === -1 ? [] : segments.slice(limited + 1);

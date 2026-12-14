@@ -104,7 +104,7 @@ describe("describeRateLimitActivity", () => {
       accountId: "proxy",
       statusCode: 429,
       details: "no-eligible:rate-limited",
-    })).toBe("every available account is at its limit");
+    })).toBe("every available account is paused (limit or overload)");
   });
 
   it("leaves every other status alone", () => {

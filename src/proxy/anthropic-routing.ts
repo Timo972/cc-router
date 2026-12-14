@@ -64,8 +64,10 @@ export interface AnthropicRoutingMiddlewareOptions {
 
 const NO_ELIGIBLE_ACCOUNT_MESSAGE =
   "All configured accounts are unavailable for the requested model";
+// "rate_limited" covers every cooldown, including the short one a 529
+// overload sets, so the text names both causes instead of claiming a limit.
 const ALL_LIMITED_MESSAGE =
-  "All available accounts are at their limit for the requested model";
+  "All available accounts are paused for the requested model (limit reached or overloaded)";
 
 /** Short wait for a client-facing message: `45s`, `12m`, `2h 13m`. */
 function formatWait(seconds: number): string {
@@ -82,8 +84,8 @@ export function sendAnthropicNoEligibleResponse(
   now: number,
 ): void {
   if (error.reason === "rate_limited") {
-    // Says that the accounts hit their limit, and when the first one frees
-    // up, so the client shows more than a bare 429. Account ids stay out of
+    // Says that the accounts are paused, and when the first one frees up,
+    // so the client shows more than a bare 429. Account ids stay out of
     // the body: a shared router should not reveal them to its callers.
     let message = ALL_LIMITED_MESSAGE;
     if (error.retryAtMs !== undefined) {
