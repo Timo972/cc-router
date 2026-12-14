@@ -4,7 +4,7 @@ import { join, resolve, win32 } from "path";
 import { createRequire } from "module";
 import chalk from "chalk";
 import { CONFIG_DIR } from "../config/paths.js";
-import { removePid } from "../daemon/pid.js";
+import { removePid, managesPidFile } from "../daemon/pid.js";
 
 // Single source of truth for the published package name: CLI hints that tell a
 // user what to install must never drift from what self-update actually pulls.
@@ -174,6 +174,18 @@ export function detectInstallManager(scriptPath: string): InstallManager {
   return scriptPath.split(/[\\/]/).includes(".pnpm") ? "pnpm" : "npm";
 }
 
+/**
+ * Whether this process may install an update for itself. The background
+ * daemon and the launchd/systemd service run the versioned pnpm store path
+ * (`.pnpm/@timo972+cc-router@<version>/...`), which `pnpm add -g` replaces, so
+ * their restart after the update could start a folder that no longer exists.
+ * A pnpm install is updated from the terminal instead: the next
+ * `cc-router start` points the daemon or service at the new version.
+ */
+export function mayUpdateInPlace(manager: InstallManager, env: NodeJS.ProcessEnv): boolean {
+  return manager !== "pnpm" || !managesPidFile(env);
+}
+
 /** The command a user can run themselves to update this install. */
 export function manualUpdateCommand(
   version: string,
@@ -235,6 +247,12 @@ export async function performUpdate(targetVersion: string): Promise<boolean> {
 
   const scriptPath = currentScriptPath();
   const manager = detectInstallManager(scriptPath);
+  if (!mayUpdateInPlace(manager, process.env)) {
+    console.log(chalk.yellow(`v${targetVersion} is available, but a pnpm install is not updated in the background.`));
+    console.log(chalk.yellow(`  Update from a terminal: ${manualUpdateCommand(targetVersion, manager)}`));
+    console.log(chalk.yellow("  then: cc-router stop && cc-router start"));
+    return false;
+  }
   const prefix = manager === "npm" ? detectInstallPrefix() : "";
   const command = resolveUpdateCommand(targetVersion, {
     platform: process.platform,

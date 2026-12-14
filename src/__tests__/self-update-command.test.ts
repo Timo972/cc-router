@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   detectInstallManager,
   manualUpdateCommand,
+  mayUpdateInPlace,
   resolveUpdateCommand,
   type UpdateEnvironment,
 } from "../utils/self-update.js";
@@ -35,6 +36,11 @@ describe("detectInstallManager", () => {
   it("recognises a pnpm global install by its .pnpm store folder", () => {
     expect(detectInstallManager(PNPM_SCRIPT_POSIX)).toBe("pnpm");
     expect(detectInstallManager(PNPM_SCRIPT_WIN)).toBe("pnpm");
+    expect(
+      detectInstallManager(
+        "/Users/u/Library/pnpm/global/5/.pnpm/@timo972+cc-router@1.2.2/node_modules/@timo972/cc-router/dist/cli/index.js",
+      ),
+    ).toBe("pnpm");
   });
 
   it("treats everything else as npm", () => {
@@ -115,6 +121,21 @@ describe("resolveUpdateCommand on Windows", () => {
       env({ ...win, scriptPath: PNPM_SCRIPT_WIN, pathEnv: NPM_GLOBAL_WIN, files: [`${NPM_GLOBAL_WIN}\\pnpm.cmd`] }),
     );
     expect(result).toBeNull();
+  });
+});
+
+describe("mayUpdateInPlace", () => {
+  // A daemon or a launchd/systemd service starts the versioned pnpm store path,
+  // which `pnpm add -g` replaces: restarting it after the update would fail.
+  it("leaves a pnpm install alone in the background daemon and the service", () => {
+    expect(mayUpdateInPlace("pnpm", { CC_ROUTER_DAEMON: "1" })).toBe(false);
+    expect(mayUpdateInPlace("pnpm", { CC_ROUTER_SERVICE: "1" })).toBe(false);
+  });
+
+  it("updates a pnpm install from the terminal, and npm installs everywhere", () => {
+    expect(mayUpdateInPlace("pnpm", {})).toBe(true);
+    expect(mayUpdateInPlace("npm", { CC_ROUTER_DAEMON: "1" })).toBe(true);
+    expect(mayUpdateInPlace("npm", { CC_ROUTER_SERVICE: "1" })).toBe(true);
   });
 });
 
