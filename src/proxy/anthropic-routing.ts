@@ -64,6 +64,17 @@ export interface AnthropicRoutingMiddlewareOptions {
 
 const NO_ELIGIBLE_ACCOUNT_MESSAGE =
   "All configured accounts are unavailable for the requested model";
+const ALL_LIMITED_MESSAGE =
+  "All available accounts are at their limit for the requested model";
+
+/** Short wait for a client-facing message: `45s`, `12m`, `2h 13m`. */
+function formatWait(seconds: number): string {
+  if (seconds <= 0) return "a moment";
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
 
 export function sendAnthropicNoEligibleResponse(
   error: NoEligibleAccountError,
@@ -71,15 +82,20 @@ export function sendAnthropicNoEligibleResponse(
   now: number,
 ): void {
   if (error.reason === "rate_limited") {
+    // Says that the accounts hit their limit, and when the first one frees
+    // up, so the client shows more than a bare 429. Account ids stay out of
+    // the body: a shared router should not reveal them to its callers.
+    let message = ALL_LIMITED_MESSAGE;
     if (error.retryAtMs !== undefined) {
       const retryAfterSeconds = Math.max(0, Math.ceil((error.retryAtMs - now) / 1_000));
       response.setHeader("Retry-After", String(retryAfterSeconds));
+      message = `${ALL_LIMITED_MESSAGE}; the first one frees up in ${formatWait(retryAfterSeconds)}`;
     }
     response.status(429).json({
       type: "error",
       error: {
         type: "rate_limit_error",
-        message: NO_ELIGIBLE_ACCOUNT_MESSAGE,
+        message,
       },
     });
     return;
