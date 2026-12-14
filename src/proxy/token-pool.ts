@@ -375,6 +375,14 @@ export class TokenPool implements AccountPool<Account> {
    * Weak so an account removed while blocked is not retained.
    */
   private readonly globallyBlocked = new WeakSet<Account>();
+  /**
+   * Accounts already announced through `onCapBypass` during their current
+   * stretch past a user cap. Without it every request in a capped pool wrote
+   * its own error row. Cleared when the account is seen under its cap again,
+   * so the next stretch is announced afresh. Weak for the same reason as
+   * `globallyBlocked`.
+   */
+  private readonly capBypassAnnounced = new WeakSet<Account>();
   private currentIndex = 0;
   private nextAmbiguousCooldownToken = 1;
 
@@ -422,7 +430,7 @@ export class TokenPool implements AccountPool<Account> {
     if (hardEligible.length > 0) {
       const account = this.selectEligible(hardEligible, activeSessions, context);
       this.advanceCursor(account);
-      this.onCapBypass?.(account);
+      this.announceCapBypass(account);
       return this.createLease(account, true);
     }
 
@@ -438,13 +446,28 @@ export class TokenPool implements AccountPool<Account> {
     );
   }
 
-  /** Acquire a specific account for an existing sticky session. */
+  /**
+   * Acquire a specific account for an existing sticky session.
+   *
+   * An account past its user cap normally gives the session up so it can move
+   * to one with room. When no account has room, moving buys nothing: the
+   * session lands on another capped account, and since that choice follows
+   * load and utilization it keeps flipping as they move, each flip a full
+   * prompt-cache miss. The bound account then keeps the session for as long
+   * as nothing hard blocks it.
+   */
   tryAcquire(accountId: string, context?: RouteContext): AccountLease | null {
     const account = this.findById(accountId);
     if (!account) return null;
     this.refreshBlockingState(account);
-    if (this.hardBlock(account, context) || this.overUserCap(account)) return null;
-    return this.createLease(account, false);
+    if (this.hardBlock(account, context)) return null;
+    if (!this.overUserCap(account)) return this.createLease(account, false);
+    this.sweepExpiredCooldowns();
+    const anyWithinUserCaps = this.accounts.some(candidate =>
+      this.hardBlock(candidate, context) === null && !this.overUserCap(candidate));
+    if (anyWithinUserCaps) return null;
+    this.announceCapBypass(account);
+    return this.createLease(account, true);
   }
 
   isEligible(accountId: string, context?: RouteContext): boolean {
@@ -783,6 +806,17 @@ export class TokenPool implements AccountPool<Account> {
 
     if (this.accountGloballyBlocked(account)) this.globallyBlocked.add(account);
     else if (this.globallyBlocked.delete(account)) this.onCooldownExpired?.(account);
+
+    // A rolled-over window or a raised cap ends the account's stretch past
+    // its cap, so a later bypass onto it is news again.
+    if (!this.overUserCap(account)) this.capBypassAnnounced.delete(account);
+  }
+
+  /** Report a cap bypass once per account and stretch past its cap. */
+  private announceCapBypass(account: Account): void {
+    if (this.capBypassAnnounced.has(account)) return;
+    this.capBypassAnnounced.add(account);
+    this.onCapBypass?.(account);
   }
 
   /**
@@ -982,7 +1016,9 @@ export class TokenPool implements AccountPool<Account> {
   }
 
   /** Optional listener fired when a request is routed to a capped account
-   *  because every account in the pool was over its user-configured cap. */
+   *  because every account in the pool was over its user-configured cap.
+   *  Fires once per account until it drops back under its cap, not on every
+   *  request routed past it. */
   public onCapBypass?: (account: Account) => void;
 
   /** Optional listener fired when a rate-limited account's cooldown expires

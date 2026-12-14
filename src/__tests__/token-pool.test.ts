@@ -1209,6 +1209,46 @@ describe("TokenPool — user caps", () => {
     expect(bypassed).not.toBeNull();
     expect(bypassed!.id).toBe("a");
   });
+
+  it("announces a cap bypass once per stretch past the cap", () => {
+    const a = makeAccount("a");
+    a.sessionLimitPercent = 80;
+    a.rateLimits = { ...DEFAULT_RATE_LIMITS, fiveHourUtil: 0.9 };
+    const pool = new TokenPool([a]);
+    const bypassed: string[] = [];
+    pool.onCapBypass = (acct) => { bypassed.push(acct.id); };
+
+    pool.getNext();
+    pool.getNext();
+    pool.tryAcquire("a")?.release();
+    expect(bypassed).toEqual(["a"]);
+
+    // Back under the cap ends the stretch; going over again is news.
+    a.rateLimits.fiveHourUtil = 0.5;
+    pool.getNext();
+    a.rateLimits.fiveHourUtil = 0.95;
+    pool.getNext();
+    pool.getNext();
+    expect(bypassed).toEqual(["a", "a"]);
+  });
+
+  it("keeps a capped sticky account only while no account is within its caps", () => {
+    const a = makeAccount("a");
+    const b = makeAccount("b");
+    for (const account of [a, b]) {
+      account.sessionLimitPercent = 80;
+      account.rateLimits = { ...DEFAULT_RATE_LIMITS, fiveHourUtil: 0.9 };
+    }
+    const pool = new TokenPool([a, b]);
+
+    const kept = pool.tryAcquire("a");
+    expect(kept?.account).toBe(a);
+    expect(kept?.fallback).toBe(true);
+    kept?.release();
+
+    b.rateLimits.fiveHourUtil = 0.5;
+    expect(pool.tryAcquire("a")).toBeNull();
+  });
 });
 
 describe("renameAccount", () => {
