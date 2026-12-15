@@ -7,8 +7,19 @@ import type { Subscription, UsageAccount, UsageAggregate, UsageDelta, UsageObser
 import { endSubscription, setSubscription, validateSubscriptions } from "./subscriptions.js";
 
 const MAX_RECORD_BYTES = 64 * 1024;
-interface CompletedAttempt { attemptId: string; revision: number; fingerprint: string }
-interface State extends UsageSnapshot { completedAttempts: CompletedAttempt[] }
+/** How long a compacted attempt keeps its deduplication tombstone. Revisions come only from the
+ * in-process capture of the request that created the attempt and stop once it completes or settles,
+ * so a late duplicate can only follow its compaction closely; a day is a wide margin. A pruned
+ * attempt is rejected (see State.prunedThrough) instead of being counted a second time. */
+const COMPLETED_ATTEMPT_RETENTION_MS = 24 * 3600_000;
+/** compactedAt is the compaction time, or the attempt's own timestamp when that is later, so it
+ * bounds the attempt timestamp from above. Tombstones written before it existed have none. */
+interface CompletedAttempt { attemptId: string; revision: number; fingerprint: string; compactedAt?: string }
+interface State extends UsageSnapshot {
+  completedAttempts: CompletedAttempt[];
+  /** Latest compactedAt of a pruned tombstone: an unknown attempt at or before it may be one of them. */
+  prunedThrough?: string;
+}
 interface Indexes {
   accounts: Map<string, number>;
   aliases: Map<string, number>;
@@ -126,10 +137,11 @@ function ledgerEntry(value: unknown, aggregate: boolean): UsageDelta | UsageAggr
   return { ...entry, start, end };
 }
 function validateState(value: unknown): State {
-  const input = object(value, ["version", "trackingSince", "observations", "deltas", "aggregates", "accounts", "subscriptions", "warnings", "health", "completedAttempts", "gaps"]);
+  const input = object(value, ["version", "trackingSince", "observations", "deltas", "aggregates", "accounts", "subscriptions", "warnings", "health", "completedAttempts", "gaps", "prunedThrough"]);
   if (input.version !== 1) throw new Error("Invalid usage state version");
   const state = empty();
   if (input.trackingSince !== undefined) state.trackingSince = utcTimestamp(input.trackingSince);
+  if (input.prunedThrough !== undefined) state.prunedThrough = utcTimestamp(input.prunedThrough);
   for (const name of ["accounts", "observations", "deltas", "aggregates", "warnings", "completedAttempts"] as const) if (!Array.isArray(input[name])) throw new Error(`Invalid usage state ${name}`);
   state.accounts = (input.accounts as unknown[]).map(validateAccount);
   const keys = new Set<string>(); const aliases = new Set<string>();
@@ -156,10 +168,11 @@ function validateState(value: unknown): State {
     if (TOKEN_KEYS.some(key => sum[key] !== observation.tokens[key])) throw new Error("Invalid cumulative delta totals");
   }
   state.completedAttempts = (input.completedAttempts as unknown[]).map(entry => {
-    const record = object(entry, ["attemptId", "revision", "fingerprint"]);
+    const record = object(entry, ["attemptId", "revision", "fingerprint", "compactedAt"]);
     const attemptId = boundedString(record.attemptId, "attempt ID", 128);
     if (!Number.isSafeInteger(record.revision) || (record.revision as number) < 1 || typeof record.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(record.fingerprint) || attempts.has(attemptId)) throw new Error("Invalid completed attempt");
-    attempts.add(attemptId); return { attemptId, revision: record.revision as number, fingerprint: record.fingerprint };
+    attempts.add(attemptId);
+    return { attemptId, revision: record.revision as number, fingerprint: record.fingerprint, ...(record.compactedAt === undefined ? {} : { compactedAt: utcTimestamp(record.compactedAt) }) };
   });
   state.subscriptions = validateSubscriptions(input.subscriptions);
   for (const entry of state.subscriptions) accountFor(state, entry.accountKey, entry.provider);
@@ -186,6 +199,7 @@ function applyObservation(state: State, observation: UsageObservation, commit = 
   }
   const index = idx.observations.get(observation.attemptId) ?? -1;
   const prior = state.observations[index];
+  if (!prior && state.prunedThrough !== undefined && observation.ts <= state.prunedThrough) throw new Error("Attempt is too old to deduplicate against compacted history");
   if (prior) {
     if (prior.accountKey !== observation.accountKey || prior.provider !== observation.provider || prior.model !== observation.model) throw new Error("Attempt identity is immutable");
     if (JSON.stringify(prior.rates) !== JSON.stringify(observation.rates)) throw new Error("Attempt rates are immutable");
@@ -371,7 +385,7 @@ export class UsageStore {
     }
   }
   static read(directory: string): UsageSnapshot { return UsageStore.publicSnapshot(load(directory).state); }
-  private static publicSnapshot(state: State): UsageSnapshot { const { completedAttempts: _, ...snapshot } = state; return structuredClone(snapshot); }
+  private static publicSnapshot(state: State): UsageSnapshot { const { completedAttempts: _, prunedThrough: __, ...snapshot } = state; return structuredClone(snapshot); }
   snapshot(): UsageSnapshot { return UsageStore.publicSnapshot(this.state); }
   private assertWritable(): void {
     if (this.closed) throw new Error("Usage store is closed");
@@ -458,7 +472,11 @@ export class UsageStore {
     return structuredClone(next.filter(entry => entry.accountKey === account.key).sort((a,b) => a.from.localeCompare(b.from)).at(-1)!);
   }
   compact(): void {
-    this.assertWritable(); const next = structuredClone(this.state);
+    this.assertWritable();
+    const now = Date.now(); const stamp = new Date(now).toISOString(); const cutoff = new Date(now - COMPLETED_ATTEMPT_RETENTION_MS).toISOString();
+    // An empty journal means the published state already holds everything: rewrite it only to age out tombstones.
+    if (fs.fstatSync(this.fd!).size === 0 && !this.state.completedAttempts.some(entry => entry.compactedAt === undefined || entry.compactedAt < cutoff)) return;
+    const next = structuredClone(this.state);
     const completed = new Set(next.observations.filter(entry => entry.complete || entry.settled).map(entry => entry.attemptId));
     const groups = new Map<string, UsageAggregate>();
     const merge = (entry: UsageAggregate) => {
@@ -477,7 +495,13 @@ export class UsageStore {
       const hour = Math.floor(Date.parse(delta.ts) / 3600000) * 3600000;
       merge({ start: new Date(hour).toISOString(), end: new Date(hour + 3600000).toISOString(), accountKey: delta.accountKey, provider: delta.provider, model: delta.model, tokens: delta.tokens, ...(delta.rates ? { rates: delta.rates } : {}) });
     }
-    for (const observation of next.observations) if (observation.complete || observation.settled) next.completedAttempts.push({ attemptId: observation.attemptId, revision: observation.revision, fingerprint: fingerprint(observation) });
+    for (const observation of next.observations) if (observation.complete || observation.settled) next.completedAttempts.push({ attemptId: observation.attemptId, revision: observation.revision, fingerprint: fingerprint(observation), compactedAt: observation.ts > stamp ? observation.ts : stamp });
+    next.completedAttempts = next.completedAttempts.filter(entry => {
+      entry.compactedAt ??= stamp; // Older tombstones get one full window from their first rewrite.
+      if (entry.compactedAt >= cutoff) return true;
+      if (next.prunedThrough === undefined || entry.compactedAt > next.prunedThrough) next.prunedThrough = entry.compactedAt;
+      return false;
+    });
     next.observations = next.observations.filter(entry => !entry.complete && !entry.settled);
     next.deltas = next.deltas.filter(entry => !completed.has(entry.attemptId)); next.aggregates = [...groups.values()];
     const id = randomUUID(); const manifest: Manifest = { version: 1, state: `state-${id}.json`, journal: `journal-${id}.jsonl` };

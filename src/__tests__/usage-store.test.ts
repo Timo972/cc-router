@@ -299,3 +299,51 @@ it("compacts settled incomplete attempts while retaining provider-scoped daily c
     store.close(); expect(UsageStore.read(dir).gaps?.some(g => g.provider === "openai_subscription")).toBe(true);
   } finally { vi.useRealTimers(); }
 });
+
+function tombstones(dir: string): string[] {
+  const state = JSON.parse(readFileSync(join(dir, JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).state), "utf8"));
+  return state.completedAttempts.map((entry: { attemptId: string }) => entry.attemptId);
+}
+it("deduplicates a late duplicate inside the tombstone window and prunes older tombstones without counting them again", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-03-01T00:00:00.000Z")); const dir = directory(); let store = open(dir);
+    const old = observation(store, { attemptId: "old", complete: true, ts: "2026-03-01T00:00:00.000Z" });
+    store.observe(old); store.compact();
+    vi.setSystemTime(new Date("2026-03-01T23:00:00.000Z"));
+    const recent = { ...old, attemptId: "recent", ts: "2026-03-01T23:00:00.000Z" };
+    store.observe(recent); store.compact();
+    store.observe(old); expect(tokenSum(store)).toBe(80);
+    vi.setSystemTime(new Date("2026-03-02T00:00:00.001Z")); store.compact();
+    expect(tombstones(dir)).toEqual(["recent"]);
+    store.observe(recent);
+    expect(() => store.observe(old)).toThrow(/too old|deduplicat/i);
+    expect(tokenSum(store)).toBe(80); expect(store.snapshot().health.status).toBe("ok");
+    store.close(); store = open(dir);
+    expect(() => store.observe(old)).toThrow(/too old|deduplicat/i);
+    store.observe({ ...old, attemptId: "new", ts: "2026-03-02T00:00:00.001Z" }); expect(tokenSum(store)).toBe(120);
+  } finally { vi.useRealTimers(); }
+});
+it("reads tombstones written before they carried a compaction time and ages them from the next compaction", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-03-01T00:00:00.000Z")); const dir = directory(); let store = open(dir);
+    const done = observation(store, { complete: true }); store.observe(done); store.compact(); store.close();
+    const path = join(dir, JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).state); const state = JSON.parse(readFileSync(path, "utf8"));
+    for (const entry of state.completedAttempts) delete entry.compactedAt;
+    writeFileSync(path, JSON.stringify(state));
+    vi.setSystemTime(new Date("2026-03-05T00:00:00.000Z")); store = open(dir); store.compact();
+    expect(tombstones(dir)).toEqual(["a"]); store.observe(done); expect(tokenSum(store)).toBe(40);
+    vi.setSystemTime(new Date("2026-03-06T00:00:00.001Z")); store.compact(); expect(tombstones(dir)).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+it("skips compaction when nothing changed since the last one", () => {
+  const dir = directory(); const store = open(dir); store.observe(observation(store, { complete: true })); store.compact();
+  const manifest = readFileSync(join(dir, "manifest.json"), "utf8"); const files = readdirSync(dir).sort();
+  const clone = vi.spyOn(globalThis, "structuredClone"); const create = vi.spyOn(fs, "openSync");
+  try { store.compact(); store.compact(); expect(clone).not.toHaveBeenCalled(); expect(create).not.toHaveBeenCalled(); }
+  finally { clone.mockRestore(); create.mockRestore(); }
+  expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe(manifest); expect(readdirSync(dir).sort()).toEqual(files);
+  store.observe(observation(store, { attemptId: "next", complete: true })); store.compact();
+  expect(readFileSync(join(dir, "manifest.json"), "utf8")).not.toBe(manifest); expect(tokenSum(store)).toBe(80);
+});
