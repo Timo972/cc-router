@@ -42,6 +42,25 @@ export function describePortInUse(port: number, pids: number[]): string[] {
   ];
 }
 
+/**
+ * Lines explaining any other listen failure (EACCES, EADDRNOTAVAIL, ...). The
+ * proxy exits 1 after them: before, the error was rethrown, and the process
+ * lived on without a listener but with the accounts lock and the PID file.
+ */
+export function describeListenError(host: string, port: number, error: unknown): string[] {
+  const code = (error as NodeJS.ErrnoException).code ?? "unknown error";
+  const lines = [`✗ Cannot listen on ${host}:${port} (${code}): ${(error as Error).message}`];
+  if (code === "EADDRNOTAVAIL") {
+    lines.push(`  ${host} is not an address of this machine. Fix or unset HOST.`);
+  } else if (code === "EACCES") {
+    lines.push("  The port is reserved or needs more privileges. Use --port <port> to pick another one.");
+    lines.push("  On Windows, list reserved ranges with: netsh interface ipv4 show excludedportrange protocol=tcp");
+  } else {
+    lines.push("  Check HOST and --port, then start again.");
+  }
+  return lines;
+}
+
 /** How long a busy-port start may spend naming the listener before it exits. */
 export const PORT_HOLDER_LOOKUP_MS = 1_000;
 

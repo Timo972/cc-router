@@ -39,7 +39,7 @@ import { PROXY_PORT, LITELLM_URL, ACCOUNTS_PATH } from "../config/paths.js";
 import { loadGrokHealthSnapshots, type GrokAccountSnapshot } from "../providers/xai/overview.js";
 import { writePid, removePid, managesPidFile } from "../daemon/pid.js";
 import { acquireInstanceLock } from "../daemon/instance-lock.js";
-import { describeInstanceConflict, describePortInUse, portHoldersWithin, startupConflictExitCode } from "../daemon/startup-conflict.js";
+import { describeInstanceConflict, describeListenError, describePortInUse, portHoldersWithin, startupConflictExitCode } from "../daemon/startup-conflict.js";
 import { listListeningPids } from "../daemon/launcher.js";
 import { registerShutdownRoute, shutdownSignals } from "../daemon/shutdown.js";
 import type { Account, AccountRateLimits, AccountRecord } from "./types.js";
@@ -2087,7 +2087,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       for (const line of rest) console.error(chalk.yellow(line));
       process.exit(startupConflictExitCode());
     }
-    throw error;
+    // Every other code ends here too. Rethrown, it became an unhandled
+    // rejection, and the refresh loop kept a process alive that held the lock
+    // and the PID file without serving anything. Exit 1 lets launchd/systemd
+    // retry, which cures a HOST that was not up yet at boot.
+    const [first, ...rest] = describeListenError(bindAddresses[0]!, port, error);
+    console.error(chalk.red(`\n${first}`));
+    for (const line of rest) console.error(chalk.yellow(line));
+    process.exit(1);
   }
 
   // Secondary loopback binds must not block startup. A host without IPv6
