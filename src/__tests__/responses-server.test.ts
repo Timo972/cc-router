@@ -394,24 +394,28 @@ describe("mountResponsesRoutes", () => {
   });
 
   it("streams upstream Responses SSE chunks without waiting for the full body", async () => {
-    const timers: ReturnType<typeof setTimeout>[] = [];
+    // The upstream sends its first event and then holds the rest of the
+    // stream until the test has read that event. A proxy that buffers the
+    // body, or holds the headers until the body ends, can never deliver it,
+    // so the exchange deadlocks. The guard only turns that hang into a
+    // failure; nothing races the cold first request against a short timer.
+    const firstChunkRead = deferred<void>();
+    let upstreamCancelled = false;
     const forward: ForwardOpenAI = async () => new Response(
       new ReadableStream({
         start(controller) {
           const encoder = new TextEncoder();
           controller.enqueue(encoder.encode("data: {\"type\":\"response.created\"}\n\n"));
-          // The test asserts on the first chunk and returns, so the relay
-          // cancels this reader while the timer is still pending. Enqueuing
-          // into a cancelled controller throws, so stop producing — as a real
-          // upstream body does when its consumer goes away.
-          const pending = setTimeout(() => {
+          void firstChunkRead.promise.then(() => {
+            // Enqueuing into a cancelled controller throws, so stop producing
+            // once the consumer has gone away, as a real upstream body does.
+            if (upstreamCancelled) return;
             controller.enqueue(encoder.encode("data: {\"type\":\"response.completed\"}\n\n"));
             controller.close();
-          }, 100);
-          timers.push(pending);
+          });
         },
         cancel() {
-          for (const timer of timers.splice(0)) clearTimeout(timer);
+          upstreamCancelled = true;
         },
       }) as BodyInit,
       {
@@ -422,28 +426,40 @@ describe("mountResponsesRoutes", () => {
     const { app } = mountWithPool([makeRuntimeAccount("openai-victor")], forward);
 
     await withServer(app, async baseUrl => {
-      const res = await Promise.race([
-        fetch(`${baseUrl}/v1/responses`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model: "openai/gpt-5.5", input: [], stream: true }),
+      let guard: ReturnType<typeof setTimeout> | undefined;
+      const { reader, firstChunk } = await Promise.race([
+        (async () => {
+          const res = await fetch(`${baseUrl}/v1/responses`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ model: "openai/gpt-5.5", input: [], stream: true }),
+          });
+          expect(res.status).toBe(200);
+          expect(res.headers.get("content-type")).toContain("text/event-stream");
+          const reader = res.body?.getReader();
+          if (!reader) throw new Error("response body is missing");
+          return { reader, firstChunk: await reader.read() };
+        })(),
+        new Promise<never>((_, reject) => {
+          guard = setTimeout(() => {
+            // Release the upstream so a buffering proxy can finish and the
+            // server can close; the test still fails with this error.
+            firstChunkRead.resolve();
+            reject(new Error("the first chunk never arrived: the proxy buffered the stream"));
+          }, 5_000);
         }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("response headers were buffered")), 50)),
-      ]);
-
-      expect(res.status).toBe(200);
-      expect(res.headers.get("content-type")).toContain("text/event-stream");
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("response body is missing");
-
-      const firstChunk = await Promise.race([
-        reader.read(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("first chunk was buffered")), 50)),
-      ]);
+      ]).finally(() => clearTimeout(guard));
       expect(new TextDecoder().decode(firstChunk.value)).toContain("response.created");
-      await reader.cancel();
+
+      firstChunkRead.resolve();
+      const decoder = new TextDecoder();
+      let rest = "";
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        rest += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(rest).toContain("response.completed");
     });
-  });
+  }, 15_000);
 
   it("warns on an explicit max_output_tokens, then forwards and reconciles", async () => {
     const forward = vi.fn().mockResolvedValue(
