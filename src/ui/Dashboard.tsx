@@ -842,14 +842,18 @@ export interface DashboardProps {
   onIntent?: (intent: DashboardIntent) => void;
 }
 
+/** Why the last health poll failed. `secretRejected`: the router answered
+ *  but withheld account data, so it is running and refused the token. */
+interface ConnectError { message: string; secretRejected?: boolean }
+
 export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps) {
   const { exit } = useApp();
   const [data, setData] = useState<HealthData | null>(null);
-  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connectError, setConnectError] = useState<ConnectError | null>(null);
   const [lastUpdate, setLastUpdate] = useState<number>(0);
   const [retryCount, setRetryCount] = useState(0);
-  // LiveDashboard unmounts on a health-poll failure. Redemption ownership and
-  // retry IDs must survive that transition, not just a change in focus.
+  // Held above LiveDashboard so redemption ownership and retry IDs never
+  // depend on it staying mounted, not just across a change in focus.
   const resetSession = useRef<ResetSession>({ inFlight: false, pendingIds: new Map() });
 
   const resolvedBase = baseUrl
@@ -865,9 +869,10 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
     [resolvedBase, authToken],
   );
 
-  // Only q to quit when no live data yet (no mode to cancel)
+  // Until the first poll lands, the connecting or error screen is all there
+  // is (no mode to cancel), so q and Esc quit; LiveDashboard has its own keys.
   useInput((input, key) => {
-    if (!data && (input === "q" || key.escape)) exit();
+    if (!data && (input === "q" || key.escape)) { onIntent?.({ kind: "quit" }); exit(); }
   });
 
   // Live Grok plan name / code-access, refreshed on a slow cadence and merged
@@ -908,16 +913,28 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
         });
         if (cancelled) return;
         if (res.ok) {
-          setData(mergeGrokIntoHealth(await res.json() as HealthData, grokSnapshotsRef.current));
+          const body = await res.json() as { accounts?: unknown } | null;
+          if (cancelled) return;
+          // With a proxySecret set, health answers a wrong or missing secret
+          // with only `{ status }`: the router is up and refused the token.
+          // Used as health data, that body threw, and the catch below then
+          // reported a running router as unreachable.
+          if (!Array.isArray(body?.accounts)) {
+            setConnectError({ message: `${resolvedBase} answered but rejected the secret`, secretRejected: true });
+            setRetryCount(n => n + 1);
+            return;
+          }
+          setData(mergeGrokIntoHealth(body as HealthData, grokSnapshotsRef.current));
           setConnectError(null);
           setLastUpdate(Date.now());
           setRetryCount(0);
         } else {
-          setConnectError(`Proxy returned HTTP ${res.status}`);
+          setConnectError({ message: `Proxy returned HTTP ${res.status}` });
+          setRetryCount(n => n + 1);
         }
       } catch {
         if (cancelled) return;
-        setConnectError(`Cannot connect to ${resolvedBase}`);
+        setConnectError({ message: `Cannot connect to ${resolvedBase}` });
         setRetryCount(n => n + 1);
       }
     };
@@ -933,11 +950,14 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
     await pollRef.current();
   }, [refreshGrokSnapshots]);
 
-  if (connectError) {
-    return <ErrorScreen error={connectError} port={port} retries={retryCount} />;
-  }
-
+  // The error screen is only for a dashboard that never connected. After the
+  // first poll, a failed or slow one keeps LiveDashboard mounted on the last
+  // data with a "disconnected" line: remounting it reset focus, compact view,
+  // the models panel, scroll positions, typed caps and open confirmations.
   if (!data) {
+    if (connectError) {
+      return <ErrorScreen error={connectError} baseUrl={resolvedBase} retries={retryCount} />;
+    }
     return (
       <Box flexDirection="column" marginTop={1}>
         <Text color="yellow">⠋ Connecting to {resolvedBase}...</Text>
@@ -956,19 +976,38 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
       onIntent={onIntent}
       onRefreshAll={refreshLocalViews}
       resetSession={resetSession.current}
+      connectError={connectError}
+      retries={retryCount}
     />
   );
 }
 
 // ─── Error screen ─────────────────────────────────────────────────────────────
 
-function ErrorScreen({ error, port, retries }: { error: string; port: number; retries: number }) {
+function ErrorScreen({ error, baseUrl, retries }: { error: ConnectError; baseUrl: string; retries: number }) {
   return (
     <Box flexDirection="column" marginY={1} marginX={2}>
-      <Text color="red" bold>✗ {error}</Text>
+      <Text color="red" bold>✗ {error.message}</Text>
       <Box marginTop={1} flexDirection="column">
-        <Text color="yellow">Is the proxy running? Start it with:</Text>
-        <Text color="cyan">  cc-router start</Text>
+        {!error.secretRejected ? (
+          <>
+            <Text color="yellow">Is the proxy running? Start it with:</Text>
+            <Text color="cyan">  cc-router start</Text>
+          </>
+        ) : LOCAL_TARGET_RE.test(baseUrl) ? (
+          // The dashboard just read the current secret from config, so the
+          // daemon is the one still holding an old one.
+          <>
+            <Text color="yellow">It only shows account data to a caller with its current secret.</Text>
+            <Text color="yellow">After configure --generate-password or --set-password, restart the daemon:</Text>
+            <Text color="cyan">  cc-router stop --keep-config && cc-router start</Text>
+          </>
+        ) : (
+          <>
+            <Text color="yellow">It only shows account data to a caller with its current secret.</Text>
+            <Text color="yellow">Check client.remoteSecret: run cc-router client connect again with the router's secret.</Text>
+          </>
+        )}
       </Box>
       <Box marginTop={1}>
         <Text color="gray">Retrying every {POLL_INTERVAL_MS / 1000}s</Text>
@@ -982,13 +1021,17 @@ function ErrorScreen({ error, port, retries }: { error: string; port: number; re
 // ─── Live dashboard ───────────────────────────────────────────────────────────
 
 function LiveDashboard({
-  data, port, baseUrl, lastUpdate, api, modelsApi, onIntent, onRefreshAll, resetSession,
+  data, port, baseUrl, lastUpdate, api, modelsApi, onIntent, onRefreshAll, resetSession, connectError = null, retries = 0,
 }: {
   data: HealthData; port: number; baseUrl: string; lastUpdate: number;
   api: AccountsApi; modelsApi: ModelsApi; onIntent?: (intent: DashboardIntent) => void;
   /** Re-read dashboard-side state (Grok snapshots, health) after a server reload. */
   onRefreshAll?: () => Promise<void>;
   resetSession: ResetSession;
+  /** Set while polls fail after the first success: `data` is the last good poll. */
+  connectError?: ConnectError | null;
+  /** Failed polls in a row. */
+  retries?: number;
 }) {
   // Private identity comes only from the authenticated account endpoint, never health.
   const [accountInfo, setAccountInfo] = useState<Record<string, AccountInfo | undefined>>({});
@@ -1832,6 +1875,16 @@ function LiveDashboard({
         <Box paddingLeft={2}>
           <Text color="red" bold>{`Disable all ${providerTarget.count} ${providerTarget.label} accounts?  [y] yes  [n/Esc] cancel`}</Text>
         </Box>
+      )}
+
+      {/* The live view outlives a failed poll; this line says that what is
+          shown is the last good data, and why the next poll may fail too. */}
+      {connectError && (
+        <Text color="red" wrap="truncate-end">
+          {` ✗ disconnected, retrying (${retries}): ${connectError.message}`}
+          {connectError.secretRejected ? " · if the password changed, quit and reopen cc-router status" : ""}
+          {` · data from ${Math.max(0, Math.round((Date.now() - lastUpdate) / 1000))}s ago`}
+        </Text>
       )}
 
       {/* A daemon left running by a service manager can be a different build

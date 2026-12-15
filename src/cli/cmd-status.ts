@@ -72,7 +72,9 @@ export function registerStatus(program: Command): void {
 }
 
 async function jsonOutput(port: number): Promise<void> {
-  const { healthUrl, headers } = resolveStatusTarget(port);
+  const { baseUrl, healthUrl, headers } = resolveStatusTarget(port);
+  // Reported after the try, so this exit is not caught as a connect failure.
+  let secretRejected = false;
   try {
     const res = await fetch(healthUrl, {
       headers,
@@ -94,8 +96,15 @@ async function jsonOutput(port: number): Promise<void> {
         };
       };
     };
-    const grokSnapshots = await loadGrokHealthSnapshotsWithSubscription();
-    console.log(JSON.stringify(mergeGrokIntoHealth(health, grokSnapshots), null, 2));
+    // With a proxySecret set, health answers a wrong or missing secret with
+    // only `{ status }`: the router runs and refused the token. Merging that
+    // body threw, and the catch reported the router as unreachable.
+    if (!Array.isArray(health?.accounts)) {
+      secretRejected = true;
+    } else {
+      const grokSnapshots = await loadGrokHealthSnapshotsWithSubscription();
+      console.log(JSON.stringify(mergeGrokIntoHealth(health, grokSnapshots), null, 2));
+    }
   } catch {
     console.error(chalk.red(`Cannot connect to proxy at ${healthUrl}`));
     const cfg = readConfig();
@@ -104,6 +113,13 @@ async function jsonOutput(port: number): Promise<void> {
     } else {
       console.error(chalk.gray("Is it running? Start with: cc-router start"));
     }
+    process.exit(1);
+  }
+  if (secretRejected) {
+    console.error(chalk.red(`${baseUrl} answered but rejected the secret`));
+    console.error(chalk.gray(readConfig().client
+      ? "Check client.remoteSecret: run cc-router client connect again with the router's secret."
+      : "After configure --generate-password or --set-password, restart the daemon: cc-router stop --keep-config && cc-router start"));
     process.exit(1);
   }
 }
