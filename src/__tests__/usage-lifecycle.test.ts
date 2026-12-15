@@ -100,6 +100,18 @@ it("persists credentials when a pending usage transition cannot be resolved, kee
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(after); expect(warn).toHaveBeenCalledOnce();
   expect(readFileSync(join(usage, "account-transition.json"), "utf8")).toBe(pending); expect(UsageStore.read(usage).accounts[0]?.alias).toBe("old");
 });
+it.each([false, true])("saves the rotated token of a hand-edited account id the usage store rejects (usage directory: %s)", async withUsage => {
+  const { mkdirSync } = await import("node:fs"); const dir = mkdtempSync(join(tmpdir(), "usage-raw-id-")); dirs.push(dir);
+  const file = join(dir, "accounts.json"); if (withUsage) mkdirSync(usageDirectoryForAccounts(file));
+  const stored = [{ id: "work ", provider: "anthropic_subscription", accessToken: "old-token" }]; writeFileSync(file, JSON.stringify(stored));
+  const rotated = [{ ...stored[0]!, accessToken: "new-token" }];
+  coordinateAccountWrite(file, stored, rotated, () => writeFileSync(file, JSON.stringify(rotated)));
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(rotated);
+  // An identity change next to the bad id is saved too; only its usage bookkeeping is skipped.
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); const added = [...rotated, { id: "home", provider: "anthropic_subscription", accessToken: "home-token" }];
+  coordinateAccountWrite(file, rotated, added, () => writeFileSync(file, JSON.stringify(added)));
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(added); expect(warn).toHaveBeenCalledTimes(withUsage ? 1 : 0);
+});
 it("startup recovers pending rename before reconciling aliases without inventing a new identity", async () => {
   const { startUsageRuntime } = await import("../usage/runtime.js");
   const { usage, store } = fixture(); const key = store.snapshot().accounts[0]!.key; store.setSubscription("old", 20, "2026-01-01");
