@@ -12,7 +12,7 @@ This is **opt-in** — the setup wizard asks whether you want it.
 ## Requirements
 
 - **mitmproxy ≥ 10.1.5** (macOS, Windows) or **≥ 11.1** (Linux — requires kernel ≥ 6.8)
-- Admin access to install the mitmproxy CA certificate
+- Permission to trust the mitmproxy CA certificate: an admin password on macOS and Linux, a confirmation dialog on Windows (the CA goes into the current user's store there)
 - On macOS: one-time manual approval of mitmproxy's Network Extension in System Settings
 
 ## Installing mitmproxy
@@ -36,7 +36,7 @@ about Claude Desktop. The wizard will:
 
 1. Check that mitmproxy is installed
 2. Generate the mitmproxy CA certificate (if not already present)
-3. Install the CA into the OS trust store (requires sudo/admin)
+3. Install the CA into the OS trust store (sudo on macOS and Linux, a confirmation on Windows)
 4. Write the redirect addon to `~/.cc-router/interceptor/addon.py`
 5. On macOS, prompt you to approve the Network Extension
 

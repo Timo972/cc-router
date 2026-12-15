@@ -77,6 +77,8 @@ vi.mock("../interceptor/mitmproxy-manager.js", () => ({
   }),
   uninstallInterceptorService: vi.fn(async () => undefined),
   isInterceptorServiceInstalled: vi.fn(() => false),
+  caTrustPrivilegeNote: vi.fn(() => "asks for your admin password"),
+  manualCaInstallCommand: vi.fn(() => []),
 }));
 
 import * as fs from "node:fs";

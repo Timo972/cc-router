@@ -97,6 +97,7 @@ import {
   createAnthropicRoutingMiddleware,
 } from "./anthropic-routing.js";
 import { createAllowanceView } from "./allowance.js";
+import { createRequestGuard, stripProxySecretHeaders } from "./request-guard.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts } from "../config/manager.js";
@@ -829,6 +830,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     const presentedBuf = Buffer.from(presented, "utf-8");
     return presentedBuf.length === secretBuf.length && timingSafeEqual(presentedBuf, secretBuf);
   };
+
+  // DNS-rebinding and cross-site request guard; runs before everything else.
+  // Without a secret only loopback Host names are served; /cc-router/* never
+  // serves cross-site browser requests. See ./request-guard.ts.
+  app.use(createRequestGuard({ secretConfigured: Boolean(secretBuf), allowedHosts: initialConfig.allowedHosts }));
 
   if (secretBuf) {
     app.use((req, res, next) => {
@@ -1962,10 +1968,19 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     next();
   }, proxy);
 
-  // ─── Catch-all — forward everything else (LiteLLM UI, /v1/models, etc.) ──
+  // /cc-router/* is cc-router's own namespace: a path no route above handled
+  // is a 404 here, never a request for the upstream.
+  app.all(/^\/cc-router(\/|$)/i, (_req, res) => {
+    res.status(404).json({ error: "Not found" });
+  });
+
+  // ─── Catch-all: forward everything else (LiteLLM UI, /v1/models, etc.) ──
+  // The proxy secret authenticates the client to cc-router only; it must never
+  // reach api.anthropic.com or LiteLLM with a request forwarded unchanged.
   app.use("/", createProxyMiddleware<Request, ServerResponse>({
     target,
     changeOrigin: true,
+    on: { proxyReq: proxyReq => stripProxySecretHeaders(proxyReq, secretMatches) },
   }));
   // Last: body-parser and handler errors answer JSON, never the HTML stack page.
   app.use(createJsonErrorMiddleware());

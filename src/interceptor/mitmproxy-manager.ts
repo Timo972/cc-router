@@ -11,12 +11,13 @@
  *   Linux  → eBPF (requires kernel ≥ 6.8)
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from "fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
+import { fileURLToPath } from "url";
 import os from "os";
 import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
-import { isMacos, isWindows, detectPlatform } from "../utils/platform.js";
+import { isMacos, isWindows, detectPlatform, type Platform } from "../utils/platform.js";
 import { CONFIG_DIR } from "../config/paths.js";
 
 const execFileP = promisify(execFile);
@@ -38,14 +39,23 @@ const SYSTEMD_SERVICE = join(SYSTEMD_DIR, "cc-router-interceptor.service");
 const WINDOWS_REG_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const WINDOWS_REG_NAME = "CC-Router-Interceptor";
 
-// Bundled addon template lives next to this module in src/interceptor/addon.py;
-// at runtime (dist/) it's NOT guaranteed to exist because the .py file is only
-// included if package.json "files" lists it.  We write a copy to ~/.cc-router/
-// on first desktop setup so the user always has a stable file to point at.
-function addonSourcePath(): string {
-  // __dirname in ESM is not available; use import.meta.url
-  const thisFile = new URL(import.meta.url).pathname;
-  return join(thisFile, "..", "..", "interceptor", "addon.py");
+/**
+ * The addon template, src/interceptor/addon.py, is the only copy. It sits next
+ * to this module when running from src/ (tsx, tests). tsc does not copy .py
+ * files, so from dist/ it is read where the npm package ships it (package.json
+ * "files" lists src/interceptor/addon.py). writeAddonScript copies it to
+ * ~/.cc-router/ so mitmdump always has a stable file to point at.
+ */
+export function resolveAddonSourcePath(moduleDir = dirname(fileURLToPath(import.meta.url))): string {
+  const candidates = [
+    join(moduleDir, "addon.py"),
+    join(moduleDir, "..", "..", "src", "interceptor", "addon.py"),
+  ];
+  const found = candidates.find(candidate => existsSync(candidate));
+  if (!found) {
+    throw new Error(`mitmproxy addon.py not found (looked in ${candidates.join(", ")}). Reinstall cc-router.`);
+  }
+  return found;
 }
 
 // ─── Process name ─────────────────────────────────────────────────────────────
@@ -167,9 +177,34 @@ export async function generateCaCert(): Promise<void> {
   });
 }
 
+/** What trusting the CA asks of the user on this platform, for prompts. */
+export function caTrustPrivilegeNote(): string {
+  return isWindows()
+    ? "Windows asks you to confirm the certificate; no admin rights needed"
+    : "asks for your admin password";
+}
+
+/** The commands installCaCert runs, for printing when it fails. */
+export function manualCaInstallCommand(): string[] {
+  if (isWindows()) return ['certutil -user -addstore root "%USERPROFILE%\\.mitmproxy\\mitmproxy-ca-cert.pem"'];
+  if (isMacos()) {
+    return [
+      "sudo security add-trusted-cert -d -r trustRoot \\",
+      "  -k /Library/Keychains/System.keychain \\",
+      "  ~/.mitmproxy/mitmproxy-ca-cert.pem",
+    ];
+  }
+  return [
+    "sudo cp ~/.mitmproxy/mitmproxy-ca-cert.pem /usr/local/share/ca-certificates/mitmproxy.crt",
+    "sudo update-ca-certificates",
+  ];
+}
+
 /**
  * Install the mitmproxy CA certificate into the OS trust store.
- * Requires elevated privileges (sudo on macOS/Linux, admin on Windows).
+ * macOS (System keychain) and Linux (/usr/local/share/ca-certificates) trust it
+ * machine-wide and need sudo. Windows uses the current user's Root store: no
+ * admin, but Windows asks the user to confirm the new root.
  * Returns true on success.
  */
 export async function installCaCert(): Promise<boolean> {
@@ -187,8 +222,9 @@ export async function installCaCert(): Promise<boolean> {
         CA_PATH,
       ]);
     } else if (isWindows()) {
-      // certutil on Windows
-      await execFileP("certutil", ["-addstore", "root", CA_PATH]);
+      // -user: CurrentUser\Root. Without it certutil targets LocalMachine,
+      // which needs admin and trusts the root for every account.
+      await execFileP("certutil", ["-user", "-addstore", "root", CA_PATH]);
     } else {
       // Linux (Debian/Ubuntu)
       const destDir = "/usr/local/share/ca-certificates";
@@ -204,11 +240,11 @@ export async function installCaCert(): Promise<boolean> {
 }
 
 /**
- * Remove the mitmproxy CA certificate from the OS trust store — the reverse of
- * installCaCert. Requires elevated privileges. Best-effort: returns false if the
- * platform tool fails (e.g. the cert was already removed). Call this on full
- * teardown/uninstall so a system-wide trusted root (whose private key sits in
- * ~/.mitmproxy) is not left behind.
+ * Remove the mitmproxy CA certificate from the OS trust store: the reverse of
+ * installCaCert, with the same privileges (sudo on macOS/Linux). Best-effort:
+ * returns false if the platform tool fails (e.g. the cert was already removed).
+ * Call this on full teardown/uninstall so a trusted root (whose private key
+ * sits in ~/.mitmproxy) is not left behind.
  */
 export async function removeCaCert(): Promise<boolean> {
   try {
@@ -217,8 +253,13 @@ export async function removeCaCert(): Promise<boolean> {
       if (!existsSync(CA_PATH)) return false;
       await execFileP("sudo", ["security", "remove-trusted-cert", "-d", CA_PATH]);
     } else if (isWindows()) {
-      // Delete by subject CN ("mitmproxy") from the root store.
-      await execFileP("certutil", ["-delstore", "root", "mitmproxy"]);
+      // Delete by subject CN ("mitmproxy") from the current user's Root store,
+      // where installCaCert puts it, then from the machine store older
+      // versions used (needs admin, so best effort).
+      const removed = async (args: string[]) => execFileP("certutil", args).then(() => true, () => false);
+      const fromUser = await removed(["-user", "-delstore", "root", "mitmproxy"]);
+      const fromMachine = await removed(["-delstore", "root", "mitmproxy"]);
+      if (!fromUser && !fromMachine) throw new Error("certutil found no mitmproxy CA in the user or machine Root store");
     } else {
       const destFile = join("/usr/local/share/ca-certificates", "mitmproxy.crt");
       await execFileP("sudo", ["rm", "-f", destFile]);
@@ -234,65 +275,17 @@ export async function removeCaCert(): Promise<boolean> {
 // ─── Addon script ─────────────────────────────────────────────────────────────
 
 /**
- * Write the redirect addon to ~/.cc-router/interceptor/addon.py.
- * Uses the bundled template as source.
+ * Write the redirect addon to ~/.cc-router/interceptor/addon.py, from the
+ * shipped template (see resolveAddonSourcePath).
  */
 export function writeAddonScript(target: string, secret?: string): void {
-  if (!existsSync(ADDON_DIR)) mkdirSync(ADDON_DIR, { recursive: true });
-
-  // Try to use the bundled addon as template; fall back to a minimal inline version.
-  // In BOTH cases we inject the actual target URL (and secret) so the addon is
-  // self-contained and doesn't depend on the CC_ROUTER_TARGET / CC_ROUTER_SECRET
-  // env vars being present at runtime.
-  const bundled = addonSourcePath();
-  let src: string;
-  if (existsSync(bundled)) {
-    src = readFileSync(bundled, "utf-8");
-  } else {
-    // Inline fallback — minimal addon (handles /v1/messages and /v1/models
-    // for both api.anthropic.com traffic and requests already pointed at the
-    // CC-Router target, injecting the secret in both cases).
-    src = `
-import os
-from mitmproxy import http
-from urllib.parse import urlparse
-
-_target_raw = os.environ.get("CC_ROUTER_TARGET", "http://localhost:3456")
-_target = _target_raw.rstrip("/")
-_target_parsed = urlparse(_target)
-
-if not _target_parsed.scheme or not _target_parsed.netloc:
-    raise RuntimeError(f"CC_ROUTER_TARGET is not a valid URL: {_target_raw!r}")
-
-_target_host = (_target_parsed.hostname or "").lower()
-_target_port = _target_parsed.port or (443 if _target_parsed.scheme == "https" else 80)
-
-_secret = os.environ.get("CC_ROUTER_SECRET", "")
-
-_REDIRECT_PREFIXES = ("/v1/messages", "/v1/models")
-
-def request(flow: http.HTTPFlow) -> None:
-    host = (flow.request.pretty_host or "").lower()
-    port = flow.request.port
-    is_anthropic = host == "api.anthropic.com"
-    is_target = host == _target_host and port == _target_port
-    if not is_anthropic and not is_target:
-        return
-    if not flow.request.path.startswith(_REDIRECT_PREFIXES):
-        return
-    if is_anthropic:
-        flow.request.scheme = _target_parsed.scheme
-        flow.request.host = _target_host or "localhost"
-        flow.request.port = _target_port
-        flow.request.headers["host"] = flow.request.host + (f":{flow.request.port}" if flow.request.port not in (80, 443) else "")
-    if _secret:
-        flow.request.headers["x-api-key"] = _secret
-`.trimStart();
-  }
+  if (!existsSync(ADDON_DIR)) mkdirSync(ADDON_DIR, { recursive: true, mode: 0o700 });
 
   // Inject the target URL and (optionally) secret into the default values so
   // the addon works even without the CC_ROUTER_TARGET / CC_ROUTER_SECRET env
   // vars being present at runtime (manual mitmdump restarts, launchd, etc.).
+  // This file is the only place the OS service setup keeps the secret.
+  let src = readFileSync(resolveAddonSourcePath(), "utf-8");
   src = src.replace('"http://localhost:3456"', JSON.stringify(target));
   if (secret) {
     src = src.replace(
@@ -300,7 +293,10 @@ def request(flow: http.HTTPFlow) -> None:
       `os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`,
     );
   }
-  writeFileSync(ADDON_PATH, src, "utf-8");
+  writeFileSync(ADDON_PATH, src, { encoding: "utf-8", mode: 0o600 });
+  // `mode` only applies when the file is created; tighten one an older version
+  // left world-readable. A no-op for the permission bits on Windows.
+  try { chmodSync(ADDON_PATH, 0o600); } catch { /* best effort */ }
 }
 
 // ─── Interceptor lifecycle ────────────────────────────────────────────────────
@@ -368,19 +364,68 @@ export async function startInterceptor(target: string, secret?: string): Promise
   }
 }
 
-/** Stop the running mitmdump interceptor. */
-export async function stopInterceptor(): Promise<void> {
+type RunCommand = (cmd: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
+
+/**
+ * Name and command line of a running process, or null when there is none (or
+ * it cannot be looked up). Argument arrays only, no shell.
+ *
+ * - Windows: the image name from `tasklist /FI "PID eq <pid>" /FO CSV /NH`.
+ *   No match prints a localized INFO line, which has no quoted CSV field.
+ * - macOS/Linux: `ps -ww -p <pid> -o comm= -o args=`. The command line is
+ *   needed because an interpreter-launched mitmdump (pip, Homebrew's Python
+ *   virtualenv) can show the interpreter as its name; -ww keeps it whole.
+ */
+export async function lookupProcessCommand(
+  pid: number,
+  platform: Platform = detectPlatform(),
+  run: RunCommand = (cmd, args) => execFileP(cmd, args),
+): Promise<string | null> {
+  try {
+    if (platform === "windows") {
+      const { stdout } = await run("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
+      const row = stdout.split(/\r?\n/).find(line => line.startsWith("\""));
+      return row ? /^"([^"]*)"/.exec(row)?.[1] ?? null : null;
+    }
+    const { stdout } = await run("ps", ["-ww", "-p", String(pid), "-o", "comm=", "-o", "args="]);
+    return stdout.trim() || null;
+  } catch {
+    // ps exits 1 when the PID does not exist.
+    return null;
+  }
+}
+
+/** Whether a process name or command line belongs to mitmproxy's mitmdump. */
+export function isMitmproxyProcess(command: string): boolean {
+  return /mitmdump|mitmproxy/i.test(command);
+}
+
+export interface StopInterceptorDeps {
+  lookupProcess?: (pid: number) => Promise<string | null>;
+  kill?: (pid: number) => void;
+}
+
+/**
+ * Stop the running mitmdump interceptor. The PID file can outlive the process
+ * (a reboot, a crash) and the PID can then belong to an unrelated program, so
+ * the process is only signalled when it still is mitmdump. Either way the PID
+ * file is removed.
+ */
+export async function stopInterceptor(deps: StopInterceptorDeps = {}): Promise<void> {
   const pid = readPid();
   if (!pid) return;
 
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch {
-    // Already dead
+  const lookupProcess = deps.lookupProcess ?? (candidate => lookupProcessCommand(candidate));
+  const command = await lookupProcess(pid).catch(() => null);
+  if (command !== null && isMitmproxyProcess(command)) {
+    try {
+      (deps.kill ?? (target => process.kill(target, "SIGTERM")))(pid);
+    } catch {
+      // Already dead
+    }
   }
 
   try {
-    const { unlinkSync } = await import("fs");
     unlinkSync(PID_PATH);
   } catch {
     // ignore
@@ -413,18 +458,19 @@ async function resolveMitmdumpPath(): Promise<string> {
   try {
     const cmd = isWindows() ? "where" : "which";
     const { stdout } = await execFileP(cmd, ["mitmdump"]);
-    return stdout.trim().split("\n")[0]!;
+    // `where` lists every match, CRLF-terminated: keep the first, without \r.
+    return stdout.trim().split(/\r?\n/)[0]!.trim();
   } catch {
     return "mitmdump"; // fallback — hope it's on PATH at boot time
   }
 }
 
-function buildInterceptorPlist(mitmdumpPath: string, target: string, secret?: string): string {
+// The service definitions below never carry the proxy secret: the plist and the
+// systemd unit are world-readable by default, and the addon written by
+// writeAddonScript (owner-only) already embeds it.
+
+function buildInterceptorPlist(mitmdumpPath: string, target: string): string {
   const processName = getProcessName();
-  const secretEntry = secret
-    ? `        <key>CC_ROUTER_SECRET</key>
-        <string>${secret}</string>`
-    : "";
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -461,16 +507,14 @@ function buildInterceptorPlist(mitmdumpPath: string, target: string, secret?: st
         <string>${process.env["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"}</string>
         <key>CC_ROUTER_TARGET</key>
         <string>${target}</string>
-${secretEntry}
     </dict>
 </dict>
 </plist>
 `;
 }
 
-function buildInterceptorSystemdUnit(mitmdumpPath: string, target: string, secret?: string): string {
+function buildInterceptorSystemdUnit(mitmdumpPath: string, target: string): string {
   const processName = getProcessName();
-  const secretLine = secret ? `\nEnvironment=CC_ROUTER_SECRET=${secret}` : "";
   return `[Unit]
 Description=CC-Router Interceptor — mitmproxy for Claude Desktop
 After=network-online.target
@@ -484,7 +528,7 @@ RestartSec=5
 StartLimitIntervalSec=60
 StartLimitBurst=5
 Environment=PATH=${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}
-Environment=CC_ROUTER_TARGET=${target}${secretLine}
+Environment=CC_ROUTER_TARGET=${target}
 
 [Install]
 WantedBy=default.target
@@ -506,9 +550,9 @@ export async function installInterceptorService(target: string, secret?: string)
   const platform = detectPlatform();
 
   switch (platform) {
-    case "macos":  return installInterceptorMacOS(mitmdumpPath, target, secret);
-    case "linux":  return installInterceptorLinux(mitmdumpPath, target, secret);
-    case "windows": return installInterceptorWindows(mitmdumpPath, target, secret);
+    case "macos":  return installInterceptorMacOS(mitmdumpPath, target);
+    case "linux":  return installInterceptorLinux(mitmdumpPath, target);
+    case "windows": return installInterceptorWindows(mitmdumpPath, target);
   }
 }
 
@@ -532,7 +576,7 @@ export function isInterceptorServiceInstalled(): boolean {
 
 // ─── macOS LaunchAgent ──────────────────────────────────────────────────────
 
-async function installInterceptorMacOS(mitmdumpPath: string, target: string, secret?: string): Promise<boolean> {
+async function installInterceptorMacOS(mitmdumpPath: string, target: string): Promise<boolean> {
   const launchAgentsDir = dirname(LAUNCHD_PLIST);
   if (!existsSync(launchAgentsDir)) mkdirSync(launchAgentsDir, { recursive: true });
 
@@ -541,7 +585,7 @@ async function installInterceptorMacOS(mitmdumpPath: string, target: string, sec
     await interceptorLaunchctlUnload();
   }
 
-  writeFileSync(LAUNCHD_PLIST, buildInterceptorPlist(mitmdumpPath, target, secret), "utf-8");
+  writeFileSync(LAUNCHD_PLIST, buildInterceptorPlist(mitmdumpPath, target), "utf-8");
 
   // Load — try modern `bootstrap` first, fallback to legacy `load`
   const uid = String(process.getuid?.() ?? 501);
@@ -578,10 +622,10 @@ async function interceptorLaunchctlUnload(): Promise<void> {
 
 // ─── Linux systemd user service ─────────────────────────────────────────────
 
-async function installInterceptorLinux(mitmdumpPath: string, target: string, secret?: string): Promise<boolean> {
+async function installInterceptorLinux(mitmdumpPath: string, target: string): Promise<boolean> {
   if (!existsSync(SYSTEMD_DIR)) mkdirSync(SYSTEMD_DIR, { recursive: true });
 
-  writeFileSync(SYSTEMD_SERVICE, buildInterceptorSystemdUnit(mitmdumpPath, target, secret), "utf-8");
+  writeFileSync(SYSTEMD_SERVICE, buildInterceptorSystemdUnit(mitmdumpPath, target), "utf-8");
 
   try {
     await execFileP("systemctl", ["--user", "daemon-reload"]);
@@ -607,10 +651,11 @@ async function uninstallInterceptorLinux(): Promise<void> {
 
 // ─── Windows Registry ───────────────────────────────────────────────────────
 
-async function installInterceptorWindows(mitmdumpPath: string, target: string, secret?: string): Promise<boolean> {
+async function installInterceptorWindows(mitmdumpPath: string, target: string): Promise<boolean> {
   const processName = getProcessName();
-  const secretEnv = secret ? `set CC_ROUTER_SECRET=${secret} && ` : "";
-  const cmd = `cmd /c "set CC_ROUTER_TARGET=${target} && ${secretEnv}"${mitmdumpPath}" --mode local:${processName} -s "${ADDON_PATH}" --set connection_strategy=lazy --quiet"`;
+  // `set VAR=value && next` would keep the space before && in the value (see
+  // buildWindowsAutostartCommand in daemon/service.ts), so && follows directly.
+  const cmd = `cmd /c "set CC_ROUTER_TARGET=${target}&& "${mitmdumpPath}" --mode local:${processName} -s "${ADDON_PATH}" --set connection_strategy=lazy --quiet"`;
 
   try {
     await execFileP("reg", [

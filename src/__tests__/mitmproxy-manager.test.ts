@@ -1,0 +1,420 @@
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import type { Platform } from "../utils/platform.js";
+
+/**
+ * The interceptor manager runs mitmdump, OS services and certificate tools.
+ * Every process call is faked here and HOME points at a temporary directory,
+ * so nothing touches the real ~/.cc-router, services, registry or trust store.
+ */
+
+const state = vi.hoisted(() => ({
+  platform: "linux" as Platform,
+  calls: [] as Array<{ cmd: string; args: string[] }>,
+  respond: (_cmd: string, _args: string[]): { stdout: string; stderr: string } | Error => ({ stdout: "", stderr: "" }),
+}));
+
+vi.mock("../utils/platform.js", () => ({
+  detectPlatform: () => state.platform,
+  isWindows: () => state.platform === "windows",
+  isMacos: () => state.platform === "macos",
+}));
+
+vi.mock("child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("child_process")>();
+  const execFile = (cmd: string, args: string[], ...rest: unknown[]) => {
+    const callback = rest.find(arg => typeof arg === "function") as (error: Error | null, result?: unknown) => void;
+    state.calls.push({ cmd, args });
+    const result = state.respond(cmd, args);
+    queueMicrotask(() => result instanceof Error ? callback(result) : callback(null, result));
+  };
+  const execFileSync = (cmd: string, args: string[]) => {
+    state.calls.push({ cmd, args });
+    return "";
+  };
+  const spawn = () => { throw new Error("spawn is not expected in these tests"); };
+  return { ...actual, default: { ...actual, execFile, execFileSync, spawn }, execFile, execFileSync, spawn };
+});
+
+// The suite fakes child_process; the Python probe below needs the real one.
+const { execFileSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
+const shippedAddon = join(repoRoot, "src", "interceptor", "addon.py");
+const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+let home: string;
+let manager: typeof import("../interceptor/mitmproxy-manager.js");
+
+beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), "cc-router-interceptor-"));
+  // os.homedir() reads HOME on POSIX and USERPROFILE on Windows; the module
+  // derives every path from it on import.
+  process.env.HOME = home;
+  process.env.USERPROFILE = home;
+  vi.resetModules();
+  manager = await import("../interceptor/mitmproxy-manager.js");
+});
+
+afterAll(() => {
+  process.env.HOME = savedEnv.HOME;
+  process.env.USERPROFILE = savedEnv.USERPROFILE;
+  if (savedEnv.HOME === undefined) delete process.env.HOME;
+  if (savedEnv.USERPROFILE === undefined) delete process.env.USERPROFILE;
+  rmSync(home, { recursive: true, force: true });
+});
+
+beforeEach(() => {
+  state.calls = [];
+  state.respond = () => ({ stdout: "", stderr: "" });
+  rmSync(join(home, ".cc-router"), { recursive: true, force: true });
+});
+
+const addonPath = () => join(home, ".cc-router", "interceptor", "addon.py");
+const pidPath = () => join(home, ".cc-router", "interceptor", "mitmdump.pid");
+
+describe("writeAddonScript", () => {
+  it("writes the shipped addon.py with the target and secret embedded", () => {
+    manager.writeAddonScript("http://localhost:4567", "s3cret");
+    const expected = readFileSync(shippedAddon, "utf-8")
+      .replace('"http://localhost:3456"', '"http://localhost:4567"')
+      .replace('os.environ.get("CC_ROUTER_SECRET", "")', 'os.environ.get("CC_ROUTER_SECRET", "s3cret")');
+    expect(readFileSync(addonPath(), "utf-8")).toBe(expected);
+  });
+
+  it.runIf(process.platform !== "win32")("keeps the addon (which holds the secret) owner-only", () => {
+    mkdirSync(dirname(addonPath()), { recursive: true });
+    writeFileSync(addonPath(), "old", { mode: 0o644 });
+    chmodSync(addonPath(), 0o644);
+    manager.writeAddonScript("http://localhost:3456", "s3cret");
+    expect(statSync(addonPath()).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("resolveAddonSourcePath", () => {
+  it("finds addon.py next to the module when running from src/", () => {
+    expect(manager.resolveAddonSourcePath(join(repoRoot, "src", "interceptor"))).toBe(shippedAddon);
+  });
+
+  it("finds the shipped src/interceptor/addon.py when running from dist/", () => {
+    // tsc never copies .py files, so dist/interceptor has no addon.py.
+    expect(manager.resolveAddonSourcePath(join(repoRoot, "dist", "interceptor"))).toBe(shippedAddon);
+    const pkg = JSON.parse(readFileSync(join(repoRoot, "package.json"), "utf-8")) as { files: string[] };
+    expect(pkg.files).toContain("dist/");
+    expect(pkg.files).toContain("src/interceptor/addon.py");
+  });
+
+  it("fails loudly instead of writing a stale copy when the addon is missing", () => {
+    const empty = mkdtempSync(join(tmpdir(), "cc-router-no-addon-"));
+    try {
+      expect(() => manager.resolveAddonSourcePath(join(empty, "dist", "interceptor"))).toThrow(/addon/);
+    } finally {
+      rmSync(empty, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("installInterceptorService", () => {
+  const target = "http://localhost:3456";
+  const secret = "cc-rtr-service-secret";
+
+  it("macOS: the LaunchAgent plist does not carry the secret", async () => {
+    state.platform = "macos";
+    state.respond = cmd => cmd === "which" ? { stdout: "/opt/homebrew/bin/mitmdump\n", stderr: "" } : { stdout: "", stderr: "" };
+    await manager.installInterceptorService(target, secret);
+    const plist = readFileSync(join(home, "Library", "LaunchAgents", "com.cc-router.interceptor.plist"), "utf-8");
+    expect(plist).toContain("<string>/opt/homebrew/bin/mitmdump</string>");
+    expect(plist).toContain(`<string>${target}</string>`);
+    expect(plist).not.toContain(secret);
+    expect(plist).not.toContain("CC_ROUTER_SECRET");
+    expect(readFileSync(addonPath(), "utf-8")).toContain(secret);
+  });
+
+  it("Linux: the systemd user unit does not carry the secret", async () => {
+    state.platform = "linux";
+    state.respond = cmd => cmd === "which" ? { stdout: "/usr/bin/mitmdump\n", stderr: "" } : { stdout: "", stderr: "" };
+    await manager.installInterceptorService(target, secret);
+    const unit = readFileSync(join(home, ".config", "systemd", "user", "cc-router-interceptor.service"), "utf-8");
+    expect(unit).toContain(`Environment=CC_ROUTER_TARGET=${target}\n`);
+    expect(unit).not.toContain(secret);
+    expect(unit).not.toContain("CC_ROUTER_SECRET");
+    expect(readFileSync(addonPath(), "utf-8")).toContain(secret);
+  });
+
+  it("Windows: the Run value has no secret and no trailing space in CC_ROUTER_TARGET", async () => {
+    state.platform = "windows";
+    // `where` lists every match, CRLF-terminated.
+    state.respond = cmd => cmd === "where"
+      ? { stdout: "C:\\Tools\\mitmdump.exe\r\nC:\\Other\\mitmdump.exe\r\n", stderr: "" }
+      : { stdout: "", stderr: "" };
+    await manager.installInterceptorService(target, secret);
+    const reg = state.calls.find(call => call.cmd === "reg" && call.args[0] === "add");
+    expect(reg).toBeDefined();
+    const value = reg!.args[reg!.args.indexOf("/d") + 1]!;
+    expect(value).toBe(
+      `cmd /c "set CC_ROUTER_TARGET=${target}&& "C:\\Tools\\mitmdump.exe" --mode local:Claude.exe ` +
+      `-s "${addonPath()}" --set connection_strategy=lazy --quiet"`,
+    );
+    expect(value).not.toContain(secret);
+  });
+
+  it.runIf(process.platform === "win32")("Windows: cmd.exe hands the exact target to the process", async () => {
+    // Run the Run value the way Windows does at login, with a probe script in
+    // place of mitmdump that prints what it got.
+    const dir = mkdtempSync(join(tmpdir(), "cc-router-runvalue-"));
+    try {
+      const probe = join(dir, "probe.cmd");
+      writeFileSync(probe, "@echo [%CC_ROUTER_TARGET%]\r\n");
+      state.platform = "windows";
+      state.respond = cmd => cmd === "where" ? { stdout: `${probe}\r\n`, stderr: "" } : { stdout: "", stderr: "" };
+      await manager.installInterceptorService(target, secret);
+      const reg = state.calls.find(call => call.cmd === "reg" && call.args[0] === "add")!;
+      const value = reg.args[reg.args.indexOf("/d") + 1]!;
+      expect(value.startsWith("cmd /c ")).toBe(true);
+      const { execFile } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+      const env = { ...process.env, CC_ROUTER_TARGET: undefined };
+      const stdout = await new Promise<string>((resolve, reject) => {
+        execFile("cmd.exe", ["/c", value.slice("cmd /c ".length)], { env, windowsVerbatimArguments: true }, (error, out) => {
+          if (error) reject(error); else resolve(String(out));
+        });
+      });
+      expect(stdout.trim()).toBe(`[${target}]`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("lookupProcessCommand", () => {
+  it("Windows: reads the image name from tasklist CSV output", async () => {
+    const calls: Array<[string, string[]]> = [];
+    const run = async (cmd: string, args: string[]) => {
+      calls.push([cmd, args]);
+      return { stdout: '"mitmdump.exe","4242","Console","1","45,120 K"\r\n', stderr: "" };
+    };
+    expect(await manager.lookupProcessCommand(4242, "windows", run)).toBe("mitmdump.exe");
+    expect(calls).toEqual([["tasklist", ["/FI", "PID eq 4242", "/FO", "CSV", "/NH"]]]);
+  });
+
+  it("Windows: no matching task reads as no process, in any language", async () => {
+    const run = async () => ({ stdout: "INFO: No tasks are running which match the specified criteria.\r\n", stderr: "" });
+    expect(await manager.lookupProcessCommand(4242, "windows", run)).toBeNull();
+  });
+
+  it.each(["macos", "linux"] as const)("%s: reads name and command line from ps", async platform => {
+    const calls: Array<[string, string[]]> = [];
+    const run = async (cmd: string, args: string[]) => {
+      calls.push([cmd, args]);
+      return { stdout: "Python /opt/homebrew/bin/mitmdump --mode local:Claude\n", stderr: "" };
+    };
+    expect(await manager.lookupProcessCommand(4242, platform, run)).toBe("Python /opt/homebrew/bin/mitmdump --mode local:Claude");
+    expect(calls).toEqual([["ps", ["-ww", "-p", "4242", "-o", "comm=", "-o", "args="]]]);
+  });
+
+  it("a failing lookup (ps exits 1 for an unknown PID) reads as no process", async () => {
+    const run = async () => { throw new Error("exit 1"); };
+    expect(await manager.lookupProcessCommand(4242, "linux", run)).toBeNull();
+    expect(await manager.lookupProcessCommand(4242, "windows", run)).toBeNull();
+  });
+});
+
+describe("stopInterceptor", () => {
+  // Never a live PID (int32 max, rounded to Windows' multiple of 4), so not
+  // even the pre-fix code that signalled blindly could reach a real process.
+  const PID = 2_147_483_644;
+
+  function writePidFile(pid: number): void {
+    mkdirSync(dirname(pidPath()), { recursive: true });
+    writeFileSync(pidPath(), String(pid));
+  }
+
+  it("stops a PID that is mitmdump", async () => {
+    writePidFile(PID);
+    const killed: number[] = [];
+    await manager.stopInterceptor({ lookupProcess: async () => "mitmdump.exe", kill: pid => { killed.push(pid); } });
+    expect(killed).toEqual([PID]);
+    expect(existsSync(pidPath())).toBe(false);
+  });
+
+  it.each([
+    ["another program reusing the PID", "chrome.exe"],
+    ["no process at all", null],
+  ])("leaves %s alone and drops the stale PID file", async (_label, command) => {
+    writePidFile(PID);
+    const killed: number[] = [];
+    await manager.stopInterceptor({ lookupProcess: async () => command, kill: pid => { killed.push(pid); } });
+    expect(killed).toEqual([]);
+    expect(existsSync(pidPath())).toBe(false);
+  });
+
+  it("does nothing without a PID file", async () => {
+    const lookupProcess = vi.fn(async () => "mitmdump");
+    await manager.stopInterceptor({ lookupProcess, kill: () => { throw new Error("must not kill"); } });
+    expect(lookupProcess).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["mitmdump.exe", true],
+    ["MITMDUMP.EXE", true],
+    ["/usr/bin/python3 /home/u/.local/bin/mitmdump --mode local:claude", true],
+    ["mitmproxy", true],
+    ["chrome.exe", false],
+    ["", false],
+  ])("isMitmproxyProcess(%j) is %s", (command, expected) => {
+    expect(manager.isMitmproxyProcess(command)).toBe(expected);
+  });
+});
+
+describe("CA certificate trust", () => {
+  function writeCa(): string {
+    const ca = join(home, ".mitmproxy", "mitmproxy-ca-cert.pem");
+    mkdirSync(dirname(ca), { recursive: true });
+    writeFileSync(ca, "-----BEGIN CERTIFICATE-----\n");
+    return ca;
+  }
+
+  it("Windows: installs into the current user's Root store, which needs no admin", async () => {
+    state.platform = "windows";
+    const ca = writeCa();
+    expect(await manager.installCaCert()).toBe(true);
+    expect(state.calls).toEqual([{ cmd: "certutil", args: ["-user", "-addstore", "root", ca] }]);
+  });
+
+  it("Windows: removes from the current user's Root store, then best-effort from the legacy machine store", async () => {
+    state.platform = "windows";
+    expect(await manager.removeCaCert()).toBe(true);
+    expect(state.calls).toEqual([
+      { cmd: "certutil", args: ["-user", "-delstore", "root", "mitmproxy"] },
+      { cmd: "certutil", args: ["-delstore", "root", "mitmproxy"] },
+    ]);
+  });
+
+  it("Windows: removal succeeds when only the legacy machine-store copy was there", async () => {
+    state.platform = "windows";
+    state.respond = (_cmd, args) => args[0] === "-user" ? new Error("CRYPT_E_NOT_FOUND") : { stdout: "", stderr: "" };
+    expect(await manager.removeCaCert()).toBe(true);
+  });
+
+  it("Windows: removal reports failure when neither store had it", async () => {
+    state.platform = "windows";
+    state.respond = () => new Error("CRYPT_E_NOT_FOUND");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await manager.removeCaCert()).toBe(false);
+    error.mockRestore();
+  });
+
+  it("macOS and Linux keep the machine-wide trust store", async () => {
+    const ca = writeCa();
+    state.platform = "macos";
+    await manager.installCaCert();
+    state.platform = "linux";
+    await manager.installCaCert();
+    expect(state.calls).toEqual([
+      { cmd: "sudo", args: ["security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", ca] },
+      { cmd: "sudo", args: ["cp", ca, join("/usr/local/share/ca-certificates", "mitmproxy.crt")] },
+      { cmd: "sudo", args: ["update-ca-certificates"] },
+    ]);
+  });
+
+  it("describes what trusting the CA asks of the user on each platform", () => {
+    state.platform = "windows";
+    expect(manager.caTrustPrivilegeNote()).toMatch(/no admin rights/);
+    state.platform = "macos";
+    expect(manager.caTrustPrivilegeNote()).toMatch(/admin password/);
+    state.platform = "linux";
+    expect(manager.caTrustPrivilegeNote()).toMatch(/admin password/);
+  });
+
+  it("prints the same manual install command that installCaCert runs", () => {
+    state.platform = "windows";
+    expect(manager.manualCaInstallCommand()).toEqual([
+      'certutil -user -addstore root "%USERPROFILE%\\.mitmproxy\\mitmproxy-ca-cert.pem"',
+    ]);
+    state.platform = "macos";
+    expect(manager.manualCaInstallCommand().join(" ")).toContain(
+      "sudo security add-trusted-cert -d -r trustRoot",
+    );
+    state.platform = "linux";
+    expect(manager.manualCaInstallCommand()).toEqual([
+      "sudo cp ~/.mitmproxy/mitmproxy-ca-cert.pem /usr/local/share/ca-certificates/mitmproxy.crt",
+      "sudo update-ca-certificates",
+    ]);
+  });
+});
+
+/** A real Python 3 on PATH, or null (the addon tests are skipped then). */
+function findPython(): string | null {
+  for (const candidate of ["python3", "python"]) {
+    try {
+      const out = execFileSync(candidate, ["--version"], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+      if (/^Python 3\./.test(out.trim())) return candidate;
+    } catch { /* try the next one */ }
+  }
+  return null;
+}
+
+const python = findPython();
+
+describe.runIf(python)("addon.py under Python (mitmproxy stubbed)", () => {
+  const driver = String.raw`
+import json, runpy, sys, types
+http = types.ModuleType("mitmproxy.http")
+http.HTTPFlow = object
+mitmproxy = types.ModuleType("mitmproxy")
+mitmproxy.http = http
+sys.modules["mitmproxy"] = mitmproxy
+sys.modules["mitmproxy.http"] = http
+addon = runpy.run_path(sys.argv[1])
+class Request:
+    def __init__(self):
+        self.pretty_host = "api.anthropic.com"
+        self.host = "api.anthropic.com"
+        self.port = 443
+        self.scheme = "https"
+        self.path = "/v1/messages"
+        self.headers = {}
+class Flow:
+    def __init__(self):
+        self.request = Request()
+flow = Flow()
+addon["request"](flow)
+r = flow.request
+print(json.dumps({"scheme": r.scheme, "host": r.host, "port": r.port, "headers": r.headers}))
+`;
+
+  function runAddon(addonFile: string, env: Record<string, string>): { scheme: string; host: string; port: number; headers: Record<string, string> } {
+    const dir = mkdtempSync(join(tmpdir(), "cc-router-addon-driver-"));
+    try {
+      const driverPath = join(dir, "driver.py");
+      writeFileSync(driverPath, driver);
+      const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
+      for (const key of ["CC_ROUTER_TARGET", "CC_ROUTER_SECRET"]) if (!(key in env)) delete childEnv[key];
+      const out = execFileSync(python!, ["-I", driverPath, addonFile], { encoding: "utf-8", env: childEnv, timeout: 20_000 });
+      return JSON.parse(out);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("ignores the trailing space cmd.exe stores in `set VAR=value && ...`", () => {
+    const result = runAddon(shippedAddon, { CC_ROUTER_TARGET: "http://localhost:3456 ", CC_ROUTER_SECRET: "s3cret " });
+    expect(result).toEqual({
+      scheme: "http", host: "localhost", port: 3456,
+      headers: { host: "localhost:3456", "x-api-key": "s3cret" },
+    });
+  });
+
+  it("brackets an IPv6 target in the Host header so cc-router's Host check accepts it", () => {
+    const result = runAddon(shippedAddon, { CC_ROUTER_TARGET: "http://[::1]:3456" });
+    expect(result.host).toBe("::1");
+    expect(result.headers.host).toBe("[::1]:3456");
+  });
+
+  it("runs from the written addon without any environment, using the embedded values", () => {
+    manager.writeAddonScript("http://127.0.0.1:4567", "embedded-secret");
+    const result = runAddon(addonPath(), {});
+    expect(result.headers).toEqual({ host: "127.0.0.1:4567", "x-api-key": "embedded-secret" });
+  });
+});
