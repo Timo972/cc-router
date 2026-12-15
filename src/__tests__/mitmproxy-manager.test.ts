@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Platform } from "../utils/platform.js";
+import { windowsSystemTool } from "../utils/windows-tools.js";
 
 /**
  * The interceptor manager runs mitmdump, OS services and certificate tools.
@@ -71,6 +72,11 @@ beforeEach(() => {
   state.respond = () => ({ stdout: "", stderr: "" });
   rmSync(join(home, ".cc-router"), { recursive: true, force: true });
 });
+
+// Windows tools run from System32 by full path: by bare name the current
+// directory is searched before PATH.
+const REG = windowsSystemTool("reg.exe");
+const CERTUTIL = windowsSystemTool("certutil.exe");
 
 const addonPath = () => join(home, ".cc-router", "interceptor", "addon.py");
 const pidPath = () => join(home, ".cc-router", "interceptor", "mitmdump.pid");
@@ -166,7 +172,7 @@ describe("installInterceptorService", () => {
       ? { stdout: "C:\\Tools\\mitmdump.exe\r\nC:\\Other\\mitmdump.exe\r\n", stderr: "" }
       : { stdout: "", stderr: "" };
     await manager.installInterceptorService(target, secret);
-    const reg = state.calls.find(call => call.cmd === "reg" && call.args[0] === "add");
+    const reg = state.calls.find(call => call.cmd === REG && call.args[0] === "add");
     expect(reg).toBeDefined();
     const value = reg!.args[reg!.args.indexOf("/d") + 1]!;
     expect(value).toBe(
@@ -186,7 +192,7 @@ describe("installInterceptorService", () => {
       state.platform = "windows";
       state.respond = cmd => cmd === "where" ? { stdout: `${probe}\r\n`, stderr: "" } : { stdout: "", stderr: "" };
       await manager.installInterceptorService(target, secret);
-      const reg = state.calls.find(call => call.cmd === "reg" && call.args[0] === "add")!;
+      const reg = state.calls.find(call => call.cmd === REG && call.args[0] === "add")!;
       const value = reg.args[reg.args.indexOf("/d") + 1]!;
       expect(value.startsWith("cmd /c ")).toBe(true);
       const { execFile } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -200,6 +206,16 @@ describe("installInterceptorService", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("Windows: checks and removes the Run value with reg.exe from System32", async () => {
+    state.platform = "windows";
+    expect(manager.isInterceptorServiceInstalled()).toBe(true);
+    await manager.uninstallInterceptorService();
+    expect(state.calls.map(call => [call.cmd, call.args[0]])).toEqual([
+      [REG, "query"],
+      [REG, "delete"],
+    ]);
   });
 });
 
@@ -285,7 +301,7 @@ describe("lookupProcessCommand", () => {
       return { stdout: '"mitmdump.exe","4242","Console","1","45,120 K"\r\n', stderr: "" };
     };
     expect(await manager.lookupProcessCommand(4242, "windows", run)).toBe("mitmdump.exe");
-    expect(calls).toEqual([["tasklist", ["/FI", "PID eq 4242", "/FO", "CSV", "/NH"]]]);
+    expect(calls).toEqual([[windowsSystemTool("tasklist.exe"), ["/FI", "PID eq 4242", "/FO", "CSV", "/NH"]]]);
   });
 
   it("Windows: no matching task reads as no process, in any language", async () => {
@@ -369,15 +385,15 @@ describe("CA certificate trust", () => {
     state.platform = "windows";
     const ca = writeCa();
     expect(await manager.installCaCert()).toBe(true);
-    expect(state.calls).toEqual([{ cmd: "certutil", args: ["-user", "-addstore", "root", ca] }]);
+    expect(state.calls).toEqual([{ cmd: CERTUTIL, args: ["-user", "-addstore", "root", ca] }]);
   });
 
   it("Windows: removes from the current user's Root store, then best-effort from the legacy machine store", async () => {
     state.platform = "windows";
     expect(await manager.removeCaCert()).toBe(true);
     expect(state.calls).toEqual([
-      { cmd: "certutil", args: ["-user", "-delstore", "root", "mitmproxy"] },
-      { cmd: "certutil", args: ["-delstore", "root", "mitmproxy"] },
+      { cmd: CERTUTIL, args: ["-user", "-delstore", "root", "mitmproxy"] },
+      { cmd: CERTUTIL, args: ["-delstore", "root", "mitmproxy"] },
     ]);
   });
 

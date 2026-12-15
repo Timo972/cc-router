@@ -20,6 +20,7 @@ import { promisify } from "util";
 import { isMacos, isWindows, detectPlatform, type Platform } from "../utils/platform.js";
 import { CONFIG_DIR } from "../config/paths.js";
 import { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
+import { windowsSystemTool } from "../utils/windows-tools.js";
 
 const execFileP = promisify(execFile);
 
@@ -225,7 +226,7 @@ export async function installCaCert(): Promise<boolean> {
     } else if (isWindows()) {
       // -user: CurrentUser\Root. Without it certutil targets LocalMachine,
       // which needs admin and trusts the root for every account.
-      await execFileP("certutil", ["-user", "-addstore", "root", CA_PATH]);
+      await execFileP(windowsSystemTool("certutil.exe"), ["-user", "-addstore", "root", CA_PATH]);
     } else {
       // Linux (Debian/Ubuntu)
       const destDir = "/usr/local/share/ca-certificates";
@@ -257,7 +258,7 @@ export async function removeCaCert(): Promise<boolean> {
       // Delete by subject CN ("mitmproxy") from the current user's Root store,
       // where installCaCert puts it, then from the machine store older
       // versions used (needs admin, so best effort).
-      const removed = async (args: string[]) => execFileP("certutil", args).then(() => true, () => false);
+      const removed = async (args: string[]) => execFileP(windowsSystemTool("certutil.exe"), args).then(() => true, () => false);
       const fromUser = await removed(["-user", "-delstore", "root", "mitmproxy"]);
       const fromMachine = await removed(["-delstore", "root", "mitmproxy"]);
       if (!fromUser && !fromMachine) throw new Error("certutil found no mitmproxy CA in the user or machine Root store");
@@ -387,7 +388,7 @@ export async function lookupProcessCommand(
 ): Promise<string | null> {
   try {
     if (platform === "windows") {
-      const { stdout } = await run("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
+      const { stdout } = await run(windowsSystemTool("tasklist.exe"), ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
       const row = stdout.split(/\r?\n/).find(line => line.startsWith("\""));
       return row ? /^"([^"]*)"/.exec(row)?.[1] ?? null : null;
     }
@@ -667,7 +668,7 @@ async function installInterceptorWindows(mitmdumpPath: string, target: string): 
   const cmd = `cmd /c "set CC_ROUTER_TARGET=${target}&& "${mitmdumpPath}" --mode local:${processName} -s "${ADDON_PATH}" --set connection_strategy=lazy --quiet"`;
 
   try {
-    await execFileP("reg", [
+    await execFileP(windowsSystemTool("reg.exe"), [
       "add", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/t", "REG_SZ",
@@ -683,7 +684,7 @@ async function installInterceptorWindows(mitmdumpPath: string, target: string): 
 
 async function uninstallInterceptorWindows(): Promise<void> {
   try {
-    await execFileP("reg", [
+    await execFileP(windowsSystemTool("reg.exe"), [
       "delete", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/f",
@@ -693,7 +694,7 @@ async function uninstallInterceptorWindows(): Promise<void> {
 
 function isInterceptorWindowsServiceInstalled(): boolean {
   try {
-    execFileSync("reg", ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
+    execFileSync(windowsSystemTool("reg.exe"), ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
     return true;
   } catch {
     return false;
