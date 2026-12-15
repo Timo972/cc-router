@@ -9,7 +9,7 @@ import {
 } from "../proxy/token-refresher.js";
 import { TokenPool } from "../proxy/token-pool.js";
 import type { Account } from "../proxy/types.js";
-import { isTokenOnly } from "../proxy/types.js";
+import { DEFAULT_RATE_LIMITS, isTokenOnly } from "../proxy/types.js";
 
 function makeAccount(expiresAt: number): Account {
   return {
@@ -213,7 +213,7 @@ describe("refreshAccountToken", () => {
     expect(needsRefresh(account)).toBe(true);
   });
 
-  it("marks account unhealthy after 3 consecutive errors", async () => {
+  it("counts consecutive errors but keeps a still-valid account in rotation", async () => {
     const account = makeAccount(Date.now() + 5 * 60 * 1000);
 
     vi.mocked(fetch).mockResolvedValue({
@@ -226,8 +226,11 @@ describe("refreshAccountToken", () => {
     await refreshAccountToken(account);
     await refreshAccountToken(account);
 
+    // Not invalid_grant and the access token still works: nothing about these
+    // failures says the account cannot serve requests for its remaining minutes.
     expect(account.consecutiveErrors).toBe(3);
-    expect(account.healthy).toBe(false);
+    expect(account.healthy).toBe(true);
+    expect(account.authExpired).toBeFalsy();
   });
 
   it("returns false and increments errors on network failure", async () => {
@@ -563,3 +566,158 @@ describe("refresh response handling", () => {
     expect(account.tokens.refreshToken).toBe("sk-ant-ort01-old");
   });
 });
+
+// ─── transient refresh failures ──────────────────────────────────────────────
+
+/** An account the pool can route to, which `makeAccount` alone is not. */
+function makePoolAccount(expiresAt: number): Account {
+  return {
+    ...makeAccount(expiresAt),
+    rateLimits: { ...DEFAULT_RATE_LIMITS },
+    enabled: true,
+    sessionLimitPercent: 100,
+    weeklyLimitPercent: 100,
+  };
+}
+
+describe("transient refresh failures", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  const transientFailures: Array<[string, () => Promise<Response>]> = [
+    ["a 503", async () => ({ ok: false, status: 503, text: async () => "Service Unavailable" }) as Response],
+    ["a 429", async () => ({ ok: false, status: 429, text: async () => "Too Many Requests" }) as Response],
+    ["a 400 other than invalid_grant", async () => ({
+      ok: false,
+      status: 400,
+      text: async () => '{"error":"invalid_request"}',
+    }) as Response],
+    ["a network error", async () => { throw new TypeError("fetch failed"); }],
+  ];
+
+  it.each(transientFailures)("keeps a still-valid account routable after %s", async (_label, failure) => {
+    const account = makePoolAccount(Date.now() + 5 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    vi.mocked(fetch).mockImplementationOnce(failure);
+
+    expect(await refreshAccountIfCurrent(account, pool, { persist: vi.fn() })).toBe(false);
+
+    expect(account.healthy).toBe(true);
+    expect(account.authExpired).toBeFalsy();
+    expect(pool.getNext()).toBe(account);
+  });
+
+  it("backs off between attempts while the access token still works", async () => {
+    vi.useFakeTimers();
+    const account = makeAccount(Date.now() + 9 * 60 * 1000);
+    vi.mocked(fetch).mockImplementation(async () => ({
+      ok: false,
+      status: 503,
+      text: async () => "Service Unavailable",
+    }) as Response);
+
+    expect(needsRefresh(account)).toBe(true);
+    await refreshAccountToken(account);
+
+    // Requests and the loop leave the account alone for a while instead of
+    // posting to a failing endpoint on every request.
+    expect(needsRefresh(account)).toBe(false);
+    // An operator-triggered refresh is not held back.
+    expect(needsRefresh(account, { ignoreBackoff: true })).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(needsRefresh(account)).toBe(true);
+    await refreshAccountToken(account);
+
+    // The pause grows with each failure.
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(needsRefresh(account)).toBe(false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(needsRefresh(account)).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("clears the backoff after a successful refresh", async () => {
+    vi.useFakeTimers();
+    const account = makeAccount(Date.now() + 9 * 60 * 1000);
+    vi.mocked(fetch)
+      .mockImplementationOnce(async () => ({ ok: false, status: 503, text: async () => "" }) as Response)
+      .mockImplementationOnce(async () => refreshPayloadResponseFor(300));
+
+    await refreshAccountToken(account);
+    expect(await refreshAccountToken(account)).toBe(true);
+
+    // The new token is short-lived and already inside the refresh window: it
+    // is due right away, not after the old failure's pause.
+    expect(needsRefresh(account)).toBe(true);
+  });
+
+  it("takes an account out of rotation only once its token has expired, and keeps retrying it", async () => {
+    const account = makePoolAccount(Date.now() - 1_000);
+    const accounts = [account];
+    const pool = new TokenPool(accounts);
+    const persist = vi.fn();
+    vi.mocked(fetch).mockRejectedValueOnce(new TypeError("fetch failed"));
+
+    expect(await refreshAccountIfCurrent(account, pool, { persist })).toBe(false);
+    expect(account.healthy).toBe(false);
+    expect(account.authExpired).toBeFalsy();
+    // Nothing to fall back on: the next pass retries without waiting out a pause.
+    expect(needsRefresh(account)).toBe(true);
+
+    vi.mocked(fetch).mockResolvedValueOnce(successfulRefreshResponse("RECOVERED"));
+    await refreshAccountsOnce(accounts, { persist });
+
+    expect(account.healthy).toBe(true);
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-RECOVERED");
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(pool.getNext()).toBe(account);
+  });
+
+  it("treats an unhealthy account as due even with time left on its token", () => {
+    const account = makeAccount(Date.now() + 2 * 60 * 60 * 1000);
+    account.healthy = false;
+    expect(needsRefresh(account)).toBe(true);
+  });
+
+  it("lets an operator-triggered pass retry an account that is backing off", async () => {
+    const account = makeAccount(Date.now() + 9 * 60 * 1000);
+    const accounts = [account];
+    const persist = vi.fn();
+    vi.mocked(fetch)
+      .mockImplementationOnce(async () => ({ ok: false, status: 503, text: async () => "" }) as Response)
+      .mockResolvedValueOnce(successfulRefreshResponse("MANUAL"));
+
+    expect(await refreshAccountsOnce(accounts, { persist })).toEqual({ failed: 1 });
+    // The scheduled pass respects the pause...
+    expect(await refreshAccountsOnce(accounts, { persist })).toEqual({ failed: 0 });
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // ...the operator's does not.
+    expect(await refreshAccountsOnce(accounts, { persist, ignoreBackoff: true })).toEqual({ failed: 0 });
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-MANUAL");
+  });
+});
+
+function refreshPayloadResponseFor(expiresIn: number): Response {
+  return {
+    ok: true,
+    json: async () => ({
+      access_token: "sk-ant-oat01-SHORT",
+      refresh_token: "sk-ant-ort01-SHORT",
+      expires_in: expiresIn,
+      scope: "user:inference user:profile",
+      token_type: "Bearer",
+    }),
+  } as Response;
+}

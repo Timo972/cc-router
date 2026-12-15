@@ -40,6 +40,24 @@ const CHECK_INTERVAL_MS = 5 * 60 * 1000;
  */
 export const ANTHROPIC_REFRESH_TIMEOUT_MS = 15_000;
 
+/** First pause after a transient refresh failure; it doubles with each further failure. */
+const REFRESH_RETRY_BASE_MS = 30_000;
+
+/** Longest pause: one refresh-loop tick. */
+const REFRESH_RETRY_MAX_MS = CHECK_INTERVAL_MS;
+
+interface RefreshBackoff {
+  failures: number;
+  until: number;
+}
+
+/**
+ * While the access token still works, a transient refresh failure pauses
+ * further attempts, so a failing token endpoint is not posted to on every
+ * request. Cleared by the next successful refresh.
+ */
+const refreshBackoff = new WeakMap<Account, RefreshBackoff>();
+
 /** Exact-object locks prevent stale account incarnations from sharing work. */
 const rawRefreshLocks = new Map<Account, Promise<boolean>>();
 const ownedRefreshLocks = new Map<Account, Promise<boolean>>();
@@ -57,8 +75,8 @@ function isReservedForDeletion(account: Account): boolean {
 /**
  * A refresh rejection is terminal when the OAuth server reports `invalid_grant`
  * (HTTP 400, "refresh token expired"). Such a token can never be refreshed
- * again, so it must not be retried. Every other rejection — a different 400
- * error code, 401, 429, 5xx, a network error — is treated as transient and
+ * again, so it must not be retried. Every other rejection (a different 400
+ * error code, 401, 429, 5xx, a network error) is treated as transient and
  * remains eligible for retry.
  *
  * The structured `error` field is checked first so a different 400 (e.g.
@@ -71,21 +89,62 @@ function isTerminalAuthFailure(status: number, body: string): boolean {
     const parsed = JSON.parse(body) as { error?: unknown };
     if (typeof parsed?.error === "string") return parsed.error === "invalid_grant";
   } catch {
-    // Not JSON — fall through to the plain-text check below.
+    // Not JSON: fall through to the plain-text check below.
   }
   return /invalid_grant/i.test(body);
 }
 
-export function needsRefresh(account: Account): boolean {
+/**
+ * Book a failed refresh. Only a terminal rejection, or a failure once the
+ * access token has actually expired, takes the account out of rotation.
+ *
+ * Any failure used to. Because `needsRefresh` stays false until the refresh
+ * window, the loop then skipped the account and the pool refused it, so a
+ * token with hours left sat unused for up to its whole lifetime.
+ */
+function markRefreshFailure(account: Account, terminal: boolean, now: number = Date.now()): void {
+  account.consecutiveErrors++;
+  if (terminal) {
+    refreshBackoff.delete(account);
+    account.healthy = false;
+    if (!account.authExpired) {
+      // Permanent rejection: retrying can only fail and hammers the OAuth
+      // endpoint (thousands of dead POSTs on one client_id). Take the account
+      // out of the refresh loop and tell the operator once.
+      account.authExpired = true;
+      console.error(
+        `  Account ${account.id} needs re-authentication: its refresh token was rejected as expired (invalid_grant). Re-add the account to resume routing.`,
+      );
+    }
+    return;
+  }
+  const failures = (refreshBackoff.get(account)?.failures ?? 0) + 1;
+  refreshBackoff.set(account, {
+    failures,
+    until: now + Math.min(REFRESH_RETRY_BASE_MS * 2 ** (failures - 1), REFRESH_RETRY_MAX_MS),
+  });
+  if (account.tokens.expiresAt <= now) account.healthy = false;
+}
+
+export interface NeedsRefreshOptions {
+  /** Skip the pause after a transient failure, for a refresh the operator asked for. */
+  ignoreBackoff?: boolean;
+}
+
+export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}): boolean {
   // A token the server rejected as terminally expired can never succeed; keep
   // it out of the loop so it is not POSTed to the OAuth endpoint forever.
   if (account.authExpired) return false;
   // A setup-token credential has nothing to POST; expiry is handled by
   // expireTokenOnlyAccount instead of the refresh loop.
   if (isTokenOnly(account.tokens)) return false;
-  return ownedRefreshLocks.has(account) ||
-    pendingDurability.has(account) ||
-    (account.tokens.expiresAt - Date.now()) < REFRESH_BUFFER_MS;
+  if (ownedRefreshLocks.has(account) || pendingDurability.has(account)) return true;
+  const now = Date.now();
+  // An expired token, or an account a failed refresh took out of rotation,
+  // has nothing to fall back on, so it is always due.
+  if (!account.healthy || account.tokens.expiresAt <= now) return true;
+  if (!options.ignoreBackoff && (refreshBackoff.get(account)?.until ?? 0) > now) return false;
+  return (account.tokens.expiresAt - now) < REFRESH_BUFFER_MS;
 }
 
 /**
@@ -296,17 +355,7 @@ async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<
       span.fail({ httpStatusCode: res.status, outcome: httpOutcome(res.status) });
       logRefresh(account.id, false);
       console.error(`  Status: ${res.status}: ${errorBody}`);
-      account.consecutiveErrors++;
-      account.healthy = false;
-      if (isTerminalAuthFailure(res.status, errorBody) && !account.authExpired) {
-        // Permanent rejection: retrying can only fail and hammers the OAuth
-        // endpoint (thousands of dead POSTs on one client_id). Take the account
-        // out of the refresh loop and tell the operator once.
-        account.authExpired = true;
-        console.error(
-          `  Account ${account.id} needs re-authentication: its refresh token was rejected as expired (invalid_grant). Re-add the account to resume routing.`,
-        );
-      }
+      markRefreshFailure(account, isTerminalAuthFailure(res.status, errorBody));
       return false;
     }
 
@@ -316,8 +365,7 @@ async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<
     span.fail({ outcome: classifyExpectedRuntimeFailure(err) === "timeout" ? "timeout" : "upstream_error" });
     logRefresh(account.id, false);
     console.error(`  Error:`, err);
-    account.consecutiveErrors++;
-    account.healthy = false;
+    markRefreshFailure(account, false);
     return false;
   } finally {
     deadline.dispose();
@@ -328,8 +376,7 @@ async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<
   if (!tokens) {
     logRefresh(account.id, false);
     console.error("  Error: the token endpoint answered 200 without usable credentials");
-    account.consecutiveErrors++;
-    account.healthy = false;
+    markRefreshFailure(account, false, now);
     return false;
   }
 
@@ -343,6 +390,7 @@ async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<
   account.consecutiveErrors = 0;
   account.authExpired = false;
   account.lastRefresh = now;
+  refreshBackoff.delete(account);
 
   stats.totalRefreshes++;
   stats.addLog({ ts: now, accountId: account.id, model: "-", type: "refresh" });
@@ -364,32 +412,44 @@ export function saveAccounts(accounts: Account[], path?: string): void {
 export interface RefreshAccountsOnceOptions {
   persist?: (accounts: Account[]) => void;
   onError?: (error: unknown) => void;
+  /** Also retry accounts pausing after a transient failure: the operator asked for this pass. */
+  ignoreBackoff?: boolean;
 }
 
-/** Run one ownership-aware scheduled refresh pass. */
+/**
+ * Run one ownership-aware scheduled refresh pass. Resolves with how many
+ * accounts came out of it without usable credentials, a failed refresh as
+ * well as a thrown error, matching the OpenAI pass.
+ */
 export async function refreshAccountsOnce(
   accounts: Account[],
   options: RefreshAccountsOnceOptions = {},
-): Promise<void> {
+): Promise<{ failed: number }> {
   const ownershipView: AccountOwnershipView = {
     findById: id => accounts.find(account => account.id === id) ?? null,
     getAll: () => accounts,
   };
 
+  let failed = 0;
   for (const account of [...accounts]) {
     if (expireTokenOnlyAccount(account)) {
+      failed++;
       try { options.persist?.(accounts); } catch (error) { (options.onError ?? console.error)(error); }
       continue;
     }
-    if (!needsRefresh(account)) continue;
+    if (!needsRefresh(account, { ignoreBackoff: options.ignoreBackoff })) continue;
     try {
-      await refreshAccountIfCurrent(account, ownershipView, {
+      const refreshed = await refreshAccountIfCurrent(account, ownershipView, {
         persist: options.persist,
       });
+      // An account removed while its refresh ran did not fail; it is gone.
+      if (!refreshed && ownershipView.findById(account.id) === account) failed++;
     } catch (error) {
+      failed++;
       (options.onError ?? console.error)(error);
     }
   }
+  return { failed };
 }
 
 /**

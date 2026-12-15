@@ -936,14 +936,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       {
         provider: "anthropic",
         getAll: () => pool.getAll(),
-        refreshTokens: async () => {
-          let failed = 0;
-          await refreshAccountsOnce(pool.getAll(), {
-            persist: persistAnthropicAccounts,
-            onError: error => { failed++; onError("anthropic", error); },
-          });
-          return { failed };
-        },
+        // The operator asked for this pass, so accounts pausing after a
+        // transient refresh failure are retried as well. The count covers
+        // failed refreshes, not only thrown errors.
+        refreshTokens: () => refreshAccountsOnce(pool.getAll(), {
+          persist: persistAnthropicAccounts,
+          ignoreBackoff: true,
+          onError: error => onError("anthropic", error),
+        }),
         refreshUsage: account => usageRefresher.refreshNow(account as Account),
       },
       {
@@ -1052,7 +1052,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     // `authExpired`, which is what the refresh step below does for it — and
     // it stays "due" afterwards so every press reports the same unrefreshable
     // token rather than a first `false` and a silent `null` after that.
-    anthropicTokenDue: account => needsRefresh(account)
+    // An unhealthy account counts as due, and a press is not held back by the
+    // pause that follows a transient refresh failure.
+    anthropicTokenDue: account => needsRefresh(account, { ignoreBackoff: true })
       || (isTokenOnly(account.tokens) && account.tokens.expiresAt <= Date.now()),
     refreshAnthropicToken: async account => {
       if (isTokenOnly(account.tokens)) {
