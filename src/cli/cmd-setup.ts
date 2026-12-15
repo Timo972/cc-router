@@ -298,8 +298,8 @@ async function runPostSetupFlow(accountCount: number): Promise<void> {
 
       console.log(chalk.cyan(`\n  On the remote machine, start cc-router with:`));
       console.log(chalk.white(`    HOST=0.0.0.0 cc-router start`));
-      console.log(chalk.cyan(`  Or as a service:`));
-      console.log(chalk.white(`    cc-router service install\n`));
+      console.log(chalk.cyan(`  Or to start it on boot (pick background, auto-start and server mode):`));
+      console.log(chalk.white(`    cc-router start --reconfigure\n`));
       // Nothing more to do on this machine
       printDone(accountCount);
       return;

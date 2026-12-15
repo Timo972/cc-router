@@ -27,8 +27,8 @@ cc-router status --json
 If you get "Cannot connect", start it:
 ```bash
 cc-router start
-# or as a background service:
-cc-router service install
+# or re-answer the run-mode prompts and pick background + start on boot:
+cc-router start --reconfigure
 ```
 
 ---
@@ -134,8 +134,8 @@ The proxy is not set to auto-start. Either:
 # Option A: manual start after reboot
 cc-router start
 
-# Option B: install as system service (auto-start)
-cc-router service install
+# Option B: auto-start on boot (re-answer the run-mode prompts, pick background + start on boot)
+cc-router start --reconfigure
 ```
 
 ---

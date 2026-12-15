@@ -2,6 +2,7 @@ import { join } from "path";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "smol-toml";
 import {
+  CODEX_TOKEN_ENV_KEY,
   codexBaseUrlFromRouterUrl,
   writeCodexRouterConfig,
   writeCodexRouterConfigFromClient,
@@ -88,6 +89,31 @@ describe("writeCodexRouterConfig", () => {
     });
 
     expect(writeFileSync.mock.calls[0][1]).toContain("model = \"openai/gpt-5-codex\"");
+  });
+
+  it("puts env_key into the cc-router provider table of a valid TOML file", () => {
+    const writeFileSync = vi.fn();
+
+    writeCodexRouterConfig({
+      homeDir: "/tmp/home",
+      baseUrl: "http://localhost:3456/v1",
+      tokenEnvKey: CODEX_TOKEN_ENV_KEY,
+      fs: {
+        existsSync: () => true,
+        readFileSync: () => "model = \"gpt-5\"\n\n[profiles.work]\nmodel = \"gpt-5-codex\"\n",
+        writeFileSync,
+        mkdirSync: vi.fn(),
+      },
+    });
+
+    const parsed = parse(String(writeFileSync.mock.calls[0][1])) as {
+      model_providers: Record<string, { env_key?: string; base_url?: string }>;
+    };
+    expect(CODEX_TOKEN_ENV_KEY).toBe("CC_ROUTER_TOKEN");
+    expect(parsed.model_providers["cc-router"]).toMatchObject({
+      base_url: "http://localhost:3456/v1",
+      env_key: "CC_ROUTER_TOKEN",
+    });
   });
 
   it("writes no env_key line when tokenEnvKey is omitted (local routing has no auth)", () => {
