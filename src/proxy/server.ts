@@ -62,6 +62,8 @@ import type { CodexLimitBucket, CodexRateWindow } from "../providers/openai/usag
 import { mountResponsesRoutes } from "./responses-server.js";
 import { mountMessagesCrossProviderRoute } from "./messages-cross-route.js";
 import { mountModelsRoute } from "./models-server.js";
+import { installProcessGuards } from "./process-guards.js";
+import { createJsonErrorMiddleware } from "./error-middleware.js";
 import type { ModelRoutingConfig } from "../protocol/model-ref.js";
 import chalk from "chalk";
 import { SessionRouter } from "./session-router.js";
@@ -653,6 +655,7 @@ export function createOpenAIPersister(
 }
 
 export async function startServer(opts: ServerOptions = {}): Promise<void> {
+  installProcessGuards();
   // Best effort and non-throwing: a telemetry runtime that cannot start just
   // leaves every later facade call inert.
   startTelemetryRuntime({ tracing: true, runtimeMode: runtimeMode() });
@@ -1605,11 +1608,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     getOpenAIAccounts: () => openAIAccounts,
     getModelRouting: () => modelRouting,
     setModelRouting: async (next) => {
+      // Save first: if the write throws, the live routing must stay what is
+      // on disk, so the caller's 500 does not hide a half-applied change.
+      writeConfig({ ...readConfig(), modelRouting: next });
       Object.keys(modelRouting).forEach(key => {
         delete modelRouting[key as keyof typeof modelRouting];
       });
       Object.assign(modelRouting, next);
-      writeConfig({ ...readConfig(), modelRouting: next });
     },
     prepareOpenAIAccount: (account) => prepareOpenAIAccountForRequest(account, openAIAccounts, persistOpenAIAccounts),
   });
@@ -1949,6 +1954,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     target,
     changeOrigin: true,
   }));
+  // Last: body-parser and handler errors answer JSON, never the HTML stack page.
+  app.use(createJsonErrorMiddleware());
 
   // ─── Graceful shutdown ────────────────────────────────────────────────────
   let shuttingDown = false;

@@ -29,7 +29,13 @@ export interface OpenAIFunctionCallOutput {
   output: string;
 }
 
-export type OpenAIInputContent = OpenAIInputText | OpenAIOutputText;
+/** An image in a user message: a URL or a `data:<media type>;base64,...` URL. */
+export interface OpenAIInputImage {
+  type: "input_image";
+  image_url: string;
+}
+
+export type OpenAIInputContent = OpenAIInputText | OpenAIOutputText | OpenAIInputImage;
 
 export interface OpenAIInputMessage {
   role: OpenAIInputRole;

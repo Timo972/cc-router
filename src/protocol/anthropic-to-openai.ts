@@ -1,7 +1,29 @@
-import type { AnthropicContent, AnthropicMessagesRequest } from "./anthropic-types.js";
-import type { OpenAIInputItem, OpenAIInputRole, OpenAIResponsesRequest } from "./openai-responses-types.js";
+import type {
+  AnthropicContent,
+  AnthropicDocumentBlock,
+  AnthropicImageBlock,
+  AnthropicMessagesRequest,
+  AnthropicToolResultBlock,
+} from "./anthropic-types.js";
+import type {
+  OpenAIInputContent,
+  OpenAIInputImage,
+  OpenAIInputItem,
+  OpenAIInputRole,
+  OpenAIResponsesRequest,
+} from "./openai-responses-types.js";
 import { parseModelRef } from "./model-ref.js";
 import type { ModelRoutingConfig } from "./model-ref.js";
+
+/** A request the OpenAI route cannot translate; the route answers it with a 400. */
+export class AnthropicConversionError extends Error {
+  override name = "AnthropicConversionError";
+}
+
+const IMAGE_PLACEHOLDER = "[image]";
+// The Codex backend has no verified way to take a PDF, so the model is told a
+// document was there instead of silently losing it.
+const DOCUMENT_PLACEHOLDER = "[document omitted: not supported on the OpenAI route]";
 
 function stringifySystem(system: AnthropicMessagesRequest["system"]): string | undefined {
   if (system === undefined) return undefined;
@@ -9,28 +31,96 @@ function stringifySystem(system: AnthropicMessagesRequest["system"]): string | u
   return system.map(block => block.text).join("\n");
 }
 
+/** A `data:` URL for an inline image, the URL itself for a linked one. */
+function imageUrl(block: AnthropicImageBlock): string | undefined {
+  const source = block.source;
+  if (source?.type === "base64" && typeof source.data === "string" && typeof source.media_type === "string") {
+    return `data:${source.media_type};base64,${source.data}`;
+  }
+  if (source?.type === "url" && typeof source.url === "string") return source.url;
+  return undefined;
+}
+
+/** Plain-text documents carry their text; anything else (PDF, file id) cannot be forwarded. */
+function documentText(block: AnthropicDocumentBlock): string {
+  const source = block.source;
+  if (source?.type === "text" && typeof source.data === "string") return source.data;
+  return DOCUMENT_PLACEHOLDER;
+}
+
+/**
+ * The Responses `function_call_output` takes a string: text parts are joined,
+ * an image leaves a placeholder in place and is collected into `images` so it
+ * can still reach the model in a user message after the outputs.
+ */
+function toolResultOutput(block: AnthropicToolResultBlock, images: OpenAIInputImage[]): string {
+  const parts: string[] = [];
+  const content: unknown = block.content;
+  if (typeof content === "string") {
+    parts.push(content);
+  } else if (Array.isArray(content)) {
+    for (const item of content as Array<{ type?: unknown; text?: unknown }>) {
+      if (typeof item !== "object" || item === null) continue;
+      if (item.type === "text" && typeof item.text === "string") {
+        parts.push(item.text);
+      } else if (item.type === "image") {
+        const url = imageUrl(item as AnthropicImageBlock);
+        if (url) images.push({ type: "input_image", image_url: url });
+        parts.push(IMAGE_PLACEHOLDER);
+      } else if (item.type === "document") {
+        parts.push(documentText(item as AnthropicDocumentBlock));
+      }
+    }
+  }
+  const output = parts.join("\n");
+  // Responses has no error flag on a function output, so the text carries it.
+  if (block.is_error === true) return output ? `Error: ${output}` : "Error";
+  return output;
+}
+
 function messageToOpenAIItems(role: OpenAIInputRole, content: AnthropicContent): OpenAIInputItem[] {
   const textType = role === "assistant" ? "output_text" as const : "input_text" as const;
   if (typeof content === "string") {
     return [{ role, content: [{ type: textType, text: content }] }];
   }
+  if (!Array.isArray(content)) {
+    throw new AnthropicConversionError("Each message content must be a string or an array of content blocks");
+  }
 
   const items: OpenAIInputItem[] = [];
-  let pendingText: Array<{ type: typeof textType; text: string }> = [];
+  let pendingContent: OpenAIInputContent[] = [];
+  const toolResultImages: OpenAIInputImage[] = [];
   const flushText = () => {
-    if (pendingText.length === 0) return;
-    items.push({ role, content: pendingText });
-    pendingText = [];
+    if (pendingContent.length === 0) return;
+    items.push({ role, content: pendingContent });
+    pendingContent = [];
   };
 
   for (const block of content) {
+    if (typeof block !== "object" || block === null) continue;
     if (block.type === "text") {
-      pendingText.push({ type: textType, text: block.text });
+      pendingContent.push({ type: textType, text: block.text });
       continue;
     }
 
-    flushText();
+    // Only a user turn can carry images and documents; Claude never sends
+    // them on an assistant turn, so there is nothing to keep there.
+    if (block.type === "image") {
+      if (role !== "user") continue;
+      const url = imageUrl(block);
+      pendingContent.push(url
+        ? { type: "input_image", image_url: url }
+        : { type: "input_text", text: IMAGE_PLACEHOLDER });
+      continue;
+    }
+
+    if (block.type === "document") {
+      if (role === "user") pendingContent.push({ type: "input_text", text: documentText(block) });
+      continue;
+    }
+
     if (block.type === "tool_use") {
+      flushText();
       items.push({
         type: "function_call",
         call_id: block.id,
@@ -40,15 +130,22 @@ function messageToOpenAIItems(role: OpenAIInputRole, content: AnthropicContent):
       continue;
     }
 
-    items.push({
-      type: "function_call_output",
-      call_id: block.tool_use_id,
-      output: typeof block.content === "string"
-        ? block.content
-        : block.content.map(item => item.text).join("\n"),
-    });
+    if (block.type === "tool_result") {
+      flushText();
+      items.push({
+        type: "function_call_output",
+        call_id: block.tool_use_id,
+        output: toolResultOutput(block, toolResultImages),
+      });
+      continue;
+    }
+
+    // thinking / redacted_thinking carry Claude-only signatures, and server
+    // tool blocks have no Responses counterpart: neither can be replayed to
+    // OpenAI, so they are left out of the translated history.
   }
 
+  if (role === "user") pendingContent.push(...toolResultImages);
   flushText();
   return items;
 }
