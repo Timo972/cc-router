@@ -7,6 +7,7 @@ import { ACCOUNTS_PATH, LOG_PATH, PROXY_PORT } from "../config/paths.js";
 import { ensureConfigDir, readConfig } from "../config/manager.js";
 import { writePid, isProcessAlive, removePid, isProxyRunning, readPidRecord, type PidRecord } from "./pid.js";
 import { isWindows } from "../utils/platform.js";
+import { windowsSystemTool } from "../utils/windows-tools.js";
 import { findRunningInstance, readShutdownToken, type InstanceRecord } from "./instance-lock.js";
 import { rotateLogIfLarge } from "./log-rotation.js";
 import { resolveCliEntry } from "./cli-entry.js";
@@ -402,7 +403,7 @@ export async function listListeningPids(
     // call. Each table is best effort: one failing must not hide the other.
     for (const proto of ["TCP", "TCPv6"]) {
       try {
-        pids.push(...parseNetstatListeningPids(await deps.run("netstat", ["-ano", "-p", proto]), port));
+        pids.push(...parseNetstatListeningPids(await deps.run(windowsSystemTool("netstat.exe"), ["-ano", "-p", proto]), port));
       } catch { /* this table is unavailable */ }
     }
   } else {
@@ -554,7 +555,7 @@ async function killByPort(port: number): Promise<boolean> {
       // graceful and forced step map onto it.
       kill: (pid, signal) => {
         if (isWindows()) {
-          void execFileAsync("taskkill", ["/PID", String(pid), "/F"]).catch(() => {});
+          void execFileAsync(windowsSystemTool("taskkill.exe"), ["/PID", String(pid), "/F"]).catch(() => {});
           return;
         }
         try { process.kill(pid, signal); } catch { /* already gone */ }

@@ -1,6 +1,7 @@
 import { readFileSync } from "fs";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { windowsPowerShell } from "../utils/windows-tools.js";
 
 /**
  * Is a PID really cc-router? A PID file or lock file outlives its process
@@ -38,7 +39,7 @@ export async function readCommandLine(
       return deps.readFile(`/proc/${pid}/cmdline`).split("\0").join(" ").trim() || null;
     }
     if (deps.platform === "win32") {
-      const out = await deps.run("powershell.exe", [
+      const out = await deps.run(windowsPowerShell(), [
         "-NoProfile", "-NonInteractive", "-Command",
         `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`,
       ]);
