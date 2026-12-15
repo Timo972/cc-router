@@ -9,7 +9,7 @@ cache-aware, with automatic failover, and without changing how you work.
 
 [![npm](https://img.shields.io/npm/v/@timo972/cc-router)](https://www.npmjs.com/package/@timo972/cc-router)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen)](https://nodejs.org)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen)](https://nodejs.org)
 
 [Quickstart](#quickstart) · [Documentation](docs/) · [Changelog](CHANGELOG.md) · [Disclaimer](#disclaimer)
 
@@ -54,7 +54,7 @@ thinking, tool use and prompt caching — passed through byte for byte.
 - **Grok CLI overview** — your Grok/xAI subscription's plan and session state in the same dashboard, alongside the accounts that are routed ([details](docs/grok.md))
 - **Guided setup** — `cc-router setup` pulls tokens from the Keychain or credentials file and wires up your clients
 - **Client mode** — point another device you own at your private router ([details](docs/client-mode.md))
-- **Flexible deployment** — background daemon, native auto-start (launchd/systemd), foreground, or Docker Compose ([details](docs/installation.md))
+- **Flexible deployment**: background daemon, native auto-start (launchd on macOS, systemd on Linux, a login entry on Windows), foreground, or Docker Compose ([details](docs/installation.md))
 - **Locked down by default** — tokens stay on your machine, proxy auth is required on non-loopback binds ([details](docs/security.md))
 
 ## Supported platforms and harnesses
@@ -85,7 +85,7 @@ thinking, tool use and prompt caching — passed through byte for byte.
 
 ## Quickstart
 
-Requires **Node.js 20 or 22** on macOS, Linux or Windows.
+Requires **Node.js 22 or newer** on macOS, Linux or Windows.
 
 ```bash
 # 1. Install
@@ -105,6 +105,11 @@ That's it. On first `start` you're asked how to run the router (background, fore
 auto-start on boot) and the choice is remembered; `cc-router start --reconfigure` changes
 it later. Adding more accounts is `cc-router accounts login`, re-signing one in is
 `cc-router accounts reauth <id>`, and `cc-router status` opens the dashboard.
+
+Telemetry is on by default and starts with the first command you run, without a
+prompt. It never includes prompts, tokens, account names or emails. Run
+`cc-router telemetry off` (or set `CC_ROUTER_TELEMETRY=0` before the first
+command) to turn it off; [Telemetry](docs/telemetry.md) lists exactly what is sent.
 
 Per-platform token extraction, Codex CLI, Docker and everything else lives in
 [the docs](docs/).

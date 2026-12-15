@@ -41,12 +41,21 @@ local one.
 ```text
 cc-router client connect <url>       Connect Claude Code to a CC-Router server
 cc-router client connect --desktop   Also configure Claude Desktop interception
+cc-router client connect --codex     Also configure Codex CLI (--codex-model, default openai/default)
+cc-router client connect --model <model>  Also set Claude Code's default model
 cc-router client connect -s <secret> Pass the proxy secret inline (or use --secret)
+cc-router client configure-claude    Rewrite Claude Code's settings from the stored connection
+cc-router client configure-codex     Point Codex CLI at the stored connection (--model)
 cc-router client disconnect          Revert all client configuration
 cc-router client status              Show current connection + remote server health
+cc-router client status --json       Print the remote health JSON
 cc-router client start-desktop       Start the Claude Desktop mitmproxy interceptor
-cc-router client stop-desktop        Stop the Claude Desktop interceptor
+cc-router client stop-desktop        Stop the Claude Desktop interceptor and remove its auto-start
+cc-router client stop-desktop --keep-autostart  Stop it but keep auto-start on boot
 ```
+
+When the server has a password, Codex CLI reads it from `CC_ROUTER_TOKEN`; see
+[Codex CLI & OpenAI](codex.md#when-the-router-has-a-password).
 
 Claude Desktop on a client machine needs the same interceptor as on a host — see
 [Claude Desktop](claude-desktop.md).
