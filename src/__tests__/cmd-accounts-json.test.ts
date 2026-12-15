@@ -157,7 +157,7 @@ describe("runtime-aware account removal", () => {
     // its next refresh, which would bring the removed account back.
     const removeStored = vi.fn();
 
-    await expect(removeAccountRuntimeAware("max-1", {
+    await expect(removeAccountRuntimeAware("max-1", "anthropic_subscription", {
       tryRemoveLive: async () => false,
       removeStored,
       findRunningProxy: silentProxy,
