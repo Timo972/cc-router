@@ -71,7 +71,8 @@ retries the request itself, up to **3 upstream attempts** per request.
 
 | Upstream failure | What cc-router does |
 |---|---|
-| `429`, or a provider overload it cools down (Anthropic `529`; Codex `503`/`529`) | Always fails over to a **different** account |
+| `429`, or a Codex overload it cools down (`503`/`529`) | Always fails over to a **different** account |
+| Anthropic `529` overload | Fails over to a **different** account at most once per request, then passes the `529` through |
 | Any other `5xx`, session-bound request | Retries on the **same** account after a short pause |
 | Any other `5xx`, session-less request | Re-routes like a fresh request — typically an idle other account |
 | `401` | Always passed through, with a background token refresh |
@@ -142,8 +143,10 @@ These are **hard exclusions**, as are disabled or unhealthy accounts, invalid
 authentication, global cooldowns, and cooldowns for the requested model. They
 are never bypassed by fallback routing. A model-specific 429 narrows the
 cooldown only when the response and current model-scoped evidence make that
-classification unambiguous; unknown rate-limit failures and service overloads
-remain account-global.
+classification unambiguous; unknown rate-limit failures remain account-global.
+An Anthropic `529` overload holds back only the requested model for 30 seconds
+when its model family is known (account-global otherwise), so other models keep
+routing to that account. Codex overloads remain account-global.
 
 The router refreshes allowance snapshots in memory from Anthropic's fixed
 internal `GET https://api.anthropic.com/api/oauth/usage` OAuth endpoint. That

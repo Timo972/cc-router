@@ -38,6 +38,7 @@ import type { Outcome, SafeSpanAttributes, StreamOutcome } from "../telemetry/fa
 /** How long a provider span may wait for a compressed body's usage after the response closed. */
 const USAGE_SETTLE_GRACE_MS = 1_000;
 import {
+  MAX_OVERLOAD_FAILOVERS,
   MAX_UPSTREAM_ATTEMPTS,
   RETRY_REFRESH_TIMEOUT_MS,
   SAME_ACCOUNT_RETRY_DELAY_MS,
@@ -323,6 +324,7 @@ export function mountAnthropicMessagesRoute(
       }
       return entry;
     };
+    let overloadFailovers = 0;
     for (let attempt = 1; ; attempt++) {
       const entry = entryFor(route);
       const account = route.account;
@@ -466,7 +468,8 @@ export function mountAnthropicMessagesRoute(
         // requested-model exhaustion.
         opts.onRateLimited?.(route, failureRouting.ambiguousCooldownToken);
       } else if (status === 529) {
-        // Anthropic service overloaded — short cooldown on this account.
+        // Anthropic service overloaded: a short hold on this account for the
+        // requested model (the whole account when the model is unknown).
         stats.totalErrors++;
         account.errorCount++;
         entry.type = "error";
@@ -491,7 +494,11 @@ export function mountAnthropicMessagesRoute(
       // Decided at response headers: not a single byte has been relayed yet.
       // Everything below resolves BEFORE the held failure response is
       // abandoned, so any dead end still relays it unchanged.
-      if (isRetryableUpstreamStatus(status) && attempt < maxAttempts && !clientGone.signal.aborted) {
+      const overloadBudgetSpent = status === 529 && overloadFailovers >= MAX_OVERLOAD_FAILOVERS;
+      if (
+        isRetryableUpstreamStatus(status) && !overloadBudgetSpent &&
+        attempt < maxAttempts && !clientGone.signal.aborted
+      ) {
         let next: { route: RoutedAccountLease; release: () => void } | undefined;
         try {
           next = acquireRequestRoute(sessionHeader, res, opts.sessionRouter, context);
@@ -577,6 +584,7 @@ export function mountAnthropicMessagesRoute(
           recordActivity(entry);
           upstream.destroy();
           release();
+          if (status === 529) overloadFailovers++;
           const sameAccount = next.route.account.id === account.id;
           route = next.route;
           release = next.release;

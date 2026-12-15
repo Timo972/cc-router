@@ -21,6 +21,16 @@ export const MAX_UPSTREAM_ATTEMPTS = 3;
 export const SAME_ACCOUNT_RETRY_DELAY_MS = 500;
 
 /**
+ * Failovers an Anthropic 529 overload may trigger within one client request.
+ * A 529 usually speaks for a model rather than an account, so the next account
+ * most likely answers the same way, and each one that does is held back from
+ * that model for the overload cooldown. One failover covers an account-local
+ * hiccup; beyond it the overload is relayed rather than spending the rest of
+ * the attempt budget spreading the hold across the pool.
+ */
+export const MAX_OVERLOAD_FAILOVERS = 1;
+
+/**
  * Which upstream statuses the router may retry on its own. 429 fails over to
  * a different account; 5xx (including Anthropic's 529 and Codex's 503
  * overloads, whose cooldowns rebind the session elsewhere) retries per the
