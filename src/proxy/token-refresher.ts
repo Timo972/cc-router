@@ -65,11 +65,120 @@ const ownedRefreshLocks = new Map<Account, Promise<boolean>>();
 /** A count is required because concurrent deletion attempts may reserve the same object. */
 const deletionReservations = new Map<Account, number>();
 
-/** Rotated credentials that still need to be durably written must not rotate again. */
-const pendingDurability = new WeakSet<Account>();
+/** First retry of a failed save; the delay doubles with each further failure. */
+const PERSIST_RETRY_BASE_MS = 1_000;
+
+/** Longest pause between save retries. */
+const PERSIST_RETRY_MAX_MS = 5 * 60 * 1000;
+
+interface PendingWrite {
+  failures: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
+/**
+ * Accounts whose rotated credentials, or newly terminal rejection, are live in
+ * memory but not yet on disk. Keyed by object identity so a deleted and
+ * re-added account never inherits another object's state.
+ */
+const pendingWrites = new Map<Account, PendingWrite>();
 
 function isReservedForDeletion(account: Account): boolean {
   return (deletionReservations.get(account) ?? 0) > 0;
+}
+
+/** True while `account` holds credentials that a failed save has not yet put on disk. */
+export function hasPendingAnthropicCredentialWrite(account: Account): boolean {
+  return pendingWrites.has(account);
+}
+
+/**
+ * Record that every account in `accounts` has reached disk. Any write of the
+ * pool counts, not only a refresh: adding, patching or deleting an account
+ * rewrites the file from the same live objects, so it saves a rotation whose
+ * own save failed earlier. Call it only after the write returned.
+ */
+export function markAnthropicCredentialsPersisted(accounts: readonly Account[]): void {
+  for (const account of accounts) {
+    const pending = pendingWrites.get(account);
+    if (!pending) continue;
+    if (pending.timer) clearTimeout(pending.timer);
+    pendingWrites.delete(account);
+    console.log(`  Account ${account.id}: refreshed credentials saved after ${pending.failures} failed attempt(s).`);
+  }
+}
+
+/**
+ * Write the pool after a refresh. Never throws: the new tokens are already
+ * live in memory, and failing the request over a save error broke every
+ * request routed to the account until restart. A failed save is logged once
+ * and retried in the background with a growing, capped delay.
+ *
+ * Residual risk: a crash before any retry lands leaves the old refresh token
+ * on disk. Anthropic has already invalidated it, so the account then needs a
+ * new sign-in. The retries bound that window; they cannot close it.
+ */
+function persistCredentials(
+  account: Account,
+  pool: AccountOwnershipView,
+  persist: (accounts: Account[]) => void,
+): boolean {
+  const accounts = pool.getAll();
+  try {
+    persist(accounts);
+  } catch (error) {
+    recordFailedWrite(account, pool, persist, error);
+    return false;
+  }
+  markAnthropicCredentialsPersisted(accounts);
+  return true;
+}
+
+function recordFailedWrite(
+  account: Account,
+  pool: AccountOwnershipView,
+  persist: (accounts: Account[]) => void,
+  error: unknown,
+): void {
+  const pending = pendingWrites.get(account) ?? { failures: 0 };
+  pending.failures++;
+  pendingWrites.set(account, pending);
+  if (pending.failures === 1) {
+    console.error(
+      `  Account ${account.id}: refreshed credentials are in use but could not be saved; retrying in the background. Until a save lands, a restart needs a new sign-in.`,
+      error,
+    );
+  }
+  scheduleWriteRetry(account, pool, persist, pending);
+}
+
+function scheduleWriteRetry(
+  account: Account,
+  pool: AccountOwnershipView,
+  persist: (accounts: Account[]) => void,
+  pending: PendingWrite,
+): void {
+  if (pending.timer) clearTimeout(pending.timer);
+  const delay = Math.min(PERSIST_RETRY_BASE_MS * 2 ** (pending.failures - 1), PERSIST_RETRY_MAX_MS);
+  const timer = setTimeout(() => {
+    pending.timer = undefined;
+    // Another write of the pool saved it meanwhile.
+    if (pendingWrites.get(account) !== pending) return;
+    // Whatever removed the account rewrote the file without it.
+    if (pool.findById(account.id) !== account) {
+      pendingWrites.delete(account);
+      return;
+    }
+    // A deletion in progress writes the pool itself; look again afterwards.
+    if (isReservedForDeletion(account)) {
+      scheduleWriteRetry(account, pool, persist, pending);
+      return;
+    }
+    persistCredentials(account, pool, persist);
+  }, delay);
+  // A pending retry must never keep a CLI or test process alive on its own.
+  timer.unref?.();
+  pending.timer = timer;
 }
 
 /**
@@ -138,7 +247,7 @@ export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}
   // A setup-token credential has nothing to POST; expiry is handled by
   // expireTokenOnlyAccount instead of the refresh loop.
   if (isTokenOnly(account.tokens)) return false;
-  if (ownedRefreshLocks.has(account) || pendingDurability.has(account)) return true;
+  if (ownedRefreshLocks.has(account)) return true;
   const now = Date.now();
   // An expired token, or an account a failed refresh took out of rotation,
   // has nothing to fall back on, so it is always due.
@@ -241,22 +350,13 @@ async function performOwnedRefresh(
 ): Promise<boolean> {
   if (pool.findById(account.id) !== account) return false;
 
-  if (pendingDurability.has(account)) {
-    (options.persist ?? saveAccounts)(pool.getAll());
-    pendingDurability.delete(account);
-    return true;
-  }
-
   const ok = await (options.refresh ?? refreshAccountToken)(account);
-  if (!ok || pool.findById(account.id) !== account) return false;
-  try {
-    (options.persist ?? saveAccounts)(pool.getAll());
-  } catch (error) {
-    pendingDurability.add(account);
-    throw error;
-  }
-  pendingDurability.delete(account);
-  return true;
+  if (pool.findById(account.id) !== account) return false;
+  // A rotation has to reach disk, because the old refresh token is already
+  // invalid. A failed save never turns a successful refresh into a failure;
+  // see persistCredentials.
+  if (ok) persistCredentials(account, pool, options.persist ?? saveAccounts);
+  return ok;
 }
 
 /**
@@ -407,6 +507,7 @@ async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<
  */
 export function saveAccounts(accounts: Account[], path?: string): void {
   writeAnthropicAccountsPreservingOtherProviders(serialize(accounts), path);
+  markAnthropicCredentialsPersisted(accounts);
 }
 
 export interface RefreshAccountsOnceOptions {

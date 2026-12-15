@@ -1,14 +1,20 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deserialize, serialize } from "../config/manager.js";
 import {
   ANTHROPIC_REFRESH_TIMEOUT_MS,
+  hasPendingAnthropicCredentialWrite,
   needsRefresh,
   refreshAccountsOnce,
   refreshAccountIfCurrent,
   refreshAccountToken,
   reserveAccountForDeletion,
+  saveAccounts,
 } from "../proxy/token-refresher.js";
 import { TokenPool } from "../proxy/token-pool.js";
-import type { Account } from "../proxy/types.js";
+import type { Account, AccountRecord } from "../proxy/types.js";
 import { DEFAULT_RATE_LIMITS, isTokenOnly } from "../proxy/types.js";
 
 function makeAccount(expiresAt: number): Account {
@@ -336,26 +342,23 @@ describe("refreshAccountToken", () => {
     expect(replacement.tokens.refreshToken).toBe("replacement-refresh");
   });
 
-  it("retries durability without another upstream refresh after persistence fails", async () => {
+  it("keeps a rotation that failed to save in memory without rotating it again", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
     const account = makeAccount(Date.now() + 5 * 60 * 1000);
     const pool = new TokenPool([account]);
     vi.mocked(fetch).mockResolvedValue(successfulRefreshResponse("ROTATED"));
-    const persist = vi.fn()
-      .mockImplementationOnce(() => { throw new Error("disk full"); })
-      .mockImplementationOnce(() => undefined);
+    const persist = vi.fn(() => { throw new Error("disk full"); });
 
-    await expect(refreshAccountIfCurrent(account, pool, { persist }))
-      .rejects.toThrow("disk full");
-
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-ROTATED");
-    expect(needsRefresh(account)).toBe(true);
-
+    // A save error never fails the refresh: the new tokens are live.
     expect(await refreshAccountIfCurrent(account, pool, { persist })).toBe(true);
+
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(persist).toHaveBeenCalledTimes(2);
     expect(account.tokens.refreshToken).toBe("sk-ant-ort01-ROTATED");
+    expect(account.healthy).toBe(true);
+    expect(hasPendingAnthropicCredentialWrite(account)).toBe(true);
+    // The fresh token is not due, so requests neither wait nor rotate again.
     expect(needsRefresh(account)).toBe(false);
+    pool.removeAccount(account.id);
   });
 
   it("scheduled and foreground refresh share ownership and refuse stale persistence", async () => {
@@ -721,3 +724,133 @@ function refreshPayloadResponseFor(expiresIn: number): Response {
     }),
   } as Response;
 }
+
+// ─── saving refreshed credentials ────────────────────────────────────────────
+
+describe("saving refreshed credentials", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn());
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function saveFailureLogs(): unknown[][] {
+    return vi.mocked(console.error).mock.calls.filter(call => String(call[0]).includes("could not be saved"));
+  }
+
+  it("retries a failed save in the background with growing delays and logs it once", async () => {
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    vi.mocked(fetch).mockResolvedValue(successfulRefreshResponse("ROTATED"));
+    const saved: string[] = [];
+    const persist = vi.fn((accounts: Account[]) => {
+      if (persist.mock.calls.length < 3) throw new Error("EBUSY: resource busy or locked, rename");
+      saved.push(accounts[0]!.tokens.refreshToken!);
+    });
+
+    expect(await refreshAccountIfCurrent(account, pool, { persist })).toBe(true);
+    expect(persist).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(999);
+    expect(persist).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(persist).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_999);
+    expect(persist).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(persist).toHaveBeenCalledTimes(3);
+
+    // The retry writes the credentials the account holds now.
+    expect(saved).toEqual(["sk-ant-ort01-ROTATED"]);
+    expect(hasPendingAnthropicCredentialWrite(account)).toBe(false);
+    expect(saveFailureLogs()).toHaveLength(1);
+
+    // Nothing further is scheduled once the write landed.
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+    expect(persist).toHaveBeenCalledTimes(3);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("caps the delay between save retries", async () => {
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    vi.mocked(fetch).mockResolvedValue(successfulRefreshResponse("ROTATED"));
+    const persist = vi.fn(() => { throw new Error("EBUSY"); });
+
+    await refreshAccountIfCurrent(account, pool, { persist });
+    await vi.advanceTimersByTimeAsync(2 * 60 * 60 * 1000);
+    const afterTwoHours = persist.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+
+    expect(persist.mock.calls.length).toBe(afterTwoHours + 1);
+    expect(saveFailureLogs()).toHaveLength(1);
+    pool.removeAccount(account.id);
+    await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+  });
+
+  it("stops retrying once any other write of the pool saved the account", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "cc-router-refresh-save-"));
+    try {
+      const account = makeAccount(Date.now() + 5 * 60 * 1000);
+      const pool = new TokenPool([account]);
+      vi.mocked(fetch).mockResolvedValue(successfulRefreshResponse("ROTATED"));
+      const persist = vi.fn(() => { throw new Error("EBUSY"); });
+
+      await refreshAccountIfCurrent(account, pool, { persist });
+      expect(hasPendingAnthropicCredentialWrite(account)).toBe(true);
+
+      // e.g. an account added through the API rewrites the whole pool.
+      const accountsPath = join(directory, "accounts.json");
+      saveAccounts(pool.getAll(), accountsPath);
+
+      expect(hasPendingAnthropicCredentialWrite(account)).toBe(false);
+      expect(JSON.parse(readFileSync(accountsPath, "utf8"))[0]).toMatchObject({
+        refreshToken: "sk-ant-ort01-ROTATED",
+      });
+      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+      expect(persist).toHaveBeenCalledTimes(1);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
+  it("drops the retry for an account that left the pool", async () => {
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    vi.mocked(fetch).mockResolvedValue(successfulRefreshResponse("ROTATED"));
+    const persist = vi.fn(() => { throw new Error("EBUSY"); });
+
+    await refreshAccountIfCurrent(account, pool, { persist });
+    pool.removeAccount(account.id);
+    await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(hasPendingAnthropicCredentialWrite(account)).toBe(false);
+  });
+
+  it("holds a retry back while the account is being deleted", async () => {
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    vi.mocked(fetch).mockResolvedValue(successfulRefreshResponse("ROTATED"));
+    const persist = vi.fn((_accounts: Account[]): void => { throw new Error("EBUSY"); });
+
+    await refreshAccountIfCurrent(account, pool, { persist });
+    const release = await reserveAccountForDeletion(account);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(persist).toHaveBeenCalledTimes(1);
+
+    // The deletion did not go through: the account is still in the pool.
+    release();
+    persist.mockImplementation(() => undefined);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(hasPendingAnthropicCredentialWrite(account)).toBe(false);
+  });
+});
