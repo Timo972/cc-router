@@ -19,12 +19,14 @@ vi.mock("../utils/claude-config.js", () => ({
   writeClaudeSettings: vi.fn(),
   readClaudeProxySettings: () => ({ baseUrl: "http://localhost:3456" }),
 }));
+const { runPreferences } = vi.hoisted(() => ({
+  runPreferences: { mode: "background", serverMode: false, port: 3456, configureClaudeCode: false } as const,
+}));
 vi.mock("../config/manager.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../config/manager.js")>()),
   accountsFileExists: () => true,
-  readConfig: () => ({
-    runPreferences: { mode: "background", serverMode: false, port: 3456, configureClaudeCode: false },
-  }),
+  readConfig: () => ({ runPreferences }),
+  readConfigStrict: () => ({ runPreferences }),
   writeConfig: vi.fn(),
 }));
 
