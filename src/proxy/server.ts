@@ -14,7 +14,7 @@ import type { IncomingMessage } from "http";
 import type { Socket } from "net";
 import type { Request, Response } from "express";
 import { EmptyPoolError, NoEligibleAccountError, TokenPool } from "./token-pool.js";
-import { expireTokenOnlyAccount, needsRefresh, refreshAccountIfCurrent, refreshAccountsOnce, refreshAfterUpstream401, saveAccounts, startRefreshLoop } from "./token-refresher.js";
+import { expireTokenOnlyAccount, hasPendingAnthropicCredentialWrite, needsRefresh, refreshAccountIfCurrent, refreshAccountsOnce, refreshAfterUpstream401, saveAccounts, startRefreshLoop } from "./token-refresher.js";
 import { createAccountRefreshRunner, type AccountRefreshResult } from "./account-refresh.js";
 import { loadAccounts, loadOpenAIAccounts, saveOpenAIAccountsToPath, accountsFileExists, readAccountsFromPath, readConfig, writeConfig, getAutoFailoverEnabled, getProxyRequestTimeoutMs, migrateLegacyAccountProviders, setProviderAccountsEnabled, upsertAccountRecord, removeAccountRecordById } from "../config/manager.js";
 import { createRefreshAllRunner, describeRefreshAll, refreshAllAccounts } from "./pool-refresh.js";
@@ -395,6 +395,9 @@ function publicAnthropicAccountView(
     healthy: a.enabled !== false && a.healthy && a.authExpired !== true,
     ...(a.authExpired ? { authExpired: true as const } : {}),
     ...(a.tokens.refreshToken ? {} : { tokenOnly: true as const }),
+    // Rotated credentials in use but not on disk yet: the dashboard shows
+    // "unsaved", the same marker as for OpenAI accounts.
+    ...(hasPendingAnthropicCredentialWrite(a) ? { credentialsPendingWrite: true as const } : {}),
     busy: a.busy || metrics.coolingDown,
     cooldownUntilMs: metrics.cooldownUntilMs ?? 0,
     globalCooldownUntilMs: metrics.globalCooldownUntilMs ?? 0,
