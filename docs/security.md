@@ -183,6 +183,34 @@ third party. Other credentials, such as a LiteLLM key, are forwarded as before.
 
 ---
 
+## Claude Desktop interceptor
+
+The mitmproxy addon that redirects Claude Desktop (see
+[claude-desktop.md](claude-desktop.md)) has to present the proxy secret, so it
+is written to `~/.cc-router/interceptor/addon.py` with the secret embedded and
+mode `0600` (directory `0700`). The auto-start definitions (the macOS
+LaunchAgent plist, the systemd user unit, the Windows `Run` value) only carry
+the target URL, never the secret.
+
+`cc-router client stop-desktop` and `disconnect` stop the process named in
+`mitmdump.pid` only after checking that it still is mitmdump (`tasklist` on
+Windows, `ps` on macOS/Linux); a PID reused by another program after a reboot
+is left alone and the stale file removed.
+
+Trusting the mitmproxy root CA lets mitmproxy read Claude Desktop's TLS
+traffic, and its private key sits in `~/.mitmproxy`. Where it is trusted:
+
+| Platform | Trust store | Privileges |
+|---|---|---|
+| Windows | Current user's Root store (`certutil -user`) | None; Windows asks you to confirm |
+| macOS | System keychain (machine-wide) | `sudo` |
+| Linux | `/usr/local/share/ca-certificates` (machine-wide) | `sudo` |
+
+`cc-router client disconnect` offers to remove it (on Windows from the user
+store and, for installs made by older versions, the machine store).
+
+---
+
 ## Docker
 
 In Docker mode, `accounts.json` is mounted from the host into the container. The container runs as the `node` user (non-root). The Dockerfile uses a minimal `node:22-alpine` image.
@@ -205,3 +233,5 @@ In Docker mode, `accounts.json` is mounted from the host into the container. The
 | DNS rebinding from a web page | Without a proxy secret only loopback `Host` names (plus `allowedHosts`) are served |
 | Cross-site requests from a web page | `/cc-router/*` refuses `Sec-Fetch-Site: cross-site`/`same-site` and a foreign `Origin` |
 | Proxy secret forwarded upstream | The catch-all proxy strips `Authorization`/`x-api-key` carrying the secret |
+| Proxy secret in world-readable service files | Only the `0600` interceptor addon holds it |
+| Stale `mitmdump.pid` naming another process | Process identity checked before it is signalled |
