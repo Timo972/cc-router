@@ -47,6 +47,14 @@ it("pending metadata publication failure never mutates credentials or aliases", 
   expect(() => withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, persist))).toThrow("pending fs failure");
   expect(persist).not.toHaveBeenCalled(); expect(store.snapshot().accounts[0]?.alias).toBe("old"); expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(before);
 });
+it("retries a transition rename that a scan of the new file blocks for a moment (Windows EPERM)", () => {
+  const { file, usage, store } = fixture(); const fail = vi.fn(); closers.push(registerUsageWriter(usage, store, fail));
+  const blocked = () => { throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); };
+  vi.mocked(renameSync).mockClear().mockImplementationOnce(blocked).mockImplementationOnce(blocked);
+  withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, () => writeFileSync(file, JSON.stringify(after))));
+  expect(vi.mocked(renameSync)).toHaveBeenCalledTimes(3); expect(fail).not.toHaveBeenCalled();
+  expect(store.snapshot().accounts[0]?.alias).toBe("new"); expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(after); expect(existsSync(join(usage, "account-transition.json"))).toBe(false);
+});
 // Directory fsyncs are no-ops on Windows, so the publication ordering is only observable elsewhere.
 const posix = process.platform !== "win32";
 it.skipIf(!posix)("syncs the accounts directory after publication and before retiring the transition", () => {

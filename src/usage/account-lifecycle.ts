@@ -1,8 +1,8 @@
 /** Credential-free coordination between accounts.json and the usage identity journal.
  * Import direction deliberately excludes config/manager and runtime. */
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { UsageStore } from "./store.js";
+import { renameWithRetry, UsageStore } from "./store.js";
 import { boundedString, object, usageProvider, type UsageProvider } from "./types.js";
 
 export interface AccountAlias { id: string; provider?: UsageProvider }
@@ -38,7 +38,7 @@ function syncDirectory(directory: string): void { if (process.platform === "win3
 function atomicPrivate(file: string, text: string): void {
   const tmp = `${file}.usage-tmp`; const fd = openSync(tmp, "w", 0o600);
   try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(tmp, file); syncDirectory(dirname(file));
+  renameWithRetry(tmp, file); syncDirectory(dirname(file));
 }
 function clearTransition(directory: string): void { unlinkSync(join(directory, "account-transition.json")); syncDirectory(directory); }
 function readTransition(directory: string): Transition | undefined {

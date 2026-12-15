@@ -92,9 +92,23 @@ function createFile(path: string, content: string): void {
   const fd = fs.openSync(path, "wx", 0o600);
   try { fs.writeFileSync(fd, content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
+/** Windows: an antivirus or indexer scanning a just-written file makes renaming it fail with
+ * EPERM, EBUSY or EACCES for a moment. Retry for about 1.5 s in all before failing the write. */
+const RENAME_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800];
+const RENAME_RETRY_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+export function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(from, to); return; }
+    catch (error) {
+      const delay = RENAME_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined || !RENAME_RETRY_CODES.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+    }
+  }
+}
 function atomicWrite(directory: string, name: string, value: unknown): void {
   const temp = join(directory, `.${name}.${randomUUID()}.tmp`);
-  try { createFile(temp, JSON.stringify(value) + "\n"); fs.renameSync(temp, join(directory, name)); syncDirectory(directory); }
+  try { createFile(temp, JSON.stringify(value) + "\n"); renameWithRetry(temp, join(directory, name)); syncDirectory(directory); }
   finally { try { fs.unlinkSync(temp); } catch (error) { if (!isMissing(error)) throw error; } }
 }
 
