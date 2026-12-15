@@ -51,7 +51,7 @@ describe("bootstrapAfterTeardown", () => {
 
     expect(ok).toBe(true);
     const verbs = launchctl.calls.map(c => c[0]);
-    // Every poll happens before the single bootstrap — no bootstrap is attempted
+    // Every poll happens before the single bootstrap. No bootstrap is attempted
     // while launchd still knows about the label.
     expect(verbs).toEqual(["print", "print", "print", "print", "bootstrap"]);
   });
@@ -68,7 +68,7 @@ describe("bootstrapAfterTeardown", () => {
   });
 
   it("gives up and reports failure when the job never goes away", async () => {
-    // The job outlives the deadline — bootstrap must not be attempted forever.
+    // The job outlives the deadline, so bootstrap must not be attempted forever.
     const launchctl = fakeLaunchctl({ printSucceedsTimes: Number.MAX_SAFE_INTEGER });
 
     const ok = await bootstrapAfterTeardown({

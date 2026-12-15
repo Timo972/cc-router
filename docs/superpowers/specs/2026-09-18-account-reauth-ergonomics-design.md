@@ -156,8 +156,8 @@ implementation and recorded in the plan as a manual check.
 `account-flows.ts` per section 4) gains two method choices, listed first:
 
 ```
-Sign in with the browser  (claude auth login — recommended)
-Create a long-lived token (claude setup-token — does not change Claude Code's login)
+Sign in with the browser  (claude auth login, recommended)
+Create a long-lived token (claude setup-token, does not change Claude Code's login)
 Extract automatically from macOS Keychain
 Read from ~/.claude/.credentials.json
 Paste tokens manually
@@ -233,7 +233,7 @@ prompt offers Claude, OpenAI and Grok, Claude first.
 3. Grok: print that credentials live in `~/.grok` and to run `grok login`
    followed by `accounts add grok`, exit 1. Grok is never routed and its
    record is an import.
-4. Print what is about to happen: "Re-authenticating `<id>` (openai) —
+4. Print what is about to happen: "Re-authenticating `<id>` (openai):
    sign in as `<email>`."
 5. Run the provider's `login` flow with the id fixed and the email prefilled.
    For Claude the method prompt still applies unless `--long-lived` is set.
@@ -267,7 +267,7 @@ type DashboardIntent =
 
 **`l` key.** With ACCOUNTS focused and a selected account: Claude or OpenAI
 sends the re-auth intent (email from `accountInfo.email`) and exits Ink.
-Grok shows the banner "Grok credentials live in ~/.grok — run grok login,
+Grok shows the banner "Grok credentials live in ~/.grok. Run grok login,
 then cc-router accounts add grok". With any other focus, or no account, the
 key is ignored. The accounts hint bar gains `l re-auth`.
 
@@ -283,7 +283,7 @@ re-renders.
 
 | Focus | Selection | Action |
 |---|---|---|
-| ACCOUNTS | Claude or OpenAI account | `api.refreshAccount(id)`; banner "Refreshed `<id>` — usage fresh" or the failure reason |
+| ACCOUNTS | Claude or OpenAI account | `api.refreshAccount(id)`; banner "Refreshed `<id>`: usage fresh" or the failure reason |
 | ACCOUNTS | Grok account | local Grok snapshot refresh only; banner "Refreshed `<id>`" |
 | ACCOUNTS | none | whole-pool refresh (today's behaviour) |
 | LOGS / MODELS | any | whole-pool refresh (today's behaviour) |
@@ -320,7 +320,7 @@ steps do not fail the request; only an unexpected throw returns 500.
 
 - Single-flight per id: a second request for an id already refreshing joins
   the running one, mirroring the whole-pool endpoint.
-- One activity log entry: `manual refresh <id> — usage fresh` or the failure
+- One activity log entry: `manual refresh <id>: usage fresh` or the failure
   summary.
 
 ## 7. Error handling summary

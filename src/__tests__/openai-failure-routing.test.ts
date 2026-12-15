@@ -82,7 +82,7 @@ describe("applyCodexFailureRouting", () => {
       { account }, undefined, makeRouter(), pool, () => NOW_MS,
     );
     // The primary-reset header carries no accompanying used-percent, so that
-    // window isn't known to be exhausted — Retry-After is the only trusted
+    // window isn't known to be exhausted. Retry-After is the only trusted
     // candidate, not the furthest-out reset merely because it was mentioned.
     expect(pool.setGlobalCooldownForAccount).toHaveBeenCalledWith(account, 120_000, "rate_limit");
   });
@@ -184,8 +184,8 @@ describe("applyCodexFailureRouting", () => {
       "x-codex-primary-reset-after-seconds": "3600",
     }, { account }, undefined, router, pool, () => NOW_MS).cooldownSeconds).toBe(60);
 
-    // The relative value still applies when the absolute one is unusable —
-    // here already in the past — matching how the snapshot is parsed.
+    // The relative value still applies when the absolute one is unusable
+    // (here already in the past), matching how the snapshot is parsed.
     expect(applyCodexFailureRouting(429, {
       "x-codex-primary-used-percent": "100",
       "x-codex-primary-reset-at": String(NOW_SEC - 5),

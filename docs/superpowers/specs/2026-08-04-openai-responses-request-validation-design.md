@@ -8,7 +8,7 @@ operates statelessly. To satisfy that contract, `toCodexBackendRequest`
 (`src/providers/openai/codex-transport.ts`) unconditionally rewrites every
 request: it forces `stream: true`, forces `store: false`, and strips
 `max_output_tokens`. The transport then always returns a `text/event-stream`
-body — `ensureEventStreamContentType` even relabels the content-type on error
+body. `ensureEventStreamContentType` even relabels the content-type on error
 responses.
 
 The `/v1/responses` handler (`src/proxy/responses-server.ts`) pipes those SSE
@@ -21,8 +21,8 @@ cannot see or control:
    this path, unlike the cross-route `/v1/messages` path, which already
    collapses a forced SSE stream back into a single JSON body for
    non-streaming callers (`collectOpenAIStreamAsAnthropicMessage`).
-2. A client that sets `store: true` — expecting server-side response retrieval
-   by id — has it silently flipped to `false`. We cannot honor `store: true`;
+2. A client that sets `store: true` (expecting server-side response retrieval
+   by id) has it silently flipped to `false`. We cannot honor `store: true`;
    the backend does not persist responses in subscription mode.
 3. A client that sets `max_output_tokens` has its output cap silently dropped.
    The response can therefore exceed the requested bound with no signal.
@@ -64,14 +64,14 @@ rather than a silent rewrite.
 
 The three rewrites are not equivalent, and the design treats them by severity:
 
-- **`stream`** — forcing it produces unusable output for a non-streaming
+- **`stream`**: forcing it produces unusable output for a non-streaming
   client. It is reconciled (Change 1), not rejected: the request is
   serviceable, so the router absorbs the backend's SSE-only constraint rather
   than failing the call.
-- **`store: true`** — genuinely impossible to honor. It becomes an explicit
+- **`store: true`**: genuinely impossible to honor. It becomes an explicit
   `400` (Change 2). Only an explicit `true` is rejected; an omitted `store` is
   not a client request and is still normalized to `false` silently.
-- **`max_output_tokens`** — a near-ubiquitous field whose drop yields a
+- **`max_output_tokens`**: a near-ubiquitous field whose drop yields a
   possibly-longer, not broken, response. It is kept as a silent normalization
   at the transport, but the responses handler emits an observable warning when
   the client set it explicitly (Change 3). Hard-rejecting it would be
@@ -84,7 +84,7 @@ Anthropic `max_tokens` (`anthropicToOpenAIResponses` sets
 `max_output_tokens: req.max_tokens`). Warning on that translated cap would fire
 on 100% of Claude traffic, so it stays silent.
 
-## Change 1 — Reconcile `stream: false` into a JSON Responses object
+## Change 1: Reconcile `stream: false` into a JSON Responses object
 
 The `/v1/responses` handler branches on `req.body.stream === true`:
 
@@ -130,13 +130,13 @@ The collector maps upstream outcomes to those variants:
 Content-type is consulted only to distinguish a genuine JSON 200 from an SSE
 200. That is safe because `ensureEventStreamContentType` only ever *adds* an
 event-stream label (it never mislabels a real SSE stream as JSON), and the
-dangerous case — a clobbered non-2xx error mislabeled as event-stream — is
+dangerous case (a clobbered non-2xx error mislabeled as event-stream) is
 handled first by the not-ok branch.
 
 `ensureEventStreamContentType` is left unchanged; the streaming passthrough
 path still relies on it. Only the reconcile path bypasses content-type.
 
-## Change 2 — Reject an explicit `store: true`
+## Change 2: Reject an explicit `store: true`
 
 In the `/v1/responses` handler, after the `isResponsesRequest` shape check and
 before account selection (this is a pure request-validity check that needs no
@@ -154,13 +154,13 @@ account), if `req.body.store === true` the handler responds:
 with HTTP `400`. An omitted or `false` `store` proceeds untouched; the
 transport continues to normalize it to `false`.
 
-The rejection also records one `warn` activity entry (see Change 4) —
-`accountId: "-"`, `statusCode: 400`, a `details` string naming the reason — and
+The rejection also records one `warn` activity entry (see Change 4) with
+`accountId: "-"`, `statusCode: 400` and a `details` string naming the reason, plus
 a console warning. It is recorded as a `warn`, not an `error`, because it is an
 expected client-contract rejection rather than a routing or upstream failure,
 and should not inflate error counts or the error feed.
 
-## Change 3 — Warn on dropped `max_output_tokens`
+## Change 3: Warn on dropped `max_output_tokens`
 
 The strip stays where it is, centralized in `toCodexBackendRequest`. In the
 `/v1/responses` handler, after validation, if
@@ -172,7 +172,7 @@ This fires only on the responses path and only when the client set the field
 explicitly. The cross-route path stays silent, as established in the validation
 boundary section.
 
-## Change 4 — A `warn` activity type
+## Change 4: A `warn` activity type
 
 `src/proxy/stats.ts` extends the `LogEntry.type` union from
 `"route" | "refresh" | "error"` to
@@ -230,11 +230,11 @@ POST /v1/responses
 
 ## Files Touched
 
-- `src/proxy/responses-server.ts` — `store: true` rejection, `max_output_tokens`
+- `src/proxy/responses-server.ts`: `store: true` rejection, `max_output_tokens`
   warning, and the `stream: false` reconcile branch; new `stats`/`logWarn`
   imports.
-- `src/protocol/openai-responses-collect.ts` — new `collectCodexResponseStream`.
-- `src/proxy/stats.ts` — add `"warn"` to the `LogEntry.type` union.
-- `src/ui/Dashboard.tsx` — render `warn` rows.
-- `src/proxy/logger.ts` — add `logWarn`.
+- `src/protocol/openai-responses-collect.ts`: new `collectCodexResponseStream`.
+- `src/proxy/stats.ts`: add `"warn"` to the `LogEntry.type` union.
+- `src/ui/Dashboard.tsx`: render `warn` rows.
+- `src/proxy/logger.ts`: add `logWarn`.
 - Tests alongside the collector and the responses handler.

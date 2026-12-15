@@ -9,7 +9,7 @@ describe("managesPidFile", () => {
   it("claims the PID file when launched by the OS service manager", () => {
     // The LaunchAgent/systemd unit sets CC_ROUTER_SERVICE, not CC_ROUTER_DAEMON.
     // Without this, a service-managed proxy leaves no PID file, so `cc-router
-    // stop` falls back to killing by port — which does not wait for the process
+    // stop` falls back to killing by port, which does not wait for the process
     // to actually exit.
     expect(managesPidFile({ CC_ROUTER_SERVICE: "1" })).toBe(true);
   });

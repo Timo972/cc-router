@@ -10,8 +10,8 @@ import type { AccountRecord } from "../proxy/types.js";
 /**
  * `cc-router start --accounts <path>` loads the pool from that file. Every
  * Anthropic write targeted the default `ACCOUNTS_PATH` regardless, so rotated
- * refresh tokens never reached the file they came from — they were lost on the
- * next restart — while the default file was overwritten with a pool it does not
+ * refresh tokens never reached the file they came from (they were lost on the
+ * next restart), while the default file was overwritten with a pool it does not
  * describe. The OpenAI side already binds its persister to the selected path.
  */
 

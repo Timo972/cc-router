@@ -107,7 +107,7 @@ function frameHeight(frame: string): number {
   return frame.split("\n").length;
 }
 
-/** An account whose usage carries many model-limit rows — renders much
+/** An account whose usage carries many model-limit rows: it renders much
  *  taller than the fleet's average row. */
 function tallAccount(id: string) {
   const account = makeAccount(id);
@@ -126,7 +126,7 @@ describe("dashboard viewport fitting", () => {
   it("fits the frame into a short terminal and keeps the header visible", async () => {
     // Ink can only erase as many lines as the viewport holds. A frame taller
     // than the terminal makes every poll re-append it, scrolling the header
-    // and OPERATIONS panel permanently out of view — the reported bug.
+    // and OPERATIONS panel permanently out of view (the reported bug).
     const dash = renderDashboard(tallHealth(), {}, { rows: 45, columns: 220 });
     try {
       await dash.waitUntil(() => {
@@ -142,8 +142,8 @@ describe("dashboard viewport fitting", () => {
   });
 
   it("shrinks the activity list before anything else on a mid-size terminal", async () => {
-    // 60 rows: the chrome fits, so the activity list absorbs the deficit —
-    // fewer rows visible, but the newest entries and the header both stay.
+    // 60 rows: the chrome fits, so the activity list absorbs the deficit
+    // (fewer rows visible, but the newest entries and the header both stay).
     const dash = renderDashboard(tallHealth(), {}, { rows: 60, columns: 220 });
     try {
       await dash.waitUntil(() => {
@@ -160,7 +160,7 @@ describe("dashboard viewport fitting", () => {
 
   it("re-fits immediately on a width-only resize that wraps lines taller", async () => {
     // Ink lays out at the new width on its own, but without a rows change the
-    // old hook bailed out of the React commit — so the fitting effect never
+    // old hook bailed out of the React commit, so the fitting effect never
     // remeasured the wrapped (taller) content and the overflow jump returned
     // until the next poll. Any resize must trigger a re-fit.
     const health = tallHealth();
@@ -198,7 +198,7 @@ describe("dashboard viewport fitting", () => {
   it("never emits an unbounded frame while settling after a shrink", async () => {
     // The viewport bound must hold on EVERY React commit, not just the
     // settled one: a shrink that waits for the passive measurement effect
-    // emits the old, now-oversized layout first — and one oversized frame is
+    // emits the old, now-oversized layout first, and one oversized frame is
     // all it takes for the terminal to scroll the header away.
     const dash = renderDashboard(tallHealth(), {}, { rows: 120, columns: 220 });
     try {
@@ -215,7 +215,7 @@ describe("dashboard viewport fitting", () => {
         expect(frameHeight(dash.lastFrame())).toBeLessThanOrEqual(35);
       });
       // Ink itself synchronously repaints the PREVIOUS commit's tree inside
-      // the resize event, before React can deliver the new bound — that one
+      // the resize event, before React can deliver the new bound. That one
       // transient cannot be intercepted, but it is capped by the previous
       // viewport's bound. Everything React emits afterwards must carry the
       // new bound. Without the synchronous bound, the narrower wrapping
@@ -232,7 +232,7 @@ describe("dashboard viewport fitting", () => {
 
   it("keeps the selected account and its delete confirmation visible in a short pane", async () => {
     // Blind whole-frame clipping let keyboard navigation select an account
-    // that was below the clip — and the delete confirmation rendered below
+    // that was below the clip, and the delete confirmation rendered below
     // it too, so a user could confirm a deletion without seeing the target
     // or the prompt. The accounts list must follow its selection like the
     // activity list does.
@@ -264,7 +264,7 @@ describe("dashboard viewport fitting", () => {
   it("does not oscillate when the next hidden account is much taller than average", async () => {
     // The grow step estimated the next account's height from the AVERAGE of
     // the visible rows. Two short accounts followed by one tall account made
-    // grow-add and overflow-remove alternate forever — hundreds of repaints
+    // grow-add and overflow-remove alternate forever: hundreds of repaints
     // per second and React's maximum-update-depth warning.
     const health = tallHealth();
     health.accounts = [makeAccount("short-01"), makeAccount("short-02"), tallAccount("tall-03")];
@@ -292,7 +292,7 @@ describe("dashboard viewport fitting", () => {
   it("keeps the delete confirmation visible when the selected account fills the pane", async () => {
     // A single account with many capacity rows can occupy the whole short
     // pane; the prompt used to render BELOW the account rows, where the clip
-    // swallowed it — while confirmDelete input stayed armed, so an unseen
+    // swallowed it, while confirmDelete input stayed armed, so an unseen
     // `y` deleted the account.
     const health = tallHealth();
     health.accounts = [tallAccount("tall-only")];
@@ -355,7 +355,7 @@ describe("dashboard viewport fitting", () => {
   it("does not oscillate when hidden activity rows wrap to several lines", async () => {
     // The log growth step assumed one line per row. A long details value in
     // a narrow pane wraps to 3-4 lines, so grow-add and overflow-remove
-    // alternated forever — 300+ repaints per 400ms at 56 rows x 80 columns.
+    // alternated forever: 300+ repaints per 400ms at 56 rows x 80 columns.
     const health = tallHealth();
     health.accounts = [makeAccount("only-account")];
     health.recentLogs = health.recentLogs.map(log => ({ ...log, details: "x".repeat(200) }));
@@ -379,7 +379,7 @@ describe("dashboard viewport fitting", () => {
 
   it("keeps the delete confirmation visible even when only the header fits", async () => {
     // With the operations panel present, an 11-12 row pane clipped the
-    // prompt that sat under the ACCOUNTS header — while confirmDelete input
+    // prompt that sat under the ACCOUNTS header, while confirmDelete input
     // stayed armed. An active prompt must outrank everything except the
     // header bar itself.
     const health = tallHealth();
@@ -470,7 +470,7 @@ describe("dashboard viewport fitting", () => {
     // so with the LAST account selected, a controller-driven grow/shrink
     // also shifts the offset. When the offsets were part of the memory
     // reset key, that reset wiped the pending attempt before the overflow
-    // could be denied — grow and shrink alternated forever (200+ repaints
+    // could be denied, so grow and shrink alternated forever (200+ repaints
     // per 400ms across rows 26-32).
     const health = tallHealth();
     health.accounts = [tallAccount("tall-01"), makeAccount("short-02")];
@@ -489,6 +489,90 @@ describe("dashboard viewport fitting", () => {
       expect(later - settled).toBeLessThanOrEqual(2);
       expect(frameHeight(dash.lastFrame())).toBeLessThanOrEqual(30);
       expect(dash.lastFrame()).toContain("short-02"); // selection stays visible
+    } finally {
+      await dash.cleanup();
+    }
+  }, 15_000);
+
+  it("fits the capacity rows listed under the selected account without oscillating", async () => {
+    // With ACCOUNTS focused the selected account lists one row per model
+    // allowance and cooldown. Those extra lines must go through the same
+    // measured fit as everything else: the frame stays bounded, the selection
+    // and its rows stay visible, and moving to a short account re-fits.
+    const health = tallHealth();
+    health.accounts = [makeAccount("short-01"), tallAccount("tall-02"), makeAccount("short-03")];
+    const dash = renderDashboard(health, {}, { rows: 30, columns: 220 });
+    try {
+      await dash.waitUntil(() => {
+        expect(dash.lastFrame()).toContain("ACCOUNTS");
+      });
+      await dash.press("\t");
+      await dash.press(KEY_DOWN);
+      await dash.waitUntil(() => {
+        const frame = dash.lastFrame();
+        expect(frame).toContain("tall-02");
+        expect(frame).toContain("Model Family 0 · included available 85%");
+        expect(frameHeight(frame)).toBeLessThanOrEqual(30);
+      });
+      vi.stubGlobal("fetch", vi.fn(() => new Promise(() => { /* hang */ })));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const settled = dash.frames().length;
+      await new Promise(resolve => setTimeout(resolve, 400));
+      expect(dash.frames().length - settled).toBeLessThanOrEqual(2);
+      expect(frameHeight(dash.lastFrame())).toBeLessThanOrEqual(30);
+
+      await dash.press(KEY_DOWN);
+      await dash.waitUntil(() => {
+        const frame = dash.lastFrame();
+        expect(frame).toContain("short-03");
+        expect(frame).toContain("Claude Fable · included available 30%");
+        expect(frame).not.toContain("Model Family 0 · included");
+        expect(frameHeight(frame)).toBeLessThanOrEqual(30);
+      });
+    } finally {
+      await dash.cleanup();
+    }
+  }, 15_000);
+
+  it("keeps every account on one aligned line in an 80-column terminal", async () => {
+    // The table is 95 columns wide. Ink wraps each cell on its own, so below
+    // that every row doubled in height, the columns stopped lining up, and an
+    // 80x24 terminal showed half the accounts.
+    const health = tallHealth();
+    const widest = health.accounts[2];
+    Object.assign(widest, { credentialsPendingWrite: true });
+    widest.rateLimits.usage.modelLimits[0].utilization = 1;
+    widest.rateLimits.usage.extraUsage = { enabled: true, spendLimitReached: true, usable: false };
+    const ansi = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
+    const dash = renderDashboard(health, {}, { rows: 100, columns: 80 });
+    try {
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("account-09"));
+      await dash.press("\t");
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("[e]"));
+      const lines = dash.lastFrame().replace(ansi, "").split("\n");
+      const rowIndex = (id: string) => lines.findIndex(line => line.includes(` ${id} `));
+      const first = rowIndex("account-01");
+      expect(first).toBeGreaterThan(0);
+      // Selected first row lists its capacity row below it; the rest follow
+      // one line each.
+      for (let i = 2; i <= 9; i++) {
+        expect(rowIndex(`account-0${i}`)).toBe(first + i);
+      }
+      expect(lines[rowIndex("account-03")]).toContain("unsaved");
+      for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
+
+      const legend = lines[first - 1];
+      expect(legend).toContain("note");
+      expect(legend).toContain("↻5h");
+      expect(legend).not.toContain("rst");
+      // The 5h column sits at the same offset in the legend and the rows.
+      expect(lines[rowIndex("account-02")].indexOf("40%") + 3).toBe(legend.indexOf("5h") + 2);
+
+      const footer = lines.filter(line => line.includes("[Tab]"));
+      expect(footer).toHaveLength(1);
+      expect(footer[0]).toContain("[d]");
+      expect(footer[0]).toContain("[^R]");
+      expect(footer[0]).toContain("[q]");
     } finally {
       await dash.cleanup();
     }

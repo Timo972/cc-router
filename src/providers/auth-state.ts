@@ -1,9 +1,9 @@
 /**
  * Terminal auth state, shared across providers.
  *
- * Each provider records "this credential is dead" differently — Anthropic
+ * Each provider records "this credential is dead" differently (Anthropic
  * persists `authExpired` after an `invalid_grant`, OpenAI quarantines the
- * account and tags `authFailure: "permanent"` — but for an operator the two
+ * account and tags `authFailure: "permanent"`), but for an operator the two
  * mean one thing: the refresh loop has stopped retrying and only
  * re-authentication brings the account back. Keeping that equivalence in one
  * place is what stops a display or a health check from handling one provider

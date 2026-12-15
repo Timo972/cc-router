@@ -5,7 +5,7 @@ import { createOpenAIAccount, type OpenAIAccount } from "../providers/openai/acc
 import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 
 /**
- * Replacing an account's credentials in the live pool — what re-authenticating
+ * Replacing an account's credentials in the live pool: what re-authenticating
  * an existing account id does.
  *
  * This exists because a terminally rejected refresh token has exactly one
@@ -15,7 +15,7 @@ import type { OpenAISubscriptionAccount } from "../providers/openai/token-refres
  * refresh token lost. Replacement closes that path.
  *
  * Both transactions mutate the live array and persist, rolling the mutation
- * back if the write throws — the same shape as `addOpenAIAccountTransaction`.
+ * back if the write throws (the same shape as `addOpenAIAccountTransaction`).
  * Leaving the pool ahead of disk would let a later whole-pool write persist
  * credentials the operator never installed.
  */
@@ -111,7 +111,7 @@ export interface ReplaceOpenAIAccountOptions<
 /**
  * OpenAI counterpart. No reservation is needed: refresh locks are keyed by
  * object identity, so a refresh still running against the replaced object
- * mutates an object no longer in the array — it cannot overwrite the new
+ * mutates an object no longer in the array. It cannot overwrite the new
  * credentials, and the whole-pool write it may trigger sees the new ones.
  */
 export function replaceOpenAIAccountTransaction(

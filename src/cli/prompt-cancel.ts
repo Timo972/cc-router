@@ -6,7 +6,7 @@ import * as readline from "node:readline";
  * `@inquirer/prompts` has no Escape handling of its own, but every prompt
  * takes an `AbortSignal`. While a flow runs we listen for the decoded Escape
  * key and abort the signal, which rejects the active prompt with an
- * `AbortPromptError` — the same shape a Ctrl-C produces, so callers treat
+ * `AbortPromptError`, the same shape a Ctrl-C produces, so callers treat
  * both as "the operator changed their mind".
  *
  * Decoded keys, not raw chunks: an arrow key is `ESC [ B`, and a terminal
@@ -22,7 +22,7 @@ export interface DecodedKey {
   meta?: boolean;
 }
 
-/** The Escape key itself — not an escape sequence and not an Alt-chord. */
+/** The Escape key itself, not an escape sequence and not an Alt-chord. */
 export function isEscapeKey(key: DecodedKey | undefined): boolean {
   return key?.name === "escape" && key.sequence === "\x1b";
 }

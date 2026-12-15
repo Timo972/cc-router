@@ -74,7 +74,7 @@ describe("renameAccountTransaction", () => {
 
     expect(() => renameAccountTransaction("old", "new", new Set(["old"]), ports))
       .toThrow("disk full");
-    // Runtime state must match what is actually on disk — the old id.
+    // Runtime state must match what is actually on disk: the old id.
     expect(ports.rename).toHaveBeenNthCalledWith(2, "new", "old");
     expect(ports.renameSessions).toHaveBeenNthCalledWith(2, "new", "old");
   });

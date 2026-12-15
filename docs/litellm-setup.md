@@ -39,7 +39,7 @@ The LiteLLM config is at `litellm-config.yaml`. Key setting:
 
 ```yaml
 general_settings:
-  forward_client_headers_to_llm_api: true  # CRITICAL — do not remove
+  forward_client_headers_to_llm_api: true  # CRITICAL: do not remove
 ```
 
 This tells LiteLLM to forward the `Authorization: Bearer <oauth-token>` header that cc-router injects. Without it, requests will fail with 401.

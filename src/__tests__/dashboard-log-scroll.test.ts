@@ -38,7 +38,7 @@ describe("followScrollWindow", () => {
 
   it("jumps the window when the selection lands far outside it", () => {
     // The selection is index-anchored to a timestamp, so a burst of new
-    // entries can move it many rows at once — the window must still follow.
+    // entries can move it many rows at once. The window must still follow.
     expect(followScrollWindow(0, 40, 50, 20)).toBe(21);
     expect(followScrollWindow(30, 0, 50, 20)).toBe(0);
   });
@@ -81,7 +81,7 @@ describe("activity list follow-scroll", () => {
       });
 
       // 20 steps down: the selection walks from index 0 to 20, crossing the
-      // bottom edge on the last step — the window must shift to [1..20].
+      // bottom edge on the last step, so the window must shift to [1..20].
       // row01 disappearing is the proof: the selected row's id also appears
       // in the detail panel, so its presence alone would not distinguish a
       // scrolled list from a stuck one.

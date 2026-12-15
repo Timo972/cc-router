@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TelemetrySnapshot } from "../config/telemetry.js";
 import type { OpenAIResponsesRequest } from "../protocol/openai-responses-types.js";
 import { createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
+import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { gzipSync } from "node:zlib";
 import { mountAnthropicMessagesRoute } from "../proxy/anthropic-messages-route.js";
@@ -94,7 +95,7 @@ function telemetryText(): string {
  * Poll until `condition` holds, then fail loudly if it never does.
  *
  * Returning quietly on exhaustion made every timeout surface as whatever the
- * next assertion happened to say — a missing span read as
+ * next assertion happened to say: a missing span read as
  * "expected undefined to match object", which names neither the span nor the
  * wait that gave up. `what` puts the real failure in the message.
  */
@@ -159,7 +160,7 @@ function openAIAccount(id: string): OpenAIAccount {
 }
 
 type ForwardOpenAI = (opts: {
-  account: OpenAIAccount;
+  account: OpenAISubscriptionAccount;
   body: OpenAIResponsesRequest;
   stream: boolean;
   signal?: AbortSignal;
@@ -625,14 +626,14 @@ describe("proxy telemetry", () => {
     try {
       // The route arms the incoming socket with the SAME idle timeout as the
       // upstream request, and arms it first, so on an unanswered upstream the
-      // incoming timer is the one that would naturally fire — classifying the
+      // incoming timer is the one that would naturally fire, classifying the
       // request `cancelled` rather than the `timeout` this test is about. The
       // trickle below keeps the incoming socket busy so the upstream timer
       // wins instead, which makes the size of that margin what decides whether
       // this test is stable.
       //
       // The tolerated gap tracks this timeout, so at 50ms a single ~50ms stall
-      // in byte arrival flipped the race — and a loaded CI runner produces
+      // in byte arrival flipped the race, and a loaded CI runner produces
       // stalls that big. Measured by starving the trickle: at 50ms it already
       // fails with a 60ms gap; at 500ms it still passes at 400ms and only
       // fails past 600ms.

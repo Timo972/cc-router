@@ -61,7 +61,7 @@ export function createClaudeResetConsumer(deps: ClaudeResetConsumerDeps) {
     if (!grantId) {
       if (attempt.retry) {
         throw new ResetNotSubmittedError(409,
-          "Earlier reset attempt can't be matched any more (router restarted?) — check rst before redeeming again; nothing sent", true);
+          "Earlier reset attempt can't be matched any more (router restarted?). Check rst before redeeming again; nothing sent", true);
       }
       // One unresolved claim per account: a client that lost track of it
       // (renamed row, restarted dashboard) is handed its id to retry instead
@@ -69,18 +69,18 @@ export function createClaudeResetConsumer(deps: ClaudeResetConsumerDeps) {
       const unresolved = [...(pinned.get(account.id) ?? [])].find(([, entry]) => !entry.settled)?.[0];
       if (unresolved) {
         throw new ResetNotSubmittedError(409,
-          "An earlier reset attempt on this account never confirmed — press Ctrl+R again to retry it; nothing sent", false, unresolved);
+          "An earlier reset attempt on this account never confirmed. Press Ctrl+R again to retry it; nothing sent", false, unresolved);
       }
       const usage = account.rateLimits.usage;
-      if (usage?.fetchStatus !== "fresh") throw new ResetNotSubmittedError(409, "Reset status is stale — reload with R; nothing sent");
+      if (usage?.fetchStatus !== "fresh") throw new ResetNotSubmittedError(409, "Reset status is stale. Reload with R; nothing sent");
       const resets = usage.limitResets;
       const next = resets?.eligible ? resets.grants.find(grant => grant.id === resets.nextGrantId) : undefined;
       if (!next) throw new ResetNotSubmittedError(409, "No reset available for this account");
       if (next.clears.length === 0) {
-        throw new ResetNotSubmittedError(409, "Reset refill scope unknown — update cc-router; nothing sent");
+        throw new ResetNotSubmittedError(409, "Reset refill scope unknown. Update cc-router; nothing sent");
       }
       if (!offerMatches(attempt.offer, next)) {
-        throw new ResetNotSubmittedError(409, "Reset offer changed since you confirmed — review it and confirm again; nothing sent");
+        throw new ResetNotSubmittedError(409, "Reset offer changed since you confirmed. Review it and confirm again; nothing sent");
       }
       grantId = next.id;
     }
@@ -88,14 +88,14 @@ export function createClaudeResetConsumer(deps: ClaudeResetConsumerDeps) {
     if (!who?.org || !who.principal) throw new ResetNotSubmittedError(503, "Account identity unknown; reset not submitted");
     const { org, principal } = who;
     // Grant ids are shared across accounts (and teammates): re-authenticating
-    // this id as anyone else — another organization, or another member of the
-    // same one — must not aim the old claim at their reset. Only the
+    // this id as anyone else (another organization, or another member of the
+    // same one) must not aim the old claim at their reset. Only the
     // original account holder can settle it.
     if (pin && (pin.org !== org || pin.principal !== principal)) {
       // Abandoned for good: it must not hold this account's new redemptions.
       pinned.get(account.id)?.delete(requestId);
       throw new ResetNotSubmittedError(409,
-        "Account now signs in as someone other than the earlier reset attempt — check rst before redeeming again; nothing sent", true);
+        "Account now signs in as someone other than the earlier reset attempt. Check rst before redeeming again; nothing sent", true);
     }
     let pins = pinned.get(account.id);
     if (!pins) pinned.set(account.id, pins = new Map());
@@ -115,7 +115,7 @@ export function createClaudeResetConsumer(deps: ClaudeResetConsumerDeps) {
     } catch (error) {
       // A first claim that provably never left must not bind this id: the
       // next press may confirm a different offer. A pin from an earlier,
-      // possibly-sent attempt stays — that one still needs its own grant.
+      // possibly-sent attempt stays. That one still needs its own grant.
       if (firstAttempt && error instanceof ResetNotSubmittedError) pinned.get(account.id)?.delete(requestId);
       throw error;
     }
@@ -123,7 +123,7 @@ export function createClaudeResetConsumer(deps: ClaudeResetConsumerDeps) {
     if (entry) entry.settled = true;
     return result.resetsLeft === undefined ? result : { ...result, resetsLeft: othersLeft + result.resetsLeft };
   };
-  /** Whether this id was already sent for this account id — survives re-auth, unlike per-object state. */
+  /** Whether this id was already sent for this account id (survives re-auth, unlike per-object state). */
   const isReplay = (account: Account, requestId: string): boolean => pinned.get(account.id)?.has(requestId) === true;
   /** Called by the rename transaction (and its rollback): pins follow the router id. */
   const renameAccount = (oldId: string, newId: string): void => {

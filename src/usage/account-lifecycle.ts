@@ -1,8 +1,8 @@
 /** Credential-free coordination between accounts.json and the usage identity journal.
  * Import direction deliberately excludes config/manager and runtime. */
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { UsageStore } from "./store.js";
+import { renameWithRetry, UsageStore } from "./store.js";
 import { boundedString, object, usageProvider, type UsageProvider } from "./types.js";
 
 export interface AccountAlias { id: string; provider?: UsageProvider }
@@ -26,11 +26,19 @@ function aliases(records: readonly { id: string; provider?: string }[]): Account
   return records.filter(r => r.provider !== "openai_api_key").map(r => ({ id: boundedString(r.id, "account alias", 128), provider: usageProvider(r.provider ?? "anthropic_subscription") })).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 }
 const equal = (a: readonly { id: string; provider?: string }[], b: readonly { id: string; provider?: string }[]) => JSON.stringify(aliases(a)) === JSON.stringify(aliases(b));
+/** Change detection on the raw id and provider strings. Validating them here let one hand-edited id
+ * (such as "work ") fail every credential save, token refreshes included; validation belongs to
+ * the usage bookkeeping, which a credential write never waits for. */
+function identities(records: readonly { id: string; provider?: string }[]): string {
+  const list: readonly ({ id?: unknown; provider?: unknown } | null)[] = Array.isArray(records) ? records : [];
+  return JSON.stringify(list.filter(r => r?.provider !== "openai_api_key").map(r => JSON.stringify([r?.id, r?.provider ?? "anthropic_subscription"])).sort());
+}
+const sameIdentities = (a: readonly { id: string; provider?: string }[], b: readonly { id: string; provider?: string }[]) => identities(a) === identities(b);
 function syncDirectory(directory: string): void { if (process.platform === "win32") return; const fd = openSync(directory, "r"); try { fsyncSync(fd); } finally { closeSync(fd); } }
 function atomicPrivate(file: string, text: string): void {
   const tmp = `${file}.usage-tmp`; const fd = openSync(tmp, "w", 0o600);
   try { writeFileSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
-  renameSync(tmp, file); syncDirectory(dirname(file));
+  renameWithRetry(tmp, file); syncDirectory(dirname(file));
 }
 function clearTransition(directory: string): void { unlinkSync(join(directory, "account-transition.json")); syncDirectory(directory); }
 function readTransition(directory: string): Transition | undefined {
@@ -56,11 +64,17 @@ export function reconcileUsageAccounts(store: UsageStore, records: readonly Acco
   }
   for (const account of current) store.account(account.provider!, account.id);
 }
+/** The renamed account, or undefined when the rename does not fit the transition's alias sets. */
+function renameSource(transition: Transition): AccountAlias | undefined {
+  if (!transition.rename) return undefined;
+  const { oldId, newId } = transition.rename;
+  const source = transition.before.find(a => a.id === oldId);
+  return source && transition.after.some(a => a.id === newId && a.provider === source.provider) ? source : undefined;
+}
 function applyRename(store: UsageStore, transition: Transition, committed: boolean): void {
   if (!transition.rename) return;
   const { oldId, newId } = transition.rename;
-  const source = transition.before.find(a => a.id === oldId);
-  if (!source || !transition.after.some(a => a.id === newId && a.provider === source.provider)) throw new Error("Invalid rename transition");
+  const source = renameSource(transition); if (!source) throw new Error("Invalid rename transition");
   const from = committed ? oldId : newId; const to = committed ? newId : oldId;
   const accounts = store.snapshot().accounts;
   const old = accounts.find(a => !a.retired && a.provider === source.provider && a.alias === from);
@@ -77,6 +91,34 @@ export function recoverAccountTransition(store: UsageStore, directory: string, r
   reconcileUsageAccounts(store, records);
   clearTransition(directory);
 }
+/** Startup recovery always lets the writer start. A transition that can no longer be resolved
+ * against the configured accounts (it outlived later account changes, or its file is damaged) is
+ * dropped, the span since it was written becomes a collection gap, and the caller's reconciliation
+ * retires and creates aliases from the configuration. A storage error still fails and keeps it. */
+export function recoverAccountTransitionOnStart(store: UsageStore, directory: string, records: readonly AccountAlias[]): void {
+  aliases(records); // An invalid configuration is not the transition's fault: it fails as before.
+  try { recoverAccountTransition(store, directory, records); return; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== undefined) throw error; }
+  const file = join(directory, "account-transition.json");
+  store.addClosedGap(new Date(Math.min(statSync(file).mtimeMs, Date.now())).toISOString(), "Account changes could not be matched to usage history; account identities were reconciled from the configured accounts.");
+  clearTransition(directory);
+}
+/** After a change the store could not journal, a pending transition must still describe
+ * accounts.json, or every later start refuses it. The side the old file matched becomes the
+ * aliases just saved, so the next start resolves the transition as it would have before this
+ * change; a rename survives only while it still fits. A transition that matched neither side
+ * stays as it is, for the startup safety net. */
+function retargetPendingTransition(directory: string, previous: readonly { id: string; provider?: string }[], next: readonly { id: string; provider?: string }[]): void {
+  const pending = readTransition(directory); if (!pending) return;
+  const side = equal(previous, pending.after) ? "after" : equal(previous, pending.before) ? "before" : undefined;
+  if (!side) return;
+  const retargeted: Transition = side === "after" ? { ...pending, after: aliases(next) } : { ...pending, before: aliases(next) };
+  if (side === "before") delete retargeted.previousFileExisted; // accounts.json exists now.
+  if (retargeted.rename && !renameSource(retargeted)) delete retargeted.rename;
+  const file = join(directory, "account-transition.json"); const { atime, mtime } = statSync(file);
+  atomicPrivate(file, JSON.stringify(retargeted));
+  utimesSync(file, atime, mtime); // A gap recorded for this transition starts when it was first written.
+}
 /** Supply explicit rename intent: never infer identity from tokens, profiles, or one add+delete. */
 export function withUsageRename<T>(accountsPath: string, oldId: string, newId: string, persist: () => T): T {
   const key = resolve(accountsPath); if (renameHints.has(key)) throw new Error("Account rename already in progress");
@@ -85,16 +127,32 @@ export function withUsageRename<T>(accountsPath: string, oldId: string, newId: s
 export function coordinateAccountWrite(accountsPath: string, previous: readonly { id: string; provider?: string }[], next: readonly { id: string; provider?: string }[], persist: () => void): void {
   const directory = usageDirectoryForAccounts(accountsPath);
   // Ordinary rotating-token writes have no identity effects and never depend on history availability.
-  if (equal(previous, next) || !existsSync(directory)) { persist(); return; }
-  const registered = writers.get(resolve(directory)); const store = registered?.store ?? UsageStore.open(directory);
+  if (sameIdentities(previous, next) || !existsSync(directory)) { persist(); return; }
+  const registered = writers.get(resolve(directory)); let store: UsageStore | undefined;
+  let before: AccountAlias[]; let after: AccountAlias[];
   try {
-    recoverAccountTransition(store, directory, aliases(previous));
-    reconcileUsageAccounts(store, aliases(previous));
+    before = aliases(previous); after = aliases(next);
+    store = registered?.store ?? UsageStore.open(directory);
+    recoverAccountTransition(store, directory, before);
+    reconcileUsageAccounts(store, before);
+  } catch (error) {
+    // Credential writes never wait for usage history (another writer, a stale lock, an unresolved
+    // transition, an account id the history rejects). Nothing is journaled for this change; the
+    // next router start reconciles the usage accounts with accounts.json, and a pending
+    // transition is retargeted to the saved aliases for its recovery.
+    if (!registered) { try { store?.close(); } catch { /* The store keeps its own uncertainty markers. */ } }
+    console.warn(`Warning: usage history bookkeeping skipped for this account change (${error instanceof Error ? error.message : String(error)}); it is reconciled when the router next starts.`);
+    persist();
+    try { retargetPendingTransition(directory, previous, next); }
+    catch { /* The next start drops a transition that no longer matches and records a gap. */ }
+    return;
+  }
+  try {
     const previousFileExisted = existsSync(accountsPath);
     const transition: Transition = {
       version: 1,
-      before: aliases(previous),
-      after: aliases(next),
+      before,
+      after,
       ...(previousFileExisted ? {} : { previousFileExisted: false }),
       ...(renameHints.has(resolve(accountsPath)) ? { rename: renameHints.get(resolve(accountsPath))! } : {}),
     };
@@ -111,7 +169,7 @@ export function coordinateAccountWrite(accountsPath: string, previous: readonly 
     } catch (error) {
       // A writer (or the directory fsync) can throw after publication. Restore credentials before the alias.
       try {
-        if (existsSync(accountsPath) && equal(JSON.parse(readFileSync(accountsPath, "utf8")) as AccountAlias[], next)) {
+        if (existsSync(accountsPath) && sameIdentities(JSON.parse(readFileSync(accountsPath, "utf8")) as AccountAlias[], next)) {
           if (previousFileExisted) {
             atomicPrivate(accountsPath, previousText!);
           } else {
@@ -127,7 +185,7 @@ export function coordinateAccountWrite(accountsPath: string, previous: readonly 
     }
     // Credential publication is committed. Do not tell callers to roll their pools back if
     // retirement/addition fails: retain the pending record and expose unavailable history.
-    try { reconcileUsageAccounts(store, aliases(next)); clearTransition(directory); }
+    try { reconcileUsageAccounts(store, after); clearTransition(directory); }
     catch { registered?.failed?.(); }
   } finally { if (!registered) store.close(); }
 }

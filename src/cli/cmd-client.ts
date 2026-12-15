@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import chalk from "chalk";
 import { existsSync } from "fs";
 import { input, confirm } from "@inquirer/prompts";
-import { readConfig, writeConfig, type ClientConfig } from "../config/manager.js";
+import { readConfig, readConfigStrict, writeConfig, type ClientConfig } from "../config/manager.js";
 import { writeClaudeSettings, removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
 import { codexBaseUrlFromRouterUrl, writeCodexRouterConfigFromClient, removeCodexRouterConfig } from "../utils/codex-config.js";
 import { isMacos, isWindows } from "../utils/platform.js";
@@ -22,6 +22,8 @@ import {
   uninstallInterceptorService,
   isInterceptorServiceInstalled,
   removeCaCert,
+  caTrustPrivilegeNote,
+  manualCaInstallCommand,
 } from "../interceptor/mitmproxy-manager.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -110,7 +112,7 @@ function formatUrl(raw: string): string {
 }
 
 function mergeStoredClient(patch: Partial<ClientConfig>): ClientConfig | undefined {
-  const config = readConfig();
+  const config = readConfigStrict();
   if (!config.client) return undefined;
   const client = { ...config.client, ...patch };
   writeConfig({ ...config, client });
@@ -159,12 +161,12 @@ export function registerClient(program: Command): void {
         console.error(chalk.gray("  Make sure the server is running and accessible.\n"));
         process.exit(1);
       }
-      console.log(chalk.green(`✓ Connected — ${test.data?.accounts?.length ?? "?"} accounts on server\n`));
+      console.log(chalk.green(`✓ Connected: ${test.data?.accounts?.length ?? "?"} accounts on server\n`));
 
       // 4. Save client config
       const clientCfg: ClientConfig = { remoteUrl: url };
       if (secret) clientCfg.remoteSecret = secret;
-      writeConfig({ ...readConfig(), client: clientCfg });
+      writeConfig({ ...readConfigStrict(), client: clientCfg });
 
       // 5. Configure Claude Code
       writeClaudeSettings(0, url, secret ?? "proxy-managed", opts?.model);
@@ -193,7 +195,7 @@ export function registerClient(program: Command): void {
 
       if (wantsDesktop) {
         await setupDesktopInterception(url, secret);
-        const current = readConfig();
+        const current = readConfigStrict();
         if (current.client) {
           current.client = { ...current.client, desktopEnabled: true };
           writeConfig(current);
@@ -267,17 +269,17 @@ export function registerClient(program: Command): void {
 
         // Full teardown is the right moment to offer removing the system-wide
         // root CA. It's left in place by default because reconnecting reuses it
-        // and reinstalling needs sudo again — but a permanently trusted CA whose
-        // private key lives in ~/.mitmproxy is a real leftover if you're done.
+        // and reinstalling asks for confirmation again. But a permanently trusted
+        // CA whose private key lives in ~/.mitmproxy is a real leftover if you're done.
         const removeCa = await confirm({
-          message: "Also remove the mitmproxy root CA from your system trust store? (needs sudo/admin — recommended if you won't reconnect)",
+          message: `Also remove the mitmproxy root CA from your trust store? (${caTrustPrivilegeNote()}; recommended if you won't reconnect)`,
           default: false,
         });
         if (removeCa) {
           const ok = await removeCaCert();
           console.log(ok
             ? chalk.green("✓ mitmproxy root CA removed from the trust store")
-            : chalk.yellow("⚠ Could not remove the CA automatically — remove 'mitmproxy' from your OS trust store manually"));
+            : chalk.yellow("⚠ Could not remove the CA automatically. Remove 'mitmproxy' from your OS trust store manually."));
         } else {
           console.log(chalk.gray("  Left the mitmproxy CA in your trust store (reused on reconnect)."));
         }
@@ -286,7 +288,7 @@ export function registerClient(program: Command): void {
       removeClaudeSettings();
       removeCodexRouterConfig();
 
-      const current = readConfig();
+      const current = readConfigStrict();
       delete current.client;
       writeConfig(current);
 
@@ -323,7 +325,7 @@ export function registerClient(program: Command): void {
       console.log(`  Claude:   ${claude.baseUrl ? chalk.green(claude.baseUrl) : chalk.red("not configured")}`);
 
       if (!test.ok) {
-        console.log(`  Server:   ${chalk.red("unreachable")} — ${test.error}`);
+        console.log(`  Server:   ${chalk.red("unreachable")} (${test.error})`);
         console.log(chalk.gray("\n  The remote proxy isn't responding. Your requests may be failing."));
         console.log();
         return;
@@ -397,17 +399,17 @@ export function registerClient(program: Command): void {
         if (isMacos()) {
           const extStatus = await getNetworkExtensionStatus();
           if (extStatus === "waiting") {
-            console.log(chalk.red("    ⚠  Network Extension NOT approved — interceptor won't capture traffic!"));
+            console.log(chalk.red("    ⚠  Network Extension NOT approved: interceptor won't capture traffic!"));
             console.log(chalk.gray("    Fix: System Settings → General → Login Items & Extensions → Network Extensions"));
           } else if (extStatus === "not_installed") {
-            console.log(chalk.yellow("    ⚠  Network Extension not installed — will be triggered on first start"));
+            console.log(chalk.yellow("    ⚠  Network Extension not installed (will be triggered on first start)"));
           } else if (extStatus === "enabled") {
             console.log(`    ${chalk.green("✓")} ${chalk.gray("Network Extension: enabled")}`);
           }
         }
         console.log(chalk.gray("    Scope: /v1/messages + /v1/models  (normal chat NOT routed)"));
       } else {
-        console.log(`    ${chalk.gray("not configured — enable with: cc-router client connect --desktop")}`);
+        console.log(`    ${chalk.gray("not configured (enable with: cc-router client connect --desktop)")}`);
       }
 
       console.log();
@@ -517,7 +519,7 @@ export function registerClient(program: Command): void {
       if (isInterceptorServiceInstalled() && !opts.keepAutostart) {
         await uninstallInterceptorService();
         console.log(chalk.green("✓ Auto-start on boot removed"));
-        const cfg = readConfig();
+        const cfg = readConfigStrict();
         if (cfg.client) {
           cfg.client.desktopAutoStart = false;
           writeConfig(cfg);
@@ -541,19 +543,19 @@ function printCodexTokenReminder(hasSecret: boolean): void {
 
 /**
  * Printed before asking the user whether to enable Desktop interception.
- * The copy is deliberately explicit about WHAT works and WHAT doesn't — users
+ * The copy is deliberately explicit about WHAT works and WHAT doesn't. Users
  * who expect the normal chat to go through CC-Router will hit confusion fast,
  * and we can head it off here by framing this as a "Cowork / Agent mode" feature.
  */
 export function printDesktopSupportExplainer(): void {
-  console.log(chalk.bold.cyan("\n  🖥  Claude Desktop — what CC-Router can route\n"));
+  console.log(chalk.bold.cyan("\n  🖥  Claude Desktop: what CC-Router can route\n"));
   console.log(
     "  Claude Desktop does NOT expose ANTHROPIC_BASE_URL, so CC-Router uses\n" +
     "  mitmproxy to selectively intercept only the traffic it can handle:\n"
   );
-  console.log(chalk.green("  ✓ Cowork / Agent mode       ") + chalk.gray("— /v1/messages (this is what gets routed)"));
-  console.log(chalk.green("  ✓ Claude Code inside Desktop") + chalk.gray("— /v1/messages (same as CLI)"));
-  console.log(chalk.red("  ✗ Normal chat               ") + chalk.gray("— goes to claude.ai webview, NOT redirectable"));
+  console.log(chalk.green("  ✓ Cowork / Agent mode:        ") + chalk.gray("/v1/messages (this is what gets routed)"));
+  console.log(chalk.green("  ✓ Claude Code inside Desktop: ") + chalk.gray("/v1/messages (same as CLI)"));
+  console.log(chalk.red("  ✗ Normal chat:                ") + chalk.gray("goes to claude.ai webview, NOT redirectable"));
   console.log();
   console.log(chalk.gray(
     "  TL;DR: Your LLM-heavy workflows (Cowork, agent tasks, in-Desktop\n" +
@@ -565,12 +567,12 @@ export function printDesktopSupportExplainer(): void {
 
 /**
  * Prints the macOS Network Extension approval walkthrough.
- * This is the #1 gotcha — mitmdump starts silently but captures nothing
+ * This is the #1 gotcha: mitmdump starts silently but captures nothing
  * until the user flips the toggle in System Settings.
  */
 export function printNetworkExtensionInstructions(): void {
   if (!isMacos()) return;
-  console.log(chalk.bold.yellow("\n  ⚠  IMPORTANT — macOS Network Extension approval\n"));
+  console.log(chalk.bold.yellow("\n  ⚠  IMPORTANT: macOS Network Extension approval\n"));
   console.log("  The first time mitmproxy runs in local mode, macOS installs a");
   console.log("  Network Extension (" + chalk.cyan("Mitmproxy Redirector") + ") that must be approved");
   console.log("  manually. " + chalk.red("Without this step, mitmproxy captures ZERO traffic.") + "\n");
@@ -631,21 +633,19 @@ async function setupDesktopInterception(target: string, secret?: string): Promis
     console.log(chalk.green("✓ CA certificate already present"));
   }
 
-  // 3. Install CA cert (requires sudo)
+  // 3. Trust the CA cert (sudo on macOS/Linux, a confirmation on Windows)
   console.log();
   console.log(chalk.yellow("The mitmproxy CA certificate must be trusted by your OS so that"));
-  console.log(chalk.yellow("Claude Desktop accepts the local interceptor. This requires sudo."));
-  const installCa = await confirm({ message: "Install CA certificate now? (asks for admin password)", default: true });
+  console.log(chalk.yellow("Claude Desktop accepts the local interceptor."));
+  const installCa = await confirm({ message: `Install CA certificate now? (${caTrustPrivilegeNote()})`, default: true });
   if (installCa) {
     const ok = await installCaCert();
     if (ok) {
-      console.log(chalk.green("✓ CA certificate installed in system trust store"));
+      console.log(chalk.green("✓ CA certificate installed in the trust store"));
     } else {
       console.log(chalk.red("✗ CA certificate install failed."));
       console.log(chalk.gray("  Install manually later with:"));
-      console.log(chalk.gray("    sudo security add-trusted-cert -d -r trustRoot \\"));
-      console.log(chalk.gray("      -k /Library/Keychains/System.keychain \\"));
-      console.log(chalk.gray("      ~/.mitmproxy/mitmproxy-ca-cert.pem"));
+      for (const line of manualCaInstallCommand()) console.log(chalk.gray(`    ${line}`));
     }
   }
 
@@ -653,7 +653,7 @@ async function setupDesktopInterception(target: string, secret?: string): Promis
   writeAddonScript(target, secret);
   console.log(chalk.green("✓ Redirect addon configured"));
 
-  // 5. macOS Network Extension — THIS is the step people miss
+  // 5. macOS Network Extension (THIS is the step people miss)
   if (isMacos()) {
     printNetworkExtensionInstructions();
 
@@ -662,9 +662,9 @@ async function setupDesktopInterception(target: string, secret?: string): Promis
 
     if (status === "not_installed") {
       console.log(chalk.gray(
-        "  The Network Extension hasn't been installed yet — it'll be triggered\n" +
+        "  The Network Extension hasn't been installed yet. It'll be triggered\n" +
         "  automatically the first time you run `cc-router client start-desktop`.\n" +
-        "  macOS will show a popup — approve it and follow the steps above.\n"
+        "  macOS will show a popup. Approve it and follow the steps above.\n"
       ));
     } else if (status === "waiting") {
       console.log(chalk.red("  ⚠  Network Extension is installed but NOT yet approved.\n"));
@@ -686,7 +686,7 @@ async function setupDesktopInterception(target: string, secret?: string): Promis
         }
       }
     } else if (status === "enabled") {
-      console.log(chalk.green("  ✓ Network Extension is already enabled — you're all set"));
+      console.log(chalk.green("  ✓ Network Extension is already enabled. You're all set"));
     }
   }
 

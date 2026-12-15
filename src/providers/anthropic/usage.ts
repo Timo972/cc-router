@@ -57,8 +57,8 @@ function numberValue(value: unknown): number | undefined {
  *
  * The distinction matters downstream: a *reported* 0 is proof of capacity and
  * can retire a cooldown, while a missing or non-numeric figure is only absence
- * of information. Collapsing the two to 0 would let a malformed payload —
- * `five_hour: {}`, `utilization: null` — unbench an account that is still
+ * of information. Collapsing the two to 0 would let a malformed payload
+ * (`five_hour: {}`, `utilization: null`) unbench an account that is still
  * being rate limited.
  */
 function utilization(value: unknown): number | undefined {

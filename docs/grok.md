@@ -2,14 +2,14 @@
 
 > **Grok is an overview integration, not a routed provider.** CC-Router tracks
 > your Grok subscription alongside your Claude and ChatGPT accounts and shows it
-> in the dashboard. It does **not** proxy inference to xAI — there is no
+> in the dashboard. It does **not** proxy inference to xAI: there is no
 > `grok/*` model prefix, and Grok models do not appear in `GET /v1/models`.
 
 The CLI describes itself the same way: *"Round-robin proxy for Claude Max and
 ChatGPT/Codex subscriptions, with a Grok CLI overview."*
 
 What you get is a single place to see whether your Grok login is alive, which
-plan it's on, and what it's doing — without a second terminal and a second set
+plan it's on, and what it's doing, without a second terminal and a second set
 of commands.
 
 ## Adding an account
@@ -55,14 +55,14 @@ cc-router accounts remove <id>
 
 Grok appears as its own provider group in `cc-router status`, with per-account:
 
-- **Plan** — the live plan name from the xAI backend, e.g. `GrokPro`
-- **Code access** — whether the subscription includes Grok Code
-- **Active sessions** — sessions currently open on the account
+- **Plan**: the live plan name from the xAI backend, e.g. `GrokPro`
+- **Code access**: whether the subscription includes Grok Code
+- **Active sessions**: sessions currently open on the account
 - **Token expiry** and health/enabled state
 
 Plan and code-access come from a live lookup. When that lookup fails or the row
 is served by an older proxy daemon, the dashboard degrades to the coarse spend
-tier read from the access token's claims rather than dropping the row — so an
+tier read from the access token's claims rather than dropping the row, so an
 offline dashboard shows `tier N` instead of a blank.
 
 See [Dashboard](dashboard.md).
@@ -72,9 +72,9 @@ See [Dashboard](dashboard.md).
 Routing a provider means CC-Router can accept a request for one of its models,
 pick an account, and forward it upstream. That requires the provider to be part
 of the model-reference parser, the route selector and model discovery. Grok is in
-none of them today — `ProviderKind` covers `anthropic_subscription`,
+none of them today: `ProviderKind` covers `anthropic_subscription`,
 `openai_subscription` and `openai_api_key` only.
 
 So a Grok subscription contributes account visibility, not throughput. If you
 want Grok models served through a single endpoint, the LiteLLM layer is the
-current path — see [LiteLLM setup](litellm-setup.md).
+current path (see [LiteLLM setup](litellm-setup.md)).

@@ -7,6 +7,7 @@ import type { OpenAISubscriptionAccount } from "../providers/openai/token-refres
 import { isBareOpenAIModel, type ModelRoutingConfig } from "../protocol/model-ref.js";
 import { buildModelRoutingUpdate } from "../protocol/model-routing-config.js";
 import type { Account } from "./types.js";
+import { logError } from "./logger.js";
 
 type FetchAnthropicModels = typeof fetchAnthropicModels;
 type FetchOpenAIModels = typeof fetchOpenAICodexModels;
@@ -87,7 +88,16 @@ export function mountModelsRoute(app: Express, opts: ModelsRouteOptions): void {
       claudeModel: body.claudeModel,
       openAIModel: body.openAIModel,
     });
-    await opts.setModelRouting(next);
+    try {
+      await opts.setModelRouting(next);
+    } catch (error) {
+      // Saving config.json can fail (EPERM/EBUSY on Windows, a full disk);
+      // a throw here must not become an unhandled rejection in the daemon.
+      const code = (error as NodeJS.ErrnoException | undefined)?.code;
+      logError("models", 500, `Failed to save model routing: ${error instanceof Error ? error.message : String(error)}`);
+      res.status(500).json({ error: `Failed to save model routing: ${typeof code === "string" ? code : "unexpected error"}` });
+      return;
+    }
     res.json({ routing: next });
   });
 }

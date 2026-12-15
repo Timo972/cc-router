@@ -56,7 +56,7 @@ function headerWindowCandidates(
   const usedPercent = headerNumber(headers, `${prefix}-${kind}-used-percent`);
   const exhausted = usedPercent !== undefined && usedPercent >= 100;
   // One window, one candidate: absolute first, relative only when the absolute
-  // is unusable — the precedence `parseResetAtSeconds` already applies when it
+  // is unusable: the precedence `parseResetAtSeconds` already applies when it
   // builds the snapshot. Offering both as independent candidates let the
   // exhausted-window `max` below pick whichever was larger, so a stale
   // `reset-after-seconds` could outrank the authoritative `reset-at` and hold
@@ -79,16 +79,16 @@ function bucketWindowCandidates(account: OpenAIAccount, limitId: string, nowMs: 
 /**
  * A 429's cooldown must wait out every window that's actually exhausted
  * (both a 5h and a 7d/weekly window are usually reported together, but only
- * one may have actually run out) — never the furthest-out window merely
+ * one may have actually run out), never the furthest-out window merely
  * because it was mentioned. In priority order:
  *  1. Retry-After, when present, is always a candidate (a floor the server
  *     asked us to respect).
  *  2. Resets of windows known to be exhausted (used-percent/utilization
  *     >= 100%), from both the failure headers and the account's own bucket
  *     snapshot. If Retry-After or an exhausted-window reset exists, the
- *     cooldown is the max of these — every exhausted window must clear.
+ *     cooldown is the max of these: every exhausted window must clear.
  *  3. Otherwise (nothing is known to be exhausted), fall back to the
- *     *soonest* known future window reset, header or snapshot — the
+ *     *soonest* known future window reset, header or snapshot. The
  *     shortest window is the likeliest limiter, and erring short just
  *     retries sooner rather than blocking for a week on a guess.
  *  4. Nothing known at all -> the default cooldown.
@@ -131,7 +131,7 @@ function rateLimitCooldownMs(
  *
  * Upstream asking for a specific backoff is the whole point of `Retry-After`,
  * and a flat 30s brings the account back early to hit a service that said it
- * needed longer. An exhausted window counts too — it would keep this account
+ * needed longer. An exhausted window counts too: it would keep this account
  * out regardless, so a shorter overload cooldown would only produce a request
  * that fails again.
  *
@@ -163,7 +163,7 @@ export function applyCodexFailureRouting(
   pool: CodexCooldownSetter,
   now: () => number = Date.now,
 ): AppliedCodexFailureRouting {
-  // Only 503/529 signal the *upstream service* is overloaded — worth cooling
+  // Only 503/529 signal the *upstream service* is overloaded, worth cooling
   // the whole account down and rebinding elsewhere. Other 5xx (500, 502,
   // 504, ...) are far more often an isolated per-request hiccup; blacking
   // out the account as "rate limited" for them would take a healthy account

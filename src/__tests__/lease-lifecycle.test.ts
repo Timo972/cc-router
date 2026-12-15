@@ -163,6 +163,7 @@ describe("applyUpstreamFailureRouting", () => {
       setCooldownForAccount: vi.fn(),
       setGlobalCooldownForAccount: vi.fn(),
       setModelCooldownForAccount: vi.fn(),
+      setModelOverloadCooldownForAccount: vi.fn(),
       setAmbiguousGlobalCooldownForAccount: vi.fn().mockReturnValue(123),
     };
   }
@@ -639,16 +640,70 @@ describe("applyUpstreamFailureRouting", () => {
     expect(pool.getApplicableCooldownUntil("account-a", OPUS_CONTEXT)).toBe(1_090_000);
   });
 
-  it("invalidates and applies the fixed 30-second cooldown on 529", () => {
+  it("invalidates and applies the fixed 30-second cooldown to the overloaded model on 529", () => {
     const invalidate = vi.fn();
     const pool = cooldowns();
 
-    expect(applyUpstreamFailureRouting(529, { "retry-after": "900" }, route, { invalidate }, pool))
-      .toBe(30);
+    const applied = applyUpstreamFailureRoutingDetailed(
+      529,
+      { "retry-after": "900" },
+      route,
+      { invalidate },
+      pool,
+    );
+
+    expect(applied).toEqual({ cooldownSeconds: 30, limitingScope: "model:sonnet" });
     expect(invalidate).toHaveBeenCalledWith("session-a", "account-a", 7);
+    // Anthropic sheds load per model, so the other families stay routable.
+    expect(pool.setModelOverloadCooldownForAccount)
+      .toHaveBeenCalledWith(route.account, "sonnet", 30_000);
+    expect(pool.setGlobalCooldownForAccount).not.toHaveBeenCalled();
+    expect(pool.setModelCooldownForAccount).not.toHaveBeenCalled();
+  });
+
+  it("falls back to an account-wide 30-second cooldown on 529 when no model is known", () => {
+    const invalidate = vi.fn();
+    const pool = cooldowns();
+    const { modelFamily: _omitted, ...unscopedRoute } = route;
+
+    expect(applyUpstreamFailureRouting(529, {}, unscopedRoute, { invalidate }, pool)).toBe(30);
     // An overload is not a quota limit, so no usage window can release it.
     expect(pool.setGlobalCooldownForAccount)
       .toHaveBeenCalledWith(route.account, 30_000, undefined);
+    expect(pool.setModelOverloadCooldownForAccount).not.toHaveBeenCalled();
+  });
+
+  it("falls back to an account-wide 529 cooldown for a pool without model overload holds", () => {
+    const setGlobalCooldownForAccount = vi.fn();
+
+    expect(applyUpstreamFailureRouting(
+      529,
+      {},
+      route,
+      { invalidate: vi.fn() },
+      { setCooldownForAccount: vi.fn(), setGlobalCooldownForAccount },
+    )).toBe(30);
+    expect(setGlobalCooldownForAccount).toHaveBeenCalledWith(route.account, 30_000, undefined);
+  });
+
+  it("keeps other model families routable after a 529 on every account", () => {
+    const now = 1_000_000;
+    const a = makeAccount("account-a");
+    const b = makeAccount("account-b");
+    const pool = new TokenPool([a, b], { now: () => now });
+    const router = new SessionRouter(pool, { now: () => now });
+
+    for (const account of [a, b]) {
+      applyUpstreamFailureRouting(529, {}, { account, modelFamily: "opus" }, router, pool, () => now);
+    }
+
+    expect(pool.isEligible("account-a", OPUS_CONTEXT)).toBe(false);
+    expect(pool.isEligible("account-b", OPUS_CONTEXT)).toBe(false);
+    const sonnet = pool.acquireBest(new Map(), SONNET_CONTEXT);
+    expect(sonnet.fallback).toBe(false);
+    sonnet.release();
+    const haiku = pool.acquireBest(new Map(), { modelFamily: "haiku" });
+    haiku.release();
   });
 
   it("does not mutate routing for successful responses", () => {

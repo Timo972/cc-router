@@ -370,7 +370,7 @@ describe("telemetry runtime", () => {
     fatal.stack = `Error: PRIVATE fatal detail /Users/alice/secret.js\n    at crash (/Users/alice/secret.js:1:2)`;
     const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
 
-    process.emit("uncaughtExceptionMonitor", fatal, "uncaughtException");
+    (process as NodeJS.EventEmitter).emit("uncaughtExceptionMonitor", fatal, "uncaughtException");
 
     const persisted = readFileSync(pendingPath, "utf8");
     expect(persisted).not.toContain("PRIVATE");

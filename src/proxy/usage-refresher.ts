@@ -10,10 +10,10 @@ export interface RefreshableAccountPool<TAccount extends { id: string }> {
 }
 
 export interface UsageRefresherHooks<TAccount extends { id: string }, TResult extends { ok: boolean }> {
-  /** Fetch this account's usage. Must not throw for expected failures — the
+  /** Fetch this account's usage. Must not throw for expected failures: the
    *  scheduler treats a throw like `cancelledResult()`. */
   fetchUsage(account: TAccount): Promise<TResult>;
-  /** Apply a settled result to the account — both success and failure shapes.
+  /** Apply a settled result to the account (both success and failure shapes).
    *  Called only while the account object is still the pool's current one. */
   applyResult(account: TAccount, result: TResult): void;
   /** The result handed to waiters when a refresh is cancelled without running

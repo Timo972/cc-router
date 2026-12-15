@@ -10,16 +10,27 @@ interface OpenAIStreamEventItem {
   arguments?: string;
 }
 
+interface OpenAIStreamError {
+  type?: string;
+  code?: string;
+  message?: string;
+}
+
 interface OpenAIStreamEvent {
   type?: string;
   delta?: string;
   output_index?: number;
   arguments?: string;
   item?: OpenAIStreamEventItem;
+  /** Top-level `code`/`message` of a Responses `error` event. */
+  code?: string;
+  message?: string;
+  error?: OpenAIStreamError;
   response?: {
     id?: string;
     model?: string;
     incomplete_details?: { reason?: string };
+    error?: OpenAIStreamError;
     usage?: {
       input_tokens?: number;
       output_tokens?: number;
@@ -30,8 +41,27 @@ interface OpenAIStreamEvent {
 
 type AnthropicStreamEvent = Record<string, unknown>;
 
+/** Anthropic error `type` that best fits an upstream Responses failure code. */
+function anthropicErrorTypeForCode(code: unknown): string {
+  if (typeof code !== "string") return "api_error";
+  if (/rate_limit|usage_limit|quota/i.test(code)) return "rate_limit_error";
+  if (/overload|slow_down/i.test(code)) return "overloaded_error";
+  return "api_error";
+}
+
+function anthropicErrorEvent(code: unknown, message: unknown, fallback: string): AnthropicStreamEvent {
+  return {
+    type: "error",
+    error: {
+      type: anthropicErrorTypeForCode(code),
+      message: typeof message === "string" && message ? message : fallback,
+    },
+  };
+}
+
 export interface OpenAIStreamToAnthropicNormalizer {
   convert(event: OpenAIStreamEvent): AnthropicStreamEvent[];
+  /** Start over for a new stream, also after an error ended the last one. */
   reset(): void;
 }
 
@@ -47,6 +77,8 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
   let nextIndex = 0;
   let sawToolUse = false;
   let sawRefusal = false;
+  // Set once an error frame went out. Only reset() clears it.
+  let failed = false;
 
   const openTextBlock = (outputIndex: number): AnthropicStreamEvent[] => {
     if (blocks.has(outputIndex)) return [];
@@ -66,7 +98,7 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
     return [{ type: "content_block_stop", index: block.index }];
   };
 
-  const reset = () => {
+  const clear = () => {
     blocks = new Map();
     nextIndex = 0;
     sawToolUse = false;
@@ -74,12 +106,19 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
   };
 
   return {
-    reset,
+    reset() {
+      clear();
+      failed = false;
+    },
     convert(event: OpenAIStreamEvent): AnthropicStreamEvent[] {
+      // An Anthropic stream ends at its `error` event. Codex often sends
+      // `response.failed` right after an `error`, and a second error frame,
+      // or a message_stop after the first, would confuse the client.
+      if (failed) return [];
       const outputIndex = event.output_index ?? 0;
 
       if (event.type === "response.created") {
-        reset();
+        clear();
         return [
           {
             type: "message_start",
@@ -95,6 +134,25 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
             },
           },
         ];
+      }
+
+      // An upstream failure has to reach the client as an Anthropic `error`
+      // event: emitting nothing just stops the stream, and the client cannot
+      // tell an overloaded backend from a dropped connection.
+      if (event.type === "response.failed") {
+        clear();
+        failed = true;
+        const failure = event.response?.error;
+        return [anthropicErrorEvent(failure?.code, failure?.message, "Response failed")];
+      }
+      if (event.type === "error") {
+        clear();
+        failed = true;
+        return [anthropicErrorEvent(
+          event.error?.code ?? event.error?.type ?? event.code,
+          event.error?.message ?? event.message,
+          "Upstream error event",
+        )];
       }
 
       if (event.type === "response.output_item.added") {
@@ -198,7 +256,7 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
       // event type alone: a terminal frame carrying no response object
       // (`"response":null`, an array, a string) is not a result, and those two
       // already treat it as a failed stream. Closing the message here anyway
-      // would emit `stop_reason: end_turn` — telling the client a truncated
+      // would emit `stop_reason: end_turn`, telling the client a truncated
       // turn ended normally, the one outcome worse than a truncated stream.
       // Emitting nothing ends the body without `message_stop`, which is what
       // a stream that never reached a terminal event looks like, and what
@@ -214,7 +272,7 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
           : sawRefusal
             ? "refusal"
             : anthropicStopReasonForResponse(event.response);
-        reset();
+        clear();
         return [
           ...prefix,
           {

@@ -15,7 +15,7 @@ const MAX_MODEL_BUCKET_ENTRIES = 32;
 const DEFAULT_OPENAI_SCOPES = ["openid", "profile", "email", "offline_access"];
 
 // Fallback staleness window used when a rate-limit window is fully exhausted
-// (utilization >= 1) but its resetAt is untrustworthy (0 — past, absent, or
+// (utilization >= 1) but its resetAt is untrustworthy (0: past, absent, or
 // malformed per usage.ts's parseResetAtSeconds). Without a reset to wait out,
 // such a window would otherwise block the account forever. Once the snapshot
 // backing it hasn't been refreshed for longer than its own reported window
@@ -37,7 +37,7 @@ const MAX_CODEX_BUCKETS = 16;
 // token-pool.ts: any resetAt a bucket last reported is itself capped to that
 // horizon, so once a bucket has gone unmentioned for longer than it, every
 // window it reported has necessarily already expired via the per-window
-// check below — this only catches the residual case where a window's
+// check below. This only catches the residual case where a window's
 // resetAt was untrustworthy (0) and it never reached full exhaustion, so
 // nothing else would ever clear it. Deliberately much larger than
 // STALE_DEFAULT_WINDOW_MINUTES above, which self-heals a single exhausted
@@ -74,7 +74,7 @@ export interface OpenAIAccount extends OpenAISubscriptionAccount {
 export type CodexCooldownCause = "rate_limit" | "unavailable";
 
 /**
- * A model→bucket association and the timestamp of the evidence behind it —
+ * A model→bucket association and the timestamp of the evidence behind it:
  * either a 429's `x-codex-active-limit` or the `lastSeenAt` of a bucket
  * snapshot naming the model. Recency is what lets `bucketIdForModel` decide
  * between the two when they disagree.
@@ -122,7 +122,7 @@ export function createOpenAIAccount(record: OpenAISubscriptionAccount): OpenAIAc
  * the cap. Never touches the default bucket. Map insertion order does not
  * track `lastSeenAt` (an existing entry re-touched via `.set()` keeps its
  * original slot), so this scans for the minimum rather than relying on
- * iteration order — unlike `learnModelBucket`'s LRU below, which can rely on
+ * iteration order, unlike `learnModelBucket`'s LRU below, which can rely on
  * insertion order because it never re-touches an existing key's position.
  */
 function evictLeastRecentlySeenBucket(limits: CodexRateLimits): void {
@@ -183,7 +183,7 @@ export function applyCodexRateLimits(
     // retained window has not been heard from, however recently the bucket as
     // a whole was: an upstream that keeps sending one window and not the other
     // would otherwise keep resetting the age of the silent one, and an
-    // exhausted window with no reset time recovers *only* by ageing out — so
+    // exhausted window with no reset time recovers *only* by ageing out, so
     // it would sit at 100% forever, blocking its model on this account with
     // nothing left to clear it.
     const primary = stampWindow(bucket.primary, existing?.primary, nowMs);
@@ -209,7 +209,7 @@ function normalizeModelSlug(model: string | undefined): string | undefined {
 }
 
 /**
- * Record that `modelSlug` belongs to `limitId`, as of `learnedAtMs` — the
+ * Record that `modelSlug` belongs to `limitId`, as of `learnedAtMs`: the
  * moment the evidence was produced, not the moment this is called, so a
  * mapping refreshed for LRU purposes does not pass itself off as newer than
  * it is.
@@ -255,7 +255,7 @@ export function bucketIdForModel(
 
   // A live bucket that names this model wins over the cached mapping. Upstream
   // can move a model to a different limit id, and the freshly reported bucket
-  // is the one carrying current exhaustion data — trusting the cache first
+  // is the one carrying current exhaustion data. Trusting the cache first
   // would keep consulting a superseded (or already-reaped) bucket, leaving an
   // exhausted replacement eligible until a 429 happened to relearn it. When
   // several buckets name the model, the most recently seen one is current.
@@ -263,7 +263,7 @@ export function bucketIdForModel(
   // Recency cannot break every tie: one response stamps every bucket it
   // carries with the same `lastSeenAt`, so two buckets naming the same model
   // arrive indistinguishable. Falling back to Map insertion order there would
-  // silently outrank the cached mapping — and the cache is where a 429's
+  // silently outrank the cached mapping, and the cache is where a 429's
   // `x-codex-active-limit` records which bucket upstream itself said was
   // limiting. Prefer it on a tie, or a bucket cooldown keyed on the active
   // limit stops being found and the rate-limited account goes back in rotation.
@@ -287,16 +287,16 @@ export function bucketIdForModel(
     // all: it maps the model through `x-codex-active-limit` and leaves the
     // previous bucket sitting in `rateLimits.buckets`, still naming the model
     // from before the move. Relearning that older snapshot here would both
-    // resolve to the wrong bucket — missing the cooldown the 429 just set,
+    // resolve to the wrong bucket (missing the cooldown the 429 just set,
     // sending the account straight back out for a model upstream told us to
-    // back off — and overwrite the mapping, so no later lookup could recover
+    // back off) and overwrite the mapping, so no later lookup could recover
     // it either.
     //
     // Equal timestamps go to the mapping, for the same reason the loop above
     // breaks its own ties that way. A 429 that carries rate-limit headers
     // *and* `x-codex-active-limit` is applied and routed from one `now`, so
     // the snapshot it refreshes and the mapping it learns are stamped
-    // identically — the common case, not a freak collision. Of the two, only
+    // identically (the common case, not a freak collision). Of the two, only
     // the active-limit header is upstream naming the bucket that limited this
     // request; the snapshot merely lists what exists.
     if (cached !== undefined && cached.learnedAt >= liveSeenAt) {
@@ -312,13 +312,13 @@ export function bucketIdForModel(
   }
 
   // No live bucket names this model. The cached mapping is what keeps a
-  // header-only 429's bucket cooldown enforceable — that path never carries a
+  // header-only 429's bucket cooldown enforceable: that path never carries a
   // bucket snapshot, so the cache is the only association available.
   if (cached === undefined) return undefined;
   // Re-insert before returning, at its own evidence timestamp. Reading a Map
   // does not move the key, so a mapping with no snapshot behind it would stay
   // frozen at its original insertion position no matter how often it is
-  // consulted — and be evicted as "oldest" the moment a 33rd model is learned,
+  // consulted, and be evicted as "oldest" the moment a 33rd model is learned,
   // even while the cooldown it exists to resolve is still live. Every other
   // return path already relearns; this one has to as well.
   learnModelBucket(account, model, cached.limitId, cached.learnedAt);
@@ -341,8 +341,8 @@ export function bucketForModel(
  * told, and it outlives the cooldown derived from that very `Retry-After`,
  * keeping the account unroutable until the multi-hour staleness sweep.
  *
- * The cooldown expiry is the best reset available — it is literally when the
- * upstream said to come back — so recording it bounds recovery by what was
+ * The cooldown expiry is the best reset available (it is literally when the
+ * upstream said to come back), so recording it bounds recovery by what was
  * advertised rather than by a fallback measured in hours. A later response
  * carrying a real reset overwrites it.
  */
@@ -363,7 +363,7 @@ export function boundResetlessExhaustedWindows(
 }
 
 /**
- * A window reporting `resetAt === 0` (untrustworthy — past, absent, or
+ * A window reporting `resetAt === 0` (untrustworthy: past, absent, or
  * malformed, per parseResetAtSeconds) has no expiry to wait out, so the only
  * thing that can retire its number is age. Once it has gone unreported for
  * longer than its own window length, whatever utilization it claims describes
@@ -372,7 +372,7 @@ export function boundResetlessExhaustedWindows(
  *
  * This deliberately does not require full exhaustion. A window stuck at, say,
  * 80% excludes the account just as durably wherever a user cap sits below
- * that — and worse, quietly: the account is skipped, so it receives no
+ * that, and worse, quietly: the account is skipped, so it receives no
  * response to refresh the snapshot, so the stale number never changes. The
  * traffic it would have taken goes to whichever accounts are left.
  */
@@ -410,7 +410,7 @@ export function sweepCodexRateLimits(
         || isStaleResetlessWindow(window, window.lastSeenAt ?? bucketSeenAt, nowMs)),
     );
 
-    // Zero each individually-expired window in place — for both the default
+    // Zero each individually-expired window in place, for both the default
     // bucket and named buckets alike. A named bucket reporting a 5h primary
     // window and a 6-day secondary window must recover the primary the
     // moment it resets, not sit on it until the secondary also clears.
@@ -427,7 +427,7 @@ export function sweepCodexRateLimits(
 
     // Named buckets (and their model mappings) are cleaned up entirely once
     // every window the bucket still carries is at exactly zero utilization
-    // and a window expired this sweep — not merely "below 100%". A bucket
+    // and a window expired this sweep, not merely "below 100%". A bucket
     // reporting a zeroed 5h primary alongside a still-live 30% secondary is
     // still meaningfully tracking usage and must be kept, snapshot and
     // mapping intact, until the secondary clears too.
@@ -446,14 +446,14 @@ export function sweepCodexRateLimits(
     // as long as that cooldown is live, even if every window it reports has
     // just been zeroed above. The mark set above is what carries the reap
     // across that wait: without it the bucket would linger, zeroed and
-    // unmentioned, until the eight-day stale reap — still naming its model in
+    // unmentioned, until the eight-day stale reap, still naming its model in
     // `bucketIdForModel`, where a live bucket outranks the cached mapping, so
     // a header-only 429 that moved the model to a new bucket would keep
     // resolving to this corpse and its long-expired cooldown.
     if (isRetained(limitId)) continue;
 
     // Independently, a bucket upstream has simply stopped mentioning at all
-    // for longer than the header-trust horizon is reaped outright — see
+    // for longer than the header-trust horizon is reaped outright. See
     // UNMENTIONED_BUCKET_STALE_MS above for why this can't collide with the
     // zero-utilization check just above.
     const unmentionedTooLong = nowMs - bucketSeenAt > UNMENTIONED_BUCKET_STALE_MS;

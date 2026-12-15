@@ -3,7 +3,7 @@ import { isValidAccountId } from "./account-rename.js";
 import { clampPercent } from "./types.js";
 
 export interface AccountPatch {
-  /** New id for the account — a rename. Exclusive with every other field:
+  /** New id for the account (a rename). Exclusive with every other field:
    *  a rename re-keys routing state (see account-rename.ts) and runs as its
    *  own transaction, not as a field write. */
   id?: string;
@@ -58,15 +58,15 @@ export function validateAccountPatchBody(body: {
 export interface ApplyOpenAIAccountPatchOptions {
   id: string;
   patch: AccountPatch;
-  /** The live array shared by the OpenAI pool/router and refresh loop — mutated in place. */
+  /** The live array shared by the OpenAI pool/router and refresh loop, mutated in place. */
   accounts: OpenAIAccount[];
   persist(accounts: OpenAIAccount[]): void;
 }
 
 /**
  * Apply an already-validated patch to a runtime OpenAI account in place and
- * persist it — the OpenAI counterpart of `TokenPool.updateAccount` for
- * Claude, which `OpenAITokenPool` has no equivalent of.
+ * persist it (the OpenAI counterpart of `TokenPool.updateAccount` for
+ * Claude, which `OpenAITokenPool` has no equivalent of).
  *
  * Returns the updated account, or `undefined` if no account with that id
  * exists in `accounts` (the caller should respond 404). On persistence

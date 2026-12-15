@@ -12,16 +12,55 @@ export interface AnthropicToolUseBlock {
   input: unknown;
 }
 
+export interface AnthropicImageBlock {
+  type: "image";
+  source:
+    | { type: "base64"; media_type: string; data: string }
+    | { type: "url"; url: string }
+    | { type: "file"; file_id: string };
+}
+
+export interface AnthropicDocumentBlock {
+  type: "document";
+  source:
+    | { type: "text"; media_type?: string; data: string }
+    | { type: "base64"; media_type: string; data: string }
+    | { type: "url"; url: string }
+    | { type: "content"; content: unknown }
+    | { type: "file"; file_id: string };
+  title?: string;
+}
+
+export interface AnthropicThinkingBlock {
+  type: "thinking";
+  thinking: string;
+  signature?: string;
+}
+
+export interface AnthropicRedactedThinkingBlock {
+  type: "redacted_thinking";
+  data: string;
+}
+
 export interface AnthropicToolResultBlock {
   type: "tool_result";
   tool_use_id: string;
-  content: string | AnthropicTextBlock[];
+  /** Optional: a tool that produced no output may omit it. */
+  content?: string | Array<AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock>;
   is_error?: boolean;
 }
 
 export type AnthropicContent =
   | string
-  | Array<AnthropicTextBlock | AnthropicToolUseBlock | AnthropicToolResultBlock>;
+  | Array<
+    | AnthropicTextBlock
+    | AnthropicToolUseBlock
+    | AnthropicToolResultBlock
+    | AnthropicImageBlock
+    | AnthropicDocumentBlock
+    | AnthropicThinkingBlock
+    | AnthropicRedactedThinkingBlock
+  >;
 
 export interface AnthropicMessage {
   role: AnthropicRole;

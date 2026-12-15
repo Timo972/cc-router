@@ -8,8 +8,8 @@
 - [ ] Documentation
 
 ## Testing
-- [ ] `npm run build` passes
-- [ ] `npm test` passes
+- [ ] `pnpm run build` and `pnpm run lint` pass
+- [ ] `pnpm test` passes
 - [ ] Tested manually on: <!-- macOS / Linux / Windows -->
 
 ## Related issues

@@ -1,9 +1,11 @@
 import type { Command } from "commander";
 import chalk from "chalk";
-import { loadAccounts, loadOpenAIAccounts, loadXaiAccounts, accountsFileExists, upsertAccountRecord, removeAccountRecordById, renameAccountRecordById, readConfig } from "../config/manager.js";
+import { loadAccounts, loadOpenAIAccounts, loadXaiAccounts, accountsFileExists, upsertAccountRecord, removeAccountRecordById, renameAccountRecordById, readConfig, type AccountProvider } from "../config/manager.js";
 import { saveAccounts } from "../proxy/token-refresher.js";
 import { formatExpiry, redactToken } from "../utils/token-extractor.js";
-import { PROXY_PORT } from "../config/paths.js";
+import { resolveProxyPort } from "../daemon/proxy-port.js";
+import { findRunningInstance, type InstanceRecord } from "../daemon/instance-lock.js";
+import { ACCOUNTS_PATH } from "../config/paths.js";
 import { isValidAccountId } from "../proxy/account-rename.js";
 import {
   failAttemptFromError,
@@ -52,7 +54,7 @@ export function registerAccounts(program: Command): void {
       }
 
       // The count has to describe the rows printed below it. Taking it from
-      // disk while listing the proxy's live pool made drift invisible — the
+      // disk while listing the proxy's live pool made drift invisible: the
       // header claimed four accounts above six rows.
       console.log(chalk.bold(
         liveStats
@@ -63,13 +65,13 @@ export function registerAccounts(program: Command): void {
       /**
        * Accounts only re-authentication can restore. Just the ids: `accounts
        * reauth <id>` resolves the provider itself, so the hint no longer has
-       * to pick a per-provider sign-in command — getting that wrong re-added
+       * to pick a per-provider sign-in command. Getting that wrong re-added
        * the id under the wrong provider entirely.
        */
       const reauthNeeded: string[] = [];
 
       if (liveStats) {
-        console.log(chalk.green("  ● Proxy is running — showing live stats\n"));
+        console.log(chalk.green("  ● Proxy is running, showing live stats\n"));
         for (const s of liveStats) {
           const provider = s.provider === "openai_subscription"
             ? chalk.cyan("openai".padEnd(9))
@@ -108,7 +110,7 @@ export function registerAccounts(program: Command): void {
         // The proxy reads accounts.json once at startup, so anything that
         // rewrites the file afterwards leaves the two out of step. Silence
         // here is how an account can be routing live while its refresh token
-        // exists nowhere on disk — one restart from having to authenticate it
+        // exists nowhere on disk, one restart from having to authenticate it
         // again.
         const { unpersisted, unloaded } = accountDrift(
           liveStats.map(s => s.id),
@@ -120,7 +122,7 @@ export function registerAccounts(program: Command): void {
           ));
           console.log(chalk.gray(
             "    These live only in the running proxy. Restarting it loses their\n"
-            + "    credentials — re-add them, or update any one account to make the\n"
+            + "    credentials. Re-add them, or update any one account to make the\n"
             + "    proxy write its pool back to disk.",
           ));
         }
@@ -131,14 +133,14 @@ export function registerAccounts(program: Command): void {
           console.log(chalk.gray("    Restart the proxy to pick them up: cc-router start"));
         }
       } else {
-        console.log(chalk.gray("  (Proxy not running — showing stored configuration)\n"));
+        console.log(chalk.gray("  (Proxy not running, showing stored configuration)\n"));
         for (const a of stored) {
           const exp = formatExpiry(a.tokens.expiresAt);
           const expColor = a.tokens.expiresAt > Date.now()
             ? chalk.yellow(exp)
             : chalk.red(exp);
           // `authExpired` is persisted, so the dead state is knowable without
-          // the proxy running — and this is exactly when an operator looks.
+          // the proxy running, and this is exactly when an operator looks.
           if (needsReauthentication(a)) reauthNeeded.push(a.id);
           console.log(
             `  ${chalk.bold(a.id.padEnd(24))}` +
@@ -186,7 +188,7 @@ export function registerAccounts(program: Command): void {
         console.log(chalk.gray(
           "    The provider rejected these refresh tokens permanently; they cannot\n"
           + "    be recovered and the refresh loop has stopped retrying them. Sign in\n"
-          + "    again under the same account id to resume routing — the existing\n"
+          + "    again under the same account id to resume routing. The existing\n"
           + "    account is replaced, so there is nothing to remove first:",
         ));
         for (const id of reauthNeeded) {
@@ -322,7 +324,9 @@ export function registerAccounts(program: Command): void {
   accounts
     .command("remove <id>")
     .description("Remove an account by its ID")
-    .action(async (id: string) => {
+    .option("--provider <provider>", "Which account to remove when the id exists for more than one provider: claude, openai or grok")
+    .action(async (id: string, opts: { provider?: string }) => {
+      const requested = parseProviderArg(opts.provider);
       if (!accountsFileExists()) {
         console.log(chalk.yellow("No accounts configured."));
         return;
@@ -331,16 +335,28 @@ export function registerAccounts(program: Command): void {
       const anthropicAccounts = loadAccounts();
       const openAIAccounts = loadOpenAIAccounts();
       const xaiAccounts = loadXaiAccounts();
-      const { ids: existingIds, openAIIds } = mergeAccountInventory(
+      const live = await fetchLiveStats();
+      const { ids: existingIds } = mergeAccountInventory(
         anthropicAccounts.map(a => a.id),
         openAIAccounts.map(a => a.id),
-        await fetchLiveStats(),
+        live,
         xaiAccounts.map(a => a.id),
       );
 
       if (!existingIds.includes(id)) {
         console.log(chalk.red(`✗ Account "${id}" not found.`));
         console.log(chalk.gray(`  Available: ${existingIds.join(", ")}`));
+        process.exit(1);
+      }
+
+      const resolved = resolveRemovalProvider(
+        id,
+        live,
+        { anthropic: anthropicAccounts, openai: openAIAccounts, xai: xaiAccounts },
+        requested,
+      );
+      if ("error" in resolved) {
+        console.log(chalk.red(`✗ ${resolved.error}`));
         process.exit(1);
       }
 
@@ -351,9 +367,9 @@ export function registerAccounts(program: Command): void {
       });
       if (!sure) { console.log(chalk.gray("Cancelled.")); return; }
 
-      const isOpenAI = openAIIds.has(id);
+      const isOpenAI = resolved.provider === "openai_subscription";
       try {
-        await removeAccountRuntimeAware(id);
+        await removeAccountRuntimeAware(id, resolved.provider);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         console.log(chalk.red(`✗ Could not remove "${id}": ${message}`));
@@ -371,7 +387,7 @@ export function registerAccounts(program: Command): void {
 
   accounts
     .command("rename <id> <new-id>")
-    .description("Rename an account — its routing state and sticky sessions follow the new name")
+    .description("Rename an account. Its routing state and sticky sessions follow the new name")
     .action(async (id: string, newId: string) => {
       if (!accountsFileExists()) {
         console.log(chalk.yellow("No accounts configured."));
@@ -415,8 +431,8 @@ export function registerAccounts(program: Command): void {
       console.log(chalk.green(`✓ Renamed "${id}" → "${newId}".`));
       console.log(
         result.mode === "live"
-          ? chalk.gray("  Applied to the running proxy — in-flight requests and sticky sessions follow the new name.")
-          : chalk.gray("  Saved to accounts.json — loads on next start: cc-router start"),
+          ? chalk.gray("  Applied to the running proxy. In-flight requests and sticky sessions follow the new name.")
+          : chalk.gray("  Saved to accounts.json. Loads on next start: cc-router start"),
       );
     });
 }
@@ -435,7 +451,7 @@ export type ProviderArg = "claude" | "openai" | "grok";
 export function parseProviderArg(value: string | undefined): ProviderArg | undefined {
   if (value === undefined) return undefined;
   if (value === "claude" || value === "openai" || value === "grok") return value;
-  throw new CliUsageError(`Unknown provider "${value}" — use claude, openai or grok`);
+  throw new CliUsageError(`Unknown provider "${value}": use claude, openai or grok`);
 }
 
 async function chooseProvider(given: string | undefined): Promise<ProviderArg> {
@@ -455,7 +471,7 @@ async function chooseProvider(given: string | undefined): Promise<ProviderArg> {
 /**
  * Persist a collected Claude account, replacing any account already holding
  * its id. The merge is by id across the whole Claude pool, so only `addStored`
- * is overridden — `tryAddLive` must stay the default, which asks the running
+ * is overridden: `tryAddLive` must stay the default, which asks the running
  * proxy to replace rather than reject the id.
  */
 async function persistClaude(account: Account, attempt: SetupAttempt): Promise<void> {
@@ -543,7 +559,7 @@ function endFailedAttempt(attempt: SetupAttempt, error: unknown, fallbackStage: 
 function printAddOutcome(mode: "live" | "stored"): void {
   console.log(
     mode === "live"
-      ? chalk.gray("  Loaded into the running proxy — available now, no restart needed.\n")
+      ? chalk.gray("  Loaded into the running proxy. Available now, no restart needed.\n")
       : chalk.gray("  Restart the proxy to load the new account: cc-router start\n"),
   );
 }
@@ -559,7 +575,7 @@ export interface LiveAccountSummary {
  *
  * The proxy loads accounts.json once at startup and holds that snapshot, so
  * the two sources drift the moment the file changes underneath a running
- * proxy — and they answer different questions. Removal prefers the live pool
+ * proxy, and they answer different questions. Removal prefers the live pool
  * (see `removeAccountRuntimeAware`), so validating an id against disk alone
  * rejected accounts that existed and were perfectly removable.
  */
@@ -589,7 +605,7 @@ export function mergeAccountInventory(
  *
  * `unpersisted` is the dangerous direction: those accounts exist only in the
  * proxy's memory, so a restart loses their refresh tokens and they have to be
- * authenticated again. `unloaded` is merely stale — the records are safe on
+ * authenticated again. `unloaded` is merely stale: the records are safe on
  * disk, the proxy just has not read them.
  */
 export function accountDrift(
@@ -655,6 +671,52 @@ export interface LiveAccountRemovalOptions {
   baseUrl?: string;
   authToken?: string;
   fetch?: typeof globalThis.fetch;
+  /** Remove only this provider's account; the proxy ignores it if older. */
+  provider?: AccountProvider;
+}
+
+const PROVIDER_BY_ARG: Record<ProviderArg, AccountProvider> = {
+  claude: "anthropic_subscription",
+  openai: "openai_subscription",
+  grok: "xai_subscription",
+};
+const ARG_BY_PROVIDER: Record<AccountProvider, ProviderArg> = {
+  anthropic_subscription: "claude",
+  openai_subscription: "openai",
+  xai_subscription: "grok",
+};
+
+/**
+ * Which provider's account `accounts remove <id>` removes. An id can exist
+ * under more than one provider (a Claude and an xAI account), and the
+ * offline fallback must not delete both, so then `--provider` has to say
+ * which one.
+ */
+export function resolveRemovalProvider(
+  id: string,
+  live: LiveAccountSummary[] | null,
+  stored: { anthropic: Array<{ id: string }>; openai: Array<{ id: string }>; xai: Array<{ id: string }> },
+  requested?: ProviderArg,
+): { provider: AccountProvider } | { error: string } {
+  const holders = new Set<AccountProvider>();
+  if (stored.anthropic.some(a => a.id === id)) holders.add("anthropic_subscription");
+  if (stored.openai.some(a => a.id === id)) holders.add("openai_subscription");
+  if (stored.xai.some(a => a.id === id)) holders.add("xai_subscription");
+  for (const account of live ?? []) {
+    if (account.id !== id) continue;
+    holders.add(account.provider === "openai_subscription" || account.provider === "xai_subscription"
+      ? account.provider
+      : "anthropic_subscription");
+  }
+  if (requested !== undefined) {
+    const provider = PROVIDER_BY_ARG[requested];
+    return holders.has(provider) ? { provider } : { error: `No ${requested} account "${id}".` };
+  }
+  const [only, ...others] = holders;
+  if (only === undefined) return { error: `Account "${id}" not found.` };
+  if (others.length === 0) return { provider: only };
+  const names = [...holders].map(provider => ARG_BY_PROVIDER[provider]);
+  return { error: `Account "${id}" exists for ${names.join(" and ")}. Choose one with --provider ${names.join(" or ")}.` };
 }
 
 /** Return false only when no running proxy can be reached; HTTP errors remain authoritative. */
@@ -663,11 +725,12 @@ export async function tryRemoveAccountFromRunningProxy(
   options: LiveAccountRemovalOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
-    response = await fetchImpl(`${baseUrl}/cc-router/accounts/${encodeURIComponent(id)}`, {
+    const query = options.provider ? `?provider=${options.provider}` : "";
+    response = await fetchImpl(`${baseUrl}/cc-router/accounts/${encodeURIComponent(id)}${query}`, {
       method: "DELETE",
       headers: authToken ? { authorization: `Bearer ${authToken}` } : {},
       signal: AbortSignal.timeout(3_000),
@@ -690,8 +753,8 @@ export async function tryRemoveAccountFromRunningProxy(
  * Rename an account on a running proxy. Returns false only when no proxy can
  * be reached (the caller then renames on disk); HTTP errors are authoritative
  * and thrown. A 200 whose returned account still carries the old id means the
- * proxy predates rename support — its patch validation drops unknown fields
- * and reports success having done nothing — and MUST be an error, not a
+ * proxy predates rename support (its patch validation drops unknown fields
+ * and reports success having done nothing) and MUST be an error, not a
  * fallthrough to disk: that proxy's refresh loop persists its own snapshot
  * over accounts.json and would silently undo a disk-side rename.
  */
@@ -701,7 +764,7 @@ export async function tryRenameAccountOnRunningProxy(
   options: LiveAccountRemovalOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -732,15 +795,38 @@ export async function tryRenameAccountOnRunningProxy(
   } catch { /* fall through to the mismatch error below */ }
   if (renamedId !== newId) {
     throw new Error(
-      "the running proxy does not support rename (older version) — update and restart it first: cc-router stop --keep-config && cc-router start",
+      "the running proxy does not support rename (older version). Update and restart it first: cc-router stop --keep-config && cc-router start",
     );
   }
   return true;
 }
 
+/** The cc-router that holds the accounts file's lock, or null when none runs. */
+export type FindRunningProxy = () => Promise<InstanceRecord | null>;
+
+const findLocalProxy: FindRunningProxy = () => findRunningInstance(ACCOUNTS_PATH);
+
+/**
+ * Refuse a write to accounts.json while a cc-router holds its lock. The live
+ * call found nobody to answer, yet a proxy runs (on another HOST, or hung).
+ * It keeps the accounts in memory and saves them over the file on its next
+ * token refresh or at shutdown, which would undo this write without a word.
+ */
+export async function refuseStoredWriteWhileProxyRuns(
+  findRunningProxy: FindRunningProxy = findLocalProxy,
+): Promise<void> {
+  const holder = await findRunningProxy();
+  if (!holder) return;
+  throw new Error(
+    `cc-router is running on port ${holder.port} (PID ${holder.pid}) but did not answer. `
+      + "Stop it (cc-router stop) or fix HOST, then retry.",
+  );
+}
+
 export interface RuntimeAwareRenameDependencies {
   tryRenameLive(id: string, newId: string): Promise<boolean>;
   renameStored(id: string, newId: string): AccountRecord | null;
+  findRunningProxy?: FindRunningProxy;
 }
 
 export async function renameAccountRuntimeAware(
@@ -752,25 +838,31 @@ export async function renameAccountRuntimeAware(
   },
 ): Promise<{ mode: "live" } | { mode: "stored"; renamed: AccountRecord }> {
   if (await dependencies.tryRenameLive(id, newId)) return { mode: "live" };
+  await refuseStoredWriteWhileProxyRuns(dependencies.findRunningProxy);
   const renamed = dependencies.renameStored(id, newId);
   if (!renamed) throw new Error(`Account "${id}" disappeared before it could be renamed`);
   return { mode: "stored", renamed };
 }
 
 export interface RuntimeAwareRemovalDependencies {
-  tryRemoveLive(id: string): Promise<boolean>;
-  removeStored(id: string): AccountRecord | null;
+  tryRemoveLive(id: string, provider: AccountProvider): Promise<boolean>;
+  removeStored(id: string, provider: AccountProvider): AccountRecord | null;
+  findRunningProxy?: FindRunningProxy;
 }
 
+/** Remove one provider's account `id`, through the running proxy or, without one, from accounts.json. */
 export async function removeAccountRuntimeAware(
   id: string,
-  dependencies: RuntimeAwareRemovalDependencies = {
-    tryRemoveLive: tryRemoveAccountFromRunningProxy,
-    removeStored: removeAccountRecordById,
-  },
+  provider: AccountProvider,
+  dependencies: Partial<RuntimeAwareRemovalDependencies> = {},
 ): Promise<{ mode: "live" } | { mode: "stored"; removed: AccountRecord }> {
-  if (await dependencies.tryRemoveLive(id)) return { mode: "live" };
-  const removed = dependencies.removeStored(id);
+  const tryRemoveLive = dependencies.tryRemoveLive
+    ?? ((accountId, accountProvider) => tryRemoveAccountFromRunningProxy(accountId, { provider: accountProvider }));
+  const removeStored = dependencies.removeStored
+    ?? ((accountId, accountProvider) => removeAccountRecordById(accountId, undefined, accountProvider));
+  if (await tryRemoveLive(id, provider)) return { mode: "live" };
+  await refuseStoredWriteWhileProxyRuns(dependencies.findRunningProxy);
+  const removed = removeStored(id, provider);
   if (!removed) throw new Error(`Account "${id}" disappeared before it could be removed`);
   return { mode: "stored", removed };
 }
@@ -795,7 +887,7 @@ export async function isAccountApiReachable(
   options: LiveAccountAddOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -813,7 +905,7 @@ export async function isAccountApiReachable(
 /**
  * Add an account to a running proxy so it becomes routable without a restart.
  * Returns false only when no running proxy can be reached (the caller then
- * persists to disk itself); HTTP error responses — e.g. 409 for a duplicate —
+ * persists to disk itself); HTTP error responses (e.g. 409 for a duplicate)
  * are authoritative and thrown so the caller does not silently write to disk.
  */
 export async function tryAddAccountToRunningProxy(
@@ -821,7 +913,7 @@ export async function tryAddAccountToRunningProxy(
   options: LiveAccountAddOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -851,6 +943,7 @@ export async function tryAddAccountToRunningProxy(
 export interface RuntimeAwareAddDependencies {
   tryAddLive(record: AccountRecord): Promise<boolean>;
   addStored(record: AccountRecord): void;
+  findRunningProxy: FindRunningProxy;
 }
 
 /**
@@ -863,8 +956,8 @@ export async function addAccountRuntimeAware(
   dependencies: Partial<RuntimeAwareAddDependencies> = {},
 ): Promise<{ mode: "live" } | { mode: "stored" }> {
   // Each dependency defaults independently. Taking the whole object as one
-  // default meant a caller that only needed its own `addStored` — the Claude
-  // `accounts add` flow does, to merge by id — had to restate `tryAddLive`
+  // default meant a caller that only needed its own `addStored` (the Claude
+  // `accounts add` flow does, to merge by id) had to restate `tryAddLive`
   // too, and that restatement silently dropped the replacement request. The
   // path that most needs replacement was the one path not asking for it.
   const tryAddLive = dependencies.tryAddLive
@@ -875,6 +968,7 @@ export async function addAccountRuntimeAware(
   const addStored = dependencies.addStored ?? upsertAccountRecord;
 
   if (await tryAddLive(record)) return { mode: "live" };
+  await refuseStoredWriteWhileProxyRuns(dependencies.findRunningProxy);
   addStored(record);
   return { mode: "stored" };
 }
@@ -883,10 +977,10 @@ export async function addAccountRuntimeAware(
  * The command that recovers this account, whatever its provider.
  *
  * One command for every provider, because it resolves the provider from the id
- * itself — the previous per-provider hints had to guess, and guessing wrong
+ * itself. The previous per-provider hints had to guess, and guessing wrong
  * re-added the id under the wrong provider. It re-registers under the id the
  * operator already has, and the live pool replaces rather than rejects it, so
- * no deletion step is needed — which also avoids the running proxy refusing to
+ * no deletion step is needed, which also avoids the running proxy refusing to
  * delete a lone Claude account.
  */
 function reauthCommand(id: string): string {
@@ -902,7 +996,7 @@ async function fetchLiveStats(): Promise<null | Array<{
 }>> {
   try {
     const { proxySecret } = readConfig();
-    const res = await fetch(`http://localhost:${PROXY_PORT}/cc-router/accounts`, {
+    const res = await fetch(`http://localhost:${resolveProxyPort()}/cc-router/accounts`, {
       headers: proxySecret ? { authorization: `Bearer ${proxySecret}` } : {},
       signal: AbortSignal.timeout(1_000),
     });

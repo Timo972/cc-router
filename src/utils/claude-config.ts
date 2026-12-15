@@ -1,7 +1,7 @@
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
+import { readFileSync, mkdirSync, existsSync } from "fs";
 import { dirname } from "path";
 import { CLAUDE_SETTINGS_PATH } from "../config/paths.js";
-import { readConfigStrict, writeConfig } from "../config/manager.js";
+import { readConfigStrict, writeConfig, writeFileSecureSync } from "../config/manager.js";
 import type { ManagedClaudeEnvBackup } from "../config/manager.js";
 
 const MANAGED_STREAM_IDLE_TIMEOUT_MS = "1800000";
@@ -82,7 +82,7 @@ function readClaudeSettingsIfPresent(): Record<string, unknown> | undefined {
  *
  * Rules from official Claude Code docs:
  *   - ANTHROPIC_AUTH_TOKEN is sent as "Authorization: Bearer <value>"
- *   - Do NOT append /v1 to ANTHROPIC_BASE_URL — Claude Code adds it automatically
+ *   - Do NOT append /v1 to ANTHROPIC_BASE_URL (Claude Code adds it automatically)
  *   - Merges with existing settings, preserving all other keys
  */
 /**
@@ -106,7 +106,7 @@ export function writeClaudeSettings(port: number, baseUrl?: string, authToken?: 
     config.claudeEnvBackup = captureClaudeEnvBackup(existingEnv);
     writeConfig(config);
   }
-  // ANTHROPIC_BASE_URL: no trailing /v1 — Claude Code appends it automatically
+  // ANTHROPIC_BASE_URL: no trailing /v1 (Claude Code appends it automatically)
   const resolvedUrl = baseUrl ?? `http://localhost:${port}`;
 
   const updated = {
@@ -124,7 +124,8 @@ export function writeClaudeSettings(port: number, baseUrl?: string, authToken?: 
     },
   };
 
-  writeFileSync(CLAUDE_SETTINGS_PATH, JSON.stringify(updated, null, 2), "utf-8");
+  // Atomic and owner-only: the file now carries the proxy or remote secret.
+  writeFileSecureSync(CLAUDE_SETTINGS_PATH, JSON.stringify(updated, null, 2));
 }
 
 /**
@@ -171,7 +172,7 @@ export function removeClaudeSettings(): void {
   }
 
   // Persist settings first. If this fails, keep the backup for a retry.
-  writeFileSync(CLAUDE_SETTINGS_PATH, JSON.stringify(existing, null, 2), "utf-8");
+  writeFileSecureSync(CLAUDE_SETTINGS_PATH, JSON.stringify(existing, null, 2));
   clearClaudeEnvBackup();
 }
 

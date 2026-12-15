@@ -4,6 +4,7 @@ import { createOpenAIAccount, applyCodexRateLimits, learnModelBucket } from "../
 import type { OpenAIAccount } from "../providers/openai/account-state.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { parseCodexRateLimits } from "../providers/openai/usage.js";
+import { SessionRouter } from "../proxy/session-router.js";
 
 const NOW_MS = 1_754_000_000_000;
 const NOW_SEC = Math.floor(NOW_MS / 1000);
@@ -109,7 +110,7 @@ describe("OpenAITokenPool cooldowns", () => {
       expect.unreachable("acquireBest should throw");
     } catch (error) {
       const typed = error as NoEligibleAccountError;
-      // Still blocked — it just isn't a quota the caller can wait out, so it
+      // Still blocked. It just isn't a quota the caller can wait out, so it
       // must not come back as 429 with a Retry-After.
       expect(typed.reason).toBe("unavailable");
       expect(typed.retryAtMs).toBeUndefined();
@@ -158,7 +159,7 @@ describe("OpenAITokenPool cooldowns", () => {
     expect(reasonNow()).toBe("rate_limited");
 
     // The quota has cleared; the overload has not. Folding both into one
-    // horizon kept answering 429 — with a Retry-After 90s out — for a quota
+    // horizon kept answering 429 (with a Retry-After 90s out) for a quota
     // that was already free.
     now += 31_000;
     expect(reasonNow()).toBe("unavailable");
@@ -196,7 +197,7 @@ describe("OpenAITokenPool cooldowns", () => {
     expect(pool.acquireBest(new Map(), { requestedModel: "gpt-5.6-sol" }).account.id).toBe("a");
 
     // Upstream moves the model to a new limit id and says so with a 429 that
-    // carries no rate-limit snapshot — only the active limit and Retry-After.
+    // carries no rate-limit snapshot, only the active limit and Retry-After.
     now += 1000;
     learnModelBucket(a, "gpt-5.6-sol", "codex_newfox", now);
     pool.setBucketCooldownForAccount(a, "codex_newfox", 60_000);
@@ -236,7 +237,7 @@ describe("OpenAITokenPool cooldowns", () => {
     const pool = new OpenAITokenPool([a], { now: () => NOW_MS });
 
     // The 429 named codex_newfox active, so that is the bucket holding the
-    // cooldown — resolving the model to its tied sibling would lose it.
+    // cooldown. Resolving the model to its tied sibling would lose it.
     learnModelBucket(a, "gpt-5.6-sol", "codex_newfox", NOW_MS);
     pool.setBucketCooldownForAccount(a, "codex_newfox", 60_000);
 
@@ -262,7 +263,7 @@ describe("OpenAITokenPool cooldowns", () => {
       .toThrow(NoEligibleAccountError);
 
     // The cooldown lapses, and upstream has since moved the model to a
-    // different limit id — reported by a header-only 429, so the new bucket
+    // different limit id, reported by a header-only 429, so the new bucket
     // has a cooldown and a mapping but no snapshot of its own.
     now += 9 * 60_000;
     learnModelBucket(a, "gpt-5.6-sol", "codex_newfox", now);
@@ -287,7 +288,7 @@ describe("OpenAITokenPool cooldowns", () => {
     const pool = new OpenAITokenPool([a], { now: () => now });
 
     // One short cooldown that lapses, then fill the cap with long ones. The
-    // lapsed entry is what should make room for the 17th — a live cooldown
+    // lapsed entry is what should make room for the 17th. A live cooldown
     // must not be sacrificed while an expired one is still sitting there.
     pool.setBucketCooldownForAccount(a, "codex_expired", 1_000);
     for (let i = 0; i < 15; i++) {
@@ -350,7 +351,7 @@ describe("OpenAITokenPool cooldowns", () => {
     // Advance past the window's own 60s reset. A bare sweep would clear the
     // window, but the pool-level cooldown on this limitId is still active for
     // several more minutes, so the sweep must retain both the snapshot and
-    // the model mapping — and the model must stay blocked via the cooldown.
+    // the model mapping, and the model must stay blocked via the cooldown.
     now = NOW_MS + 61_000;
     expect(() => pool.acquireBest(new Map(), { requestedModel: "gpt-5.6-sol" }))
       .toThrow(NoEligibleAccountError);
@@ -413,6 +414,70 @@ describe("OpenAITokenPool selection and caps", () => {
     const a = makeAccount("a", { sessionLimitPercent: 0 });
     const pool = new OpenAITokenPool([a], { now: () => NOW_MS });
     expect(pool.acquireBest(new Map()).fallback).toBe(true);
+  });
+
+  it("keeps sessions on their capped accounts while no account is within its caps", () => {
+    const a = makeAccount("a", { sessionLimitPercent: 80 });
+    const b = makeAccount("b", { sessionLimitPercent: 80 });
+    applyHeaders(a, { "x-codex-primary-used-percent": "85", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    applyHeaders(b, { "x-codex-primary-used-percent": "86", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    const pool = new OpenAITokenPool([a, b], { now: () => NOW_MS });
+    const onCapBypass = vi.fn();
+    pool.onCapBypass = onCapBypass;
+    const router = new SessionRouter<OpenAIAccount>(pool, { now: () => NOW_MS });
+
+    const lastAccount = new Map<string, string>();
+    let switches = 0;
+    for (let i = 0; i < 24; i++) {
+      const session = `session-${i % 3}`;
+      const route = router.acquire(session);
+      const previous = lastAccount.get(session);
+      if (previous !== undefined && previous !== route.account.id) switches++;
+      lastAccount.set(session, route.account.id);
+      expect(route.fallback).toBe(true);
+      route.account.rateLimits.buckets.get("codex")!.primary!.utilization += 0.004;
+      route.release();
+    }
+
+    expect(switches).toBe(0);
+    expect(onCapBypass).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives a capped sticky account up once another account has room", () => {
+    const a = makeAccount("a", { sessionLimitPercent: 80 });
+    const b = makeAccount("b", { sessionLimitPercent: 80 });
+    applyHeaders(a, { "x-codex-primary-used-percent": "90", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    applyHeaders(b, { "x-codex-primary-used-percent": "90", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    const pool = new OpenAITokenPool([a, b], { now: () => NOW_MS });
+
+    const kept = pool.tryAcquire("a");
+    expect(kept?.account).toBe(a);
+    expect(kept?.fallback).toBe(true);
+    kept?.release();
+
+    b.rateLimits.buckets.get("codex")!.primary!.utilization = 0.5;
+    expect(pool.tryAcquire("a")).toBeNull();
+  });
+
+  it("announces a cap bypass again only after the account went back under its cap", () => {
+    const a = makeAccount("a", { sessionLimitPercent: 80 });
+    applyHeaders(a, { "x-codex-primary-used-percent": "90", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    const pool = new OpenAITokenPool([a], { now: () => NOW_MS });
+    const onCapBypass = vi.fn();
+    pool.onCapBypass = onCapBypass;
+    const window = a.rateLimits.buckets.get("codex")!.primary!;
+
+    pool.acquireBest(new Map()).release();
+    pool.acquireBest(new Map()).release();
+    pool.tryAcquire("a")?.release();
+    expect(onCapBypass).toHaveBeenCalledTimes(1);
+
+    window.utilization = 0.5;
+    pool.acquireBest(new Map()).release();
+    window.utilization = 0.95;
+    pool.acquireBest(new Map()).release();
+    pool.acquireBest(new Map()).release();
+    expect(onCapBypass).toHaveBeenCalledTimes(2);
   });
 });
 

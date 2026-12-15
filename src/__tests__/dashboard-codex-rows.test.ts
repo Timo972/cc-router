@@ -112,7 +112,7 @@ describe("empty window placeholders", () => {
   it("ignores a zero-width window instead of emitting a duplicate row", () => {
     // Codex sends `secondary` as an all-zero placeholder rather than omitting
     // it, so `if (bucket.secondary)` was truthy and the same bucket rendered
-    // twice — both labelled "weekly", because codexWindowLabel(0) falls through
+    // twice, both labelled "weekly", because codexWindowLabel(0) falls through
     // to its fallback.
     const rows = getCodexCapacityRows(codexView({
       buckets: [{

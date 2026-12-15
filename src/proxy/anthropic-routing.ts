@@ -7,6 +7,8 @@ import { acquireRequestRoute } from "./lease-lifecycle.js";
 import { normalizeSessionId, type RoutedAccountLease, type SessionRouter } from "./session-router.js";
 import { EmptyPoolError, NoEligibleAccountError } from "./token-pool.js";
 import type { Account } from "./types.js";
+import { accessTokenNeedsReplacement } from "./token-refresher.js";
+import { boundedWait, RETRY_REFRESH_TIMEOUT_MS } from "./upstream-retry.js";
 
 const SESSION_HEADER = "x-claude-code-session-id";
 
@@ -64,6 +66,19 @@ export interface AnthropicRoutingMiddlewareOptions {
 
 const NO_ELIGIBLE_ACCOUNT_MESSAGE =
   "All configured accounts are unavailable for the requested model";
+// "rate_limited" covers every cooldown, including the short one a 529
+// overload sets, so the text names both causes instead of claiming a limit.
+const ALL_LIMITED_MESSAGE =
+  "All available accounts are paused for the requested model (limit reached or overloaded)";
+
+/** Short wait for a client-facing message: `45s`, `12m`, `2h 13m`. */
+function formatWait(seconds: number): string {
+  if (seconds <= 0) return "a moment";
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.ceil(seconds / 60);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
 
 export function sendAnthropicNoEligibleResponse(
   error: NoEligibleAccountError,
@@ -71,15 +86,20 @@ export function sendAnthropicNoEligibleResponse(
   now: number,
 ): void {
   if (error.reason === "rate_limited") {
+    // Says that the accounts are paused, and when the first one frees up,
+    // so the client shows more than a bare 429. Account ids stay out of
+    // the body: a shared router should not reveal them to its callers.
+    let message = ALL_LIMITED_MESSAGE;
     if (error.retryAtMs !== undefined) {
       const retryAfterSeconds = Math.max(0, Math.ceil((error.retryAtMs - now) / 1_000));
       response.setHeader("Retry-After", String(retryAfterSeconds));
+      message = `${ALL_LIMITED_MESSAGE}; the first one frees up in ${formatWait(retryAfterSeconds)}`;
     }
     response.status(429).json({
       type: "error",
       error: {
         type: "rate_limit_error",
-        message: NO_ELIGIBLE_ACCOUNT_MESSAGE,
+        message,
       },
     });
     return;
@@ -135,19 +155,34 @@ export function createAnthropicRoutingMiddleware(
 
 export interface AnthropicRefreshMiddlewareOptions {
   needsRefresh(account: Account): boolean;
-  /** Refresh and durably persist rotated credentials before resolving true. */
+  /** Refresh the account's credentials; resolves true once they were rotated. */
   refresh(account: Account): Promise<boolean>;
+  /** Called when a request is answered locally because no usable token is left. */
   onRefreshFailure(account: Account): void;
+  /** Whether a request has to wait for the refresh because its current token
+   *  cannot be sent as it is. Defaults to `accessTokenNeedsReplacement`. */
+  mustAwaitRefresh?(account: Account): boolean;
+  /** Longest a request waits for that refresh (default RETRY_REFRESH_TIMEOUT_MS). */
+  refreshTimeoutMs?: number;
 }
 
 function requestTerminated(request: Request, response: Response): boolean {
   return request.aborted || response.destroyed || response.writableEnded;
 }
 
-/** Prepare the selected account, but never continue after downstream termination. */
+/**
+ * Prepare the selected account, but never continue after downstream
+ * termination. A request waits for a due refresh only while its current
+ * token cannot be sent (expired or about to expire), and then for at most
+ * `refreshTimeoutMs`. A refresh that fails or runs late is only fatal for the
+ * request when the current token has expired; otherwise the request goes out
+ * with it.
+ */
 export function createAnthropicRefreshMiddleware(
   options: AnthropicRefreshMiddlewareOptions,
 ): RequestHandler {
+  const mustAwaitRefresh = options.mustAwaitRefresh ?? (account => accessTokenNeedsReplacement(account));
+  const refreshTimeoutMs = options.refreshTimeoutMs ?? RETRY_REFRESH_TIMEOUT_MS;
   return async (request: Request, response: Response, next: NextFunction) => {
     const routedRequest = request as RoutedRequest;
     const account = routedRequest._ccAccount;
@@ -159,24 +194,30 @@ export function createAnthropicRefreshMiddleware(
 
     try {
       if (options.needsRefresh(account)) {
-        const ok = await options.refresh(account);
-        if (requestTerminated(request, response)) {
-          if (request._ccUsageEntry) discardUsageAttempt(request._ccUsageEntry);
-          release();
-          return;
-        }
-        if (!ok) {
-          if (request._ccUsageEntry) discardUsageAttempt(request._ccUsageEntry);
-          release();
-          options.onRefreshFailure(account);
-          response.status(401).json({
-            type: "error",
-            error: {
-              type: "authentication_error",
-              message: "Anthropic subscription token refresh failed",
-            },
-          });
-          return;
+        const mustAwait = mustAwaitRefresh(account);
+        // Settles false on failure, so a refresh left running in the
+        // background can never surface as an unhandled rejection.
+        const refreshed = options.refresh(account).catch(() => false);
+        if (mustAwait) {
+          const ok = await boundedWait(refreshed, refreshTimeoutMs, false);
+          if (requestTerminated(request, response)) {
+            if (request._ccUsageEntry) discardUsageAttempt(request._ccUsageEntry);
+            release();
+            return;
+          }
+          if (!ok && account.tokens.expiresAt <= Date.now()) {
+            if (request._ccUsageEntry) discardUsageAttempt(request._ccUsageEntry);
+            release();
+            options.onRefreshFailure(account);
+            response.status(401).json({
+              type: "error",
+              error: {
+                type: "authentication_error",
+                message: "Anthropic subscription token refresh failed",
+              },
+            });
+            return;
+          }
         }
       }
 

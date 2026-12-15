@@ -1,7 +1,7 @@
 /**
  * Renaming an account changes the key that routing state hangs off: the
  * pool's in-flight counters and the session router's sticky bindings are
- * both id-keyed, so a rename is a transaction over pool + router + disk —
+ * both id-keyed, so a rename is a transaction over pool + router + disk,
  * not a field write. Mirrors account-deletion.ts in shape: the provider
  * branches in server.ts supply their pool/router/persist as ports, and the
  * CLI shares the id rules from here.
@@ -9,7 +9,7 @@
 
 /**
  * An account id ends up in URL paths (`/cc-router/accounts/:id`), fixed-width
- * dashboard columns, and accounts.json — allow one conservative shape
+ * dashboard columns, and accounts.json. Allow one conservative shape
  * everywhere: alphanumeric start, then dots/underscores/dashes, 64 max.
  */
 const ACCOUNT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -39,7 +39,7 @@ export interface RenameAccountPorts {
  * Rename an account atomically with respect to disk: runtime state is only
  * left renamed if persistence succeeded, otherwise it is renamed back so
  * memory keeps matching accounts.json. `takenIds` must cover every live id
- * across ALL providers — the two pools share one id namespace (one URL
+ * across ALL providers: the two pools share one id namespace (one URL
  * space, one accounts.json).
  */
 export function renameAccountTransaction(

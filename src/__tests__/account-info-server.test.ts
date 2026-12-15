@@ -60,7 +60,7 @@ it("serves metadata only through authenticated accounts, never health, and suppo
     const after = await (await fetch(`${base}/cc-router/accounts`, { headers })).json();
     expect(after.accounts[0].accountInfo.workspaceName).toBe("Workspace 2");
     // The fixture answers the usage endpoint with `{}`, which
-    // `parseAnthropicUsage` rejects as an invalid schema — so a working
+    // `parseAnthropicUsage` rejects as an invalid schema, so a working
     // per-account refresh reports `usageRefreshed: false` here, and the
     // identity fetch it also runs is what moves the workspace on again.
     const one = await fetch(`${base}/cc-router/accounts/fixture/refresh`, { method: "POST", headers });

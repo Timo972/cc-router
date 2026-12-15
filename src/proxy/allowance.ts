@@ -1,6 +1,6 @@
 import type { HealthAccountView, PublicCodexWindow } from "./server.js";
 
-// The 7-day (weekly) window is the headline constraint for both providers —
+// The 7-day (weekly) window is the headline constraint for both providers:
 // it is the one that actually forces a provider switch. The 5-hour window
 // resets hourly-scale and is only a secondary, tie-breaking signal. This
 // module is a PURE function over the already-in-memory HealthAccountView[]
@@ -195,7 +195,7 @@ function computeEarliestResetAt(args: {
   }
 
   // Exhausted: the earliest moment capacity could plausibly return, per
-  // candidate — whichever cooldown (account or global) is currently
+  // candidate: whichever cooldown (account or global) is currently
   // enforced, or otherwise its weekly reset if that lies in the future.
   const candidateResets: number[] = [];
   for (const view of candidates) {

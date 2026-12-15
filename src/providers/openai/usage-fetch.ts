@@ -15,7 +15,7 @@ import {
 /**
  * The endpoint the Codex CLI's own backend client reads rate limits from
  * (codex-rs/backend-client, ChatGPT path style). Answers a bearer-only GET
- * with the JSON twin of the `x-codex-*` response headers — which is what
+ * with the JSON twin of the `x-codex-*` response headers, which is what
  * makes usage visible without burning a request through /codex/responses.
  */
 export const CODEX_USAGE_ENDPOINT = "https://chatgpt.com/backend-api/wham/usage";
@@ -79,10 +79,10 @@ async function runCodexUsageFetch(
 }
 
 export interface OpenAIUsageRefresherOptions {
-  /** Refresh the account's token when needed before fetching — the ingress'
-   *  `prepareOpenAIAccount` closure. Without it, a daemon restarted with an
+  /** Refresh the account's token when needed before fetching (the ingress'
+   *  `prepareOpenAIAccount` closure). Without it, a daemon restarted with an
    *  expired access token would 401 on every poll until real traffic
-   *  happened to refresh it — the exact idle case this refresher exists for. */
+   *  happened to refresh it, the exact idle case this refresher exists for. */
   prepare?: (account: OpenAIAccount) => Promise<boolean>;
   fetchUsage?: (account: OpenAIAccount) => Promise<CodexUsageFetchResult>;
   now?: () => number;
@@ -92,8 +92,8 @@ export interface OpenAIUsageRefresherOptions {
 
 /**
  * The OpenAI/Codex instantiation of the shared usage scheduler: polls the
- * usage endpoint and feeds the result through `applyCodexRateLimits` — the
- * same merge the response headers go through — so the dashboard shows an
+ * usage endpoint and feeds the result through `applyCodexRateLimits` (the
+ * same merge the response headers go through), so the dashboard shows an
  * account's windows right after startup instead of only after its first
  * routed request. A failed fetch keeps whatever the account already knew;
  * unlike the Anthropic snapshot there is no per-fetch staleness field, and
