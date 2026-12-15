@@ -1439,6 +1439,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       }
     }
 
+    // IDs are unique across every provider, xAI too: its accounts live only in
+    // the accounts file. Adding a Claude or OpenAI account under an xAI id
+    // made `accounts remove` unable to tell the two apart. Re-importing a
+    // Grok account under its own id still replaces it below.
+    if (body.provider !== "xai_subscription" && loadXaiAccounts(accountsFile).some(a => a.id === body.id)) {
+      res.status(409).json({ error: `Account "${body.id}" already exists` });
+      return;
+    }
+
     if (body.provider === "xai_subscription") {
       try {
         upsertAccountRecord({

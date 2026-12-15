@@ -153,3 +153,17 @@ it("deletes only the provider the CLI names", { timeout: 60_000 }, async () => {
     ]);
   });
 });
+
+it("refuses to add a Claude account under an id an xAI account holds", { timeout: 60_000 }, async () => {
+  const records = { custom: [anthropic("fixture"), xai("grok-only")] };
+  await withAccountsServer(records, async ({ port, customPath }) => {
+    const added = await fetch(`http://127.0.0.1:${port}/cc-router/accounts`, {
+      method: "POST",
+      headers: { authorization: "Bearer fixture-router-secret", "content-type": "application/json" },
+      body: JSON.stringify({ ...anthropic("grok-only"), replace: true }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    expect(added.status).toBe(409);
+    expect(storedAccounts(customPath)).toEqual(["anthropic_subscription:fixture", "xai_subscription:grok-only"]);
+  });
+});
