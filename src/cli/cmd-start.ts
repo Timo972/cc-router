@@ -90,6 +90,14 @@ export function registerStart(program: Command): void {
         return;
       }
 
+      // No terminal to answer the run-mode questions (Docker, CI, scripts):
+      // run in the foreground with defaults instead of failing on a prompt.
+      if ((!cfg.runPreferences || opts.reconfigure) && !canPromptForRunPreferences()) {
+        console.log(chalk.gray("  No terminal to ask how to run: starting in the foreground (run 'cc-router start' in a terminal to choose)."));
+        await startForeground(opts);
+        return;
+      }
+
       // --reconfigure: forget saved preferences
       if (opts.reconfigure) {
         delete cfg.runPreferences;
@@ -281,6 +289,13 @@ export function canPromptForUpdate(
   stdinIsTTY: boolean | undefined = process.stdin.isTTY,
 ): boolean {
   return stdinIsTTY === true && !managesPidFile(env);
+}
+
+/** The run-mode questions need someone at the keyboard. */
+export function canPromptForRunPreferences(
+  stdinIsTTY: boolean | undefined = process.stdin.isTTY,
+): boolean {
+  return stdinIsTTY === true;
 }
 
 async function maybeUpdate(): Promise<void> {
