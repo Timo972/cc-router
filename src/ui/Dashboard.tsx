@@ -1964,6 +1964,7 @@ function LiveDashboard({
             windowTop={accountWindowTop}
             selectedIndex={selectedAccountIndex}
             focused={focus === "accounts"}
+            narrow={terminalColumns > 0 && terminalColumns < NARROW_COLUMNS}
           />
         </Box>
         {focus === "accounts" && selectedAccount && (
@@ -2040,18 +2041,34 @@ function LiveDashboard({
       )}
 
       <Box marginTop={1}>
-        <Text color="gray">
-          {focus === "accounts"
-            ? " [Tab]  [e] toggle  [a]/[o]/[g] provider  [n] add  [l] re-auth  [d] delete  [w] 7d  [s] 5h  [Ctrl+R] reset  [R] reload  [z] compact  [q]"
-            : focus === "models"
-              ? " [Tab]  [m/r] refresh  [c]/[o] default  [R] reload all  [Esc] logs  [z] compact  [q]"
-              : " [Tab]  [m] models  [R] reload  [z] compact  [q] quit"}
-        </Text>
+        <Text color="gray">{footerHint(focus, terminalColumns)}</Text>
       </Box>
 
     </Box>
     </Box>
   );
+}
+
+/** Key hints per focus. The full line where it fits; otherwise a short one
+ *  that still fits 80 columns, rather than a hint wrapped over two lines. */
+const FOOTER_HINTS: Record<Focus, { full: string; short: string }> = {
+  accounts: {
+    full: " [Tab]  [e] toggle  [a]/[o]/[g] provider  [n] add  [l] re-auth  [d] delete  [w] 7d  [s] 5h  [Ctrl+R] reset  [R] reload  [z] compact  [q]",
+    short: " [Tab] [e]/[a/o/g] on/off [n] add [l] auth [d] del [w/s] cap [^R] [R] [z] [q]",
+  },
+  models: {
+    full: " [Tab]  [m/r] refresh  [c]/[o] default  [R] reload all  [Esc] logs  [z] compact  [q]",
+    short: " [Tab] [m/r] refresh [c]/[o] default [R] all [Esc] logs [z] [q]",
+  },
+  logs: {
+    full: " [Tab]  [m] models  [R] reload  [z] compact  [q] quit",
+    short: " [Tab]  [m] models  [R] reload  [z] compact  [q] quit",
+  },
+};
+
+export function footerHint(focus: Focus, columns: number): string {
+  const hints = FOOTER_HINTS[focus];
+  return columns > 0 && columns <= hints.full.length ? hints.short : hints.full;
 }
 
 function OperationsPanel({ operational, baseUrl, focus, cliRouting }: {
@@ -2222,12 +2239,15 @@ function AccountGroups({
   windowTop,
   selectedIndex,
   focused,
+  narrow = false,
 }: {
   visible: AccountStat[];
   fleet: AccountStat[];
   windowTop: number;
   selectedIndex: number;
   focused: boolean;
+  /** Terminal narrower than NARROW_COLUMNS. */
+  narrow?: boolean;
 }) {
   const claudeVisible = visible.filter(isClaudeAccount);
   const chatgptVisible = visible.filter(isOpenAIAccount);
@@ -2246,6 +2266,7 @@ function AccountGroups({
         key={account.id}
         account={account}
         selected={focused && windowTop + offsetInVisible + i === selectedIndex}
+        narrow={narrow}
       />
     ));
 
@@ -2274,7 +2295,7 @@ function AccountGroups({
       {groups.map((group, index) => (
         <Box key={group.key} flexDirection="column" marginTop={index === 0 ? 0 : 1}>
           <GroupHeader label={group.key} accounts={group.fleet} />
-          {group.visible.length > 0 && <ColumnLegend />}
+          {group.visible.length > 0 && <ColumnLegend narrow={narrow} />}
           {renderRows(group.visible, group.offset)}
         </Box>
       ))}
@@ -2306,8 +2327,13 @@ function GroupHeader({ label, accounts }: { label: string; accounts: AccountStat
   );
 }
 
+/** Below this width the account table (95 columns) drops its s·n, ↻7d and
+ *  rst columns and shortens the name column, so each row stays one line. */
+const NARROW_COLUMNS = 96;
+
 const COL = {
   name: 22,
+  nameNarrow: 18,
   req: 5,
   sess: 6,
   pct: 4,
@@ -2316,10 +2342,12 @@ const COL = {
   rst: 5,
 } as const;
 
-function ColumnLegend() {
+function ColumnLegend({ narrow = false }: { narrow?: boolean }) {
   return (
-    <Text color="gray">
-      {`  ${"".padEnd(COL.name)} ${"req".padStart(COL.req)}${"s·n".padStart(COL.sess)}  ${"5h".padStart(COL.pct)} ${"7d".padStart(COL.pct)}  ${"note".padEnd(COL.note)} ${"↻5h".padEnd(COL.reset)} ${"↻7d".padEnd(COL.reset)} ${"rst".padStart(COL.rst)}`}
+    <Text color="gray" wrap="truncate-end">
+      {narrow
+        ? `  ${"".padEnd(COL.nameNarrow)} ${"req".padStart(COL.req)}  ${"5h".padStart(COL.pct)} ${"7d".padStart(COL.pct)}  ${"note".padEnd(COL.note)} ${"↻5h".padEnd(COL.reset)}`
+        : `  ${"".padEnd(COL.name)} ${"req".padStart(COL.req)}${"s·n".padStart(COL.sess)}  ${"5h".padStart(COL.pct)} ${"7d".padStart(COL.pct)}  ${"note".padEnd(COL.note)} ${"↻5h".padEnd(COL.reset)} ${"↻7d".padEnd(COL.reset)} ${"rst".padStart(COL.rst)}`}
     </Text>
   );
 }
@@ -2344,7 +2372,7 @@ function selectedCapacityRows(account: AccountStat): AccountCapacityRow[] {
 
 // ─── Account row (one aligned line, no bars) ─────────────────────────────────
 
-function AccountRow({ account: a, selected }: { account: AccountStat; selected: boolean }) {
+function AccountRow({ account: a, selected, narrow = false }: { account: AccountStat; selected: boolean; narrow?: boolean }) {
   const rl = a.rateLimits ?? EMPTY_RL;
   const usage = rl.usage;
   const globalCapacity = getGlobalCapacityView(rl);
@@ -2395,34 +2423,42 @@ function AccountRow({ account: a, selected }: { account: AccountStat; selected: 
     : inflight > 0
       ? `${sessions}·${inflight}`
       : String(sessions);
+  const nameWidth = narrow ? COL.nameNarrow : COL.name;
 
+  // One Text for the whole row, cut at the terminal edge: as separate cells,
+  // Ink wrapped each one on its own once the row was wider than the terminal,
+  // doubling the row and breaking the columns.
   return (
     <Box flexDirection="column">
-    <Box>
-      <Text color={selected ? "cyan" : undefined}>{selected ? "▶" : " "}</Text>
-      <Text color={dotColor}>{dot}</Text>
-      <Text color={selected ? "white" : isDisabled ? "gray" : undefined} dimColor={isDisabled}>
-        {` ${a.id.slice(0, COL.name).padEnd(COL.name)}`}
+      <Text wrap="truncate-end">
+        <Text color={selected ? "cyan" : undefined}>{selected ? "▶" : " "}</Text>
+        <Text color={dotColor}>{dot}</Text>
+        <Text color={selected ? "white" : isDisabled ? "gray" : undefined} dimColor={isDisabled}>
+          {` ${a.id.slice(0, nameWidth).padEnd(nameWidth)}`}
+        </Text>
+        <Text color="white">{String(a.requestCount).padStart(COL.req)}</Text>
+        {!narrow && <Text color="gray">{load.padStart(COL.sess)}</Text>}
+        <Text>  </Text>
+        <QuotaCell util={fiveHour?.utilization} />
+        <Text> </Text>
+        <QuotaCell util={sevenDay?.utilization} />
+        <Text color={extraOff || gapNote ? "yellow" : modelNote?.color ?? "gray"}>
+          {`  ${note.padEnd(COL.note)}`}
+        </Text>
+        <Text> </Text>
+        {cooldownUntilMs !== undefined
+          ? <ResetCell resetTs={Math.floor(cooldownUntilMs / 1000)} color="yellow" />
+          : <ResetCell resetTs={fiveHour?.resetAt} />}
+        {!narrow && (
+          <>
+            <Text> </Text>
+            <ResetCell resetTs={sevenDay?.resetAt} />
+            <Text> </Text>
+            <Text color="gray">{creditsLabel.padStart(COL.rst)}</Text>
+          </>
+        )}
+        {a.credentialsPendingWrite && <Text color="yellow">  unsaved</Text>}
       </Text>
-      <Text color="white">{String(a.requestCount).padStart(COL.req)}</Text>
-      <Text color="gray">{load.padStart(COL.sess)}</Text>
-      <Text>  </Text>
-      <QuotaCell util={fiveHour?.utilization} />
-      <Text> </Text>
-      <QuotaCell util={sevenDay?.utilization} />
-      <Text color={extraOff || gapNote ? "yellow" : modelNote?.color ?? "gray"}>
-        {`  ${note.padEnd(COL.note)}`}
-      </Text>
-      <Text> </Text>
-      {cooldownUntilMs !== undefined
-        ? <ResetCell resetTs={Math.floor(cooldownUntilMs / 1000)} color="yellow" />
-        : <ResetCell resetTs={fiveHour?.resetAt} />}
-      <Text> </Text>
-      <ResetCell resetTs={sevenDay?.resetAt} />
-      <Text> </Text>
-      <Text color="gray">{creditsLabel.padStart(COL.rst)}</Text>
-      {a.credentialsPendingWrite && <Text color="yellow">  unsaved</Text>}
-    </Box>
       {capacityRows.map((row, index) => (
         <Box key={`${row.label}-${index}`} paddingLeft={4}>
           <Text wrap="truncate-end">

@@ -534,6 +534,50 @@ describe("dashboard viewport fitting", () => {
     }
   }, 15_000);
 
+  it("keeps every account on one aligned line in an 80-column terminal", async () => {
+    // The table is 95 columns wide. Ink wraps each cell on its own, so below
+    // that every row doubled in height, the columns stopped lining up, and an
+    // 80x24 terminal showed half the accounts.
+    const health = tallHealth();
+    const widest = health.accounts[2];
+    Object.assign(widest, { credentialsPendingWrite: true });
+    widest.rateLimits.usage.modelLimits[0].utilization = 1;
+    widest.rateLimits.usage.extraUsage = { enabled: true, spendLimitReached: true, usable: false };
+    const ansi = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
+    const dash = renderDashboard(health, {}, { rows: 100, columns: 80 });
+    try {
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("account-09"));
+      await dash.press("\t");
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("[e]"));
+      const lines = dash.lastFrame().replace(ansi, "").split("\n");
+      const rowIndex = (id: string) => lines.findIndex(line => line.includes(` ${id} `));
+      const first = rowIndex("account-01");
+      expect(first).toBeGreaterThan(0);
+      // Selected first row lists its capacity row below it; the rest follow
+      // one line each.
+      for (let i = 2; i <= 9; i++) {
+        expect(rowIndex(`account-0${i}`)).toBe(first + i);
+      }
+      expect(lines[rowIndex("account-03")]).toContain("unsaved");
+      for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
+
+      const legend = lines[first - 1];
+      expect(legend).toContain("note");
+      expect(legend).toContain("↻5h");
+      expect(legend).not.toContain("rst");
+      // The 5h column sits at the same offset in the legend and the rows.
+      expect(lines[rowIndex("account-02")].indexOf("40%") + 3).toBe(legend.indexOf("5h") + 2);
+
+      const footer = lines.filter(line => line.includes("[Tab]"));
+      expect(footer).toHaveLength(1);
+      expect(footer[0]).toContain("[d]");
+      expect(footer[0]).toContain("[^R]");
+      expect(footer[0]).toContain("[q]");
+    } finally {
+      await dash.cleanup();
+    }
+  }, 15_000);
+
   it("still shows the full 20 activity rows when the terminal is tall enough", async () => {
     const dash = renderDashboard(tallHealth(), {}, { rows: 120, columns: 220 });
     try {
