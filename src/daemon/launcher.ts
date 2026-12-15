@@ -312,6 +312,24 @@ export interface ListeningPidDeps {
   run: (file: string, args: string[]) => Promise<string>;
   /** Never returned: killing by port must not target the caller. */
   selfPid: number;
+  /** Linux only: what the last-resort lookup reads under /proc. */
+  proc?: ProcFs;
+}
+
+/** The few read calls the Linux /proc lookup makes, so tests can fake them. */
+export interface ProcFs {
+  readFile: (path: string) => Promise<string>;
+  readdir: (path: string) => Promise<string[]>;
+  readlink: (path: string) => Promise<string>;
+}
+
+async function defaultProcFs(): Promise<ProcFs> {
+  const fs = await import("fs/promises");
+  return {
+    readFile: path => fs.readFile(path, "utf8"),
+    readdir: path => fs.readdir(path),
+    readlink: path => fs.readlink(path),
+  };
 }
 
 async function runCommand(file: string, args: string[]): Promise<string> {
@@ -329,7 +347,7 @@ const defaultListeningPidDeps = (): ListeningPidDeps => ({
 
 /**
  * PIDs that should die when the proxy on `port` is killed by port: the
- * process LISTENING on it — never connected clients. A bare `lsof -ti :port`
+ * process LISTENING on it, never connected clients. A bare `lsof -ti :port`
  * lists BOTH ends of every connection, which included the stop CLI itself
  * (its health-check fetch leaves a keep-alive socket open) and any live
  * Claude Code / Codex session talking to the proxy; `cc-router stop` then
@@ -351,9 +369,15 @@ export async function listListeningPids(
   } else {
     try {
       const stdout = await deps.run("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"]);
-      pids = stdout.trim().split("\n").filter(Boolean).map(Number);
+      const lines = stdout.trim().split("\n").filter(Boolean);
+      // Alpine's busybox lsof ignores the flags and lists every open file.
+      if (!lines.every(line => /^\d+$/.test(line.trim()))) throw new Error("not a real lsof");
+      pids = lines.map(Number);
     } catch {
-      return [];
+      // Debian, Alpine and most container images ship without lsof (it also
+      // exits 1 when nothing listens). macOS always has it.
+      if (deps.platform !== "linux") return [];
+      pids = await listLinuxListeningPids(port, deps);
     }
   }
   return [...new Set(pids)]
@@ -389,11 +413,93 @@ export function parseNetstatListeningPids(output: string, port: number): number[
   return [...pids];
 }
 
+/** Linux without lsof: iproute2's `ss`, else a scan of /proc. */
+async function listLinuxListeningPids(port: number, deps: ListeningPidDeps): Promise<number[]> {
+  try {
+    return parseSsListeningPids(await deps.run("ss", ["-Hltnp", `sport = :${port}`]), port);
+  } catch { /* no iproute2 either */ }
+  try {
+    return await listProcListeningPids(port, deps.proc ?? await defaultProcFs());
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * PIDs in `ss -Hltnp` output for listeners on exactly `port`. The process
+ * column reads `users:(("node",pid=4242,fd=21),...)`; ss leaves it out for
+ * sockets of other users it may not inspect.
+ */
+export function parseSsListeningPids(output: string, port: number): number[] {
+  const pids: number[] = [];
+  for (const line of output.split(/\r?\n/)) {
+    // The local address is the first column that ends in `:<digits>`
+    // (the queue columns are bare numbers, the peer ends in `:*`).
+    const local = line.trim().split(/\s+/).find(col => /:\d+$/.test(col));
+    if (!local || local.slice(local.lastIndexOf(":") + 1) !== String(port)) continue;
+    for (const match of line.matchAll(/pid=(\d+)/g)) pids.push(Number(match[1]));
+  }
+  return pids;
+}
+
+/** Socket state 0A is TCP_LISTEN in /proc/net/tcp and /proc/net/tcp6. */
+const PROC_TCP_LISTEN = "0A";
+
+/** Inodes of LISTEN sockets on exactly `port` in a /proc/net/tcp(6) table. */
+export function parseProcNetListenInodes(table: string, port: number): string[] {
+  const inodes: string[] = [];
+  for (const line of table.split(/\r?\n/)) {
+    // sl, local_address, rem_address, st, tx:rx, tr:when, retrnsmt, uid, timeout, inode
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 10 || cols[3] !== PROC_TCP_LISTEN) continue;
+    const localPort = parseInt(cols[1]!.slice(cols[1]!.lastIndexOf(":") + 1), 16);
+    if (localPort !== port || cols[9] === "0" || !/^\d+$/.test(cols[9]!)) continue;
+    inodes.push(cols[9]!);
+  }
+  return inodes;
+}
+
+/**
+ * Pure-Node last resort: find the LISTEN socket inodes for `port`, then the
+ * processes holding one of them as an open fd (`socket:[inode]`). Processes
+ * of other users cannot be read and are skipped.
+ */
+async function listProcListeningPids(port: number, proc: ProcFs): Promise<number[]> {
+  const inodes = new Set<string>();
+  for (const table of ["/proc/net/tcp", "/proc/net/tcp6"]) {
+    try {
+      for (const inode of parseProcNetListenInodes(await proc.readFile(table), port)) inodes.add(inode);
+    } catch { /* no IPv6 table, or no /proc */ }
+  }
+  if (inodes.size === 0) return [];
+
+  const pidDirs = (await proc.readdir("/proc")).filter(name => /^\d+$/.test(name));
+  const holders = await Promise.all(pidDirs.map(async name => {
+    let fds: string[];
+    try {
+      fds = await proc.readdir(`/proc/${name}/fd`);
+    } catch {
+      return null; // another user's process, or it just exited
+    }
+    for (const fd of fds) {
+      try {
+        const match = /^socket:\[(\d+)\]$/.exec(await proc.readlink(`/proc/${name}/fd/${fd}`));
+        if (match && inodes.has(match[1]!)) return Number(name);
+      } catch { /* fd closed meanwhile */ }
+    }
+    return null;
+  }));
+  return holders.filter((pid): pid is number => pid !== null);
+}
+
 /** What to type when `stop` could not end the proxy itself. */
 export function manualStopHint(port: number, platform: NodeJS.Platform = process.platform): string {
-  return platform === "win32"
-    ? `Or stop it manually: netstat -ano -p TCP | findstr :${port}  then  taskkill /PID <pid> /F`
-    : `Or kill manually: kill $(lsof -ti tcp:${port} -sTCP:LISTEN)`;
+  if (platform === "win32") {
+    return `Or stop it manually: netstat -ano -p TCP | findstr :${port}  then  taskkill /PID <pid> /F`;
+  }
+  const hint = `Or kill manually: kill $(lsof -ti tcp:${port} -sTCP:LISTEN)`;
+  // Many Linux systems have no lsof; ss (iproute2) shows the PID as pid=N.
+  return platform === "linux" ? `${hint}  (without lsof: ss -ltnp 'sport = :${port}')` : hint;
 }
 
 async function killByPort(port: number): Promise<boolean> {
