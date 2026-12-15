@@ -12,6 +12,11 @@ const MAX_RECORD_BYTES = 64 * 1024;
  * so a late duplicate can only follow its compaction closely; a day is a wide margin. A pruned
  * attempt is rejected (see State.prunedThrough) instead of being counted a second time. */
 const COMPLETED_ATTEMPT_RETENTION_MS = 24 * 3600_000;
+/** Group commit: observations are written to the journal at once, but fsynced at most this long
+ * later (sooner when an identity or gap record, compaction or close syncs the journal). Written
+ * bytes survive a process crash; a power loss or OS crash can lose about the last 100 ms of
+ * observations, and the next writer marks the interruption as an unclean-shutdown or torn-tail gap. */
+const JOURNAL_SYNC_DELAY_MS = 100;
 /** compactedAt is the compaction time, or the attempt's own timestamp when that is later, so it
  * bounds the attempt timestamp from above. Tombstones written before it existed have none. */
 interface CompletedAttempt { attemptId: string; revision: number; fingerprint: string; compactedAt?: string }
@@ -337,6 +342,9 @@ export class UsageStore {
   private failed = false;
   private gapId = `gap-${randomUUID()}`;
   private gapStart?: string;
+  /** Earliest observation timestamp written since the last journal fsync. */
+  private unsyncedFrom?: string;
+  private syncTimer?: NodeJS.Timeout;
   private constructor(private readonly directory: string, private readonly claim: string, private state: State, private manifest: Manifest) {}
 
   static open(directory: string): UsageStore {
@@ -410,15 +418,34 @@ export class UsageStore {
     applyRecord(this.state, record, false);
     const bytes = Buffer.from(JSON.stringify(record) + "\n");
     if (bytes.length > MAX_RECORD_BYTES) throw new Error("Usage record exceeds size limit");
+    // Identity and gap records sync at once: account transitions and recovery order later steps after them.
+    const ts = record.type === "observation" ? record.observation.ts : undefined;
+    const unsyncedFrom = ts !== undefined && (this.unsyncedFrom === undefined || ts < this.unsyncedFrom) ? ts : this.unsyncedFrom;
     try {
       let written = 0;
       while (written < bytes.length) {
         const count = fs.writeSync(this.fd!, bytes, written, bytes.length - written);
         if (count <= 0) throw new Error("Usage journal write made no progress"); written += count;
       }
-      fs.fsyncSync(this.fd!);
-    } catch (error) { this.storageFailure(error, record.type === "observation" ? record.observation.ts : undefined); }
+      if (ts === undefined) this.syncJournal();
+    } catch (error) { this.storageFailure(error, unsyncedFrom); }
     applyRecord(this.state, record);
+    if (ts === undefined) return;
+    this.unsyncedFrom = unsyncedFrom;
+    if (!this.syncTimer) {
+      this.syncTimer = setTimeout(() => { this.syncTimer = undefined; try { this.flush(); } catch { /* flush() failed the store and recorded the gap. */ } }, JOURNAL_SYNC_DELAY_MS);
+      this.syncTimer.unref?.();
+    }
+  }
+  private syncJournal(): void {
+    fs.fsyncSync(this.fd!); this.unsyncedFrom = undefined;
+    if (this.syncTimer) { clearTimeout(this.syncTimer); this.syncTimer = undefined; }
+  }
+  /** Make every journal write so far durable. A failure fails the store like a failed append. */
+  private flush(): void {
+    if (this.unsyncedFrom === undefined || this.closed || this.failed) return;
+    const from = this.unsyncedFrom;
+    try { this.syncJournal(); } catch (error) { this.storageFailure(error, from); }
   }
   observe(value: UsageObservation): void {
     this.assertWritable(); const observation = validateObservation(value);
@@ -472,7 +499,7 @@ export class UsageStore {
     return structuredClone(next.filter(entry => entry.accountKey === account.key).sort((a,b) => a.from.localeCompare(b.from)).at(-1)!);
   }
   compact(): void {
-    this.assertWritable();
+    this.assertWritable(); this.flush();
     const now = Date.now(); const stamp = new Date(now).toISOString(); const cutoff = new Date(now - COMPLETED_ATTEMPT_RETENTION_MS).toISOString();
     // An empty journal means the published state already holds everything: rewrite it only to age out tombstones.
     if (fs.fstatSync(this.fd!).size === 0 && !this.state.completedAttempts.some(entry => entry.compactedAt === undefined || entry.compactedAt < cutoff)) return;
@@ -517,8 +544,9 @@ export class UsageStore {
   }
   close(): void {
     if (this.closed) return; this.closed = true;
+    if (this.syncTimer) { clearTimeout(this.syncTimer); this.syncTimer = undefined; }
     try { if (this.fd !== undefined) fs.fsyncSync(this.fd); }
-    catch { this.failed = true; this.recordGap(); warn(this.state, "Usage shutdown sync failed; history may be incomplete."); }
+    catch { this.failed = true; this.recordGap(this.unsyncedFrom); warn(this.state, "Usage shutdown sync failed; history may be incomplete."); }
     finally {
       try { if (this.fd !== undefined) { fs.closeSync(this.fd); this.fd = undefined; } }
       finally { if (!this.failed || this.recordGap()) fs.rmdirSync(this.claim); }

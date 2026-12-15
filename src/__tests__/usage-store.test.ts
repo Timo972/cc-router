@@ -347,3 +347,27 @@ it("skips compaction when nothing changed since the last one", () => {
   store.observe(observation(store, { attemptId: "next", complete: true })); store.compact();
   expect(readFileSync(join(dir, "manifest.json"), "utf8")).not.toBe(manifest); expect(tokenSum(store)).toBe(80);
 });
+it("group-commits observation fsyncs within 100 ms while identity writes and close sync at once", () => {
+  vi.useFakeTimers(); const dir = directory(); const store = open(dir); const a = observation(store);
+  const sync = vi.spyOn(fs, "fsyncSync");
+  try {
+    store.observe(a); store.observe({ ...a, revision: 2, tokens: { ...a.tokens, output: 5 } }); store.observe({ ...a, attemptId: "b" });
+    expect(sync).not.toHaveBeenCalled(); expect(UsageStore.read(dir).observations).toHaveLength(2);
+    vi.advanceTimersByTime(99); expect(sync).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1); expect(sync).toHaveBeenCalledOnce();
+    vi.advanceTimersByTime(1000); expect(sync).toHaveBeenCalledOnce();
+    store.observe({ ...a, attemptId: "c" }); store.account("openai_subscription", "other"); expect(sync).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1000); expect(sync).toHaveBeenCalledTimes(2);
+    store.observe({ ...a, attemptId: "d" }); store.close(); expect(sync).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(1000); expect(sync).toHaveBeenCalledTimes(3);
+  } finally { sync.mockRestore(); vi.useRealTimers(); }
+  expect(UsageStore.read(dir).observations).toHaveLength(4);
+});
+it("fails the store and records the unsynced span when a deferred fsync fails", () => {
+  vi.useFakeTimers(); const store = open(directory()); const a = observation(store);
+  const sync = vi.spyOn(fs, "fsyncSync").mockImplementation(() => { throw new Error("EIO"); });
+  try { store.observe(a); expect(() => vi.advanceTimersByTime(100)).not.toThrow(); } finally { sync.mockRestore(); vi.useRealTimers(); }
+  expect(store.snapshot().health.status).toBe("degraded");
+  expect(store.snapshot().gaps?.some(gap => gap.start === a.ts)).toBe(true);
+  expect(() => store.observe({ ...a, attemptId: "b" })).toThrow(/failed|reopen/i);
+});
