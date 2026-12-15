@@ -93,7 +93,7 @@ describe("cc-router configure --show", () => {
     vi.unstubAllEnvs();
   });
 
-  const autoUpdateLine = () => log.mock.calls.flat().map(String).find(line => line.includes("Auto-update:"));
+  const autoUpdateLine = () => log.mock.calls.flat().map(String).find((line: string) => line.includes("Auto-update:"));
 
   it("reports auto-update as disabled when the setting is unset, as the server treats it", async () => {
     mocks.readConfig.mockReturnValue({});
