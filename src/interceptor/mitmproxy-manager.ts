@@ -11,7 +11,7 @@
  *   Linux  → eBPF (requires kernel ≥ 6.8)
  */
 
-import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from "fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import os from "os";
@@ -248,11 +248,12 @@ export async function removeCaCert(): Promise<boolean> {
  * shipped template (see resolveAddonSourcePath).
  */
 export function writeAddonScript(target: string, secret?: string): void {
-  if (!existsSync(ADDON_DIR)) mkdirSync(ADDON_DIR, { recursive: true });
+  if (!existsSync(ADDON_DIR)) mkdirSync(ADDON_DIR, { recursive: true, mode: 0o700 });
 
   // Inject the target URL and (optionally) secret into the default values so
   // the addon works even without the CC_ROUTER_TARGET / CC_ROUTER_SECRET env
   // vars being present at runtime (manual mitmdump restarts, launchd, etc.).
+  // This file is the only place the OS service setup keeps the secret.
   let src = readFileSync(resolveAddonSourcePath(), "utf-8");
   src = src.replace('"http://localhost:3456"', JSON.stringify(target));
   if (secret) {
@@ -261,7 +262,10 @@ export function writeAddonScript(target: string, secret?: string): void {
       `os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`,
     );
   }
-  writeFileSync(ADDON_PATH, src, "utf-8");
+  writeFileSync(ADDON_PATH, src, { encoding: "utf-8", mode: 0o600 });
+  // `mode` only applies when the file is created; tighten one an older version
+  // left world-readable. A no-op for the permission bits on Windows.
+  try { chmodSync(ADDON_PATH, 0o600); } catch { /* best effort */ }
 }
 
 // ─── Interceptor lifecycle ────────────────────────────────────────────────────
@@ -374,18 +378,19 @@ async function resolveMitmdumpPath(): Promise<string> {
   try {
     const cmd = isWindows() ? "where" : "which";
     const { stdout } = await execFileP(cmd, ["mitmdump"]);
-    return stdout.trim().split("\n")[0]!;
+    // `where` lists every match, CRLF-terminated: keep the first, without \r.
+    return stdout.trim().split(/\r?\n/)[0]!.trim();
   } catch {
     return "mitmdump"; // fallback — hope it's on PATH at boot time
   }
 }
 
-function buildInterceptorPlist(mitmdumpPath: string, target: string, secret?: string): string {
+// The service definitions below never carry the proxy secret: the plist and the
+// systemd unit are world-readable by default, and the addon written by
+// writeAddonScript (owner-only) already embeds it.
+
+function buildInterceptorPlist(mitmdumpPath: string, target: string): string {
   const processName = getProcessName();
-  const secretEntry = secret
-    ? `        <key>CC_ROUTER_SECRET</key>
-        <string>${secret}</string>`
-    : "";
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -422,16 +427,14 @@ function buildInterceptorPlist(mitmdumpPath: string, target: string, secret?: st
         <string>${process.env["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"}</string>
         <key>CC_ROUTER_TARGET</key>
         <string>${target}</string>
-${secretEntry}
     </dict>
 </dict>
 </plist>
 `;
 }
 
-function buildInterceptorSystemdUnit(mitmdumpPath: string, target: string, secret?: string): string {
+function buildInterceptorSystemdUnit(mitmdumpPath: string, target: string): string {
   const processName = getProcessName();
-  const secretLine = secret ? `\nEnvironment=CC_ROUTER_SECRET=${secret}` : "";
   return `[Unit]
 Description=CC-Router Interceptor — mitmproxy for Claude Desktop
 After=network-online.target
@@ -445,7 +448,7 @@ RestartSec=5
 StartLimitIntervalSec=60
 StartLimitBurst=5
 Environment=PATH=${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}
-Environment=CC_ROUTER_TARGET=${target}${secretLine}
+Environment=CC_ROUTER_TARGET=${target}
 
 [Install]
 WantedBy=default.target
@@ -467,9 +470,9 @@ export async function installInterceptorService(target: string, secret?: string)
   const platform = detectPlatform();
 
   switch (platform) {
-    case "macos":  return installInterceptorMacOS(mitmdumpPath, target, secret);
-    case "linux":  return installInterceptorLinux(mitmdumpPath, target, secret);
-    case "windows": return installInterceptorWindows(mitmdumpPath, target, secret);
+    case "macos":  return installInterceptorMacOS(mitmdumpPath, target);
+    case "linux":  return installInterceptorLinux(mitmdumpPath, target);
+    case "windows": return installInterceptorWindows(mitmdumpPath, target);
   }
 }
 
@@ -493,7 +496,7 @@ export function isInterceptorServiceInstalled(): boolean {
 
 // ─── macOS LaunchAgent ──────────────────────────────────────────────────────
 
-async function installInterceptorMacOS(mitmdumpPath: string, target: string, secret?: string): Promise<boolean> {
+async function installInterceptorMacOS(mitmdumpPath: string, target: string): Promise<boolean> {
   const launchAgentsDir = dirname(LAUNCHD_PLIST);
   if (!existsSync(launchAgentsDir)) mkdirSync(launchAgentsDir, { recursive: true });
 
@@ -502,7 +505,7 @@ async function installInterceptorMacOS(mitmdumpPath: string, target: string, sec
     await interceptorLaunchctlUnload();
   }
 
-  writeFileSync(LAUNCHD_PLIST, buildInterceptorPlist(mitmdumpPath, target, secret), "utf-8");
+  writeFileSync(LAUNCHD_PLIST, buildInterceptorPlist(mitmdumpPath, target), "utf-8");
 
   // Load — try modern `bootstrap` first, fallback to legacy `load`
   const uid = String(process.getuid?.() ?? 501);
@@ -539,10 +542,10 @@ async function interceptorLaunchctlUnload(): Promise<void> {
 
 // ─── Linux systemd user service ─────────────────────────────────────────────
 
-async function installInterceptorLinux(mitmdumpPath: string, target: string, secret?: string): Promise<boolean> {
+async function installInterceptorLinux(mitmdumpPath: string, target: string): Promise<boolean> {
   if (!existsSync(SYSTEMD_DIR)) mkdirSync(SYSTEMD_DIR, { recursive: true });
 
-  writeFileSync(SYSTEMD_SERVICE, buildInterceptorSystemdUnit(mitmdumpPath, target, secret), "utf-8");
+  writeFileSync(SYSTEMD_SERVICE, buildInterceptorSystemdUnit(mitmdumpPath, target), "utf-8");
 
   try {
     await execFileP("systemctl", ["--user", "daemon-reload"]);
@@ -568,10 +571,11 @@ async function uninstallInterceptorLinux(): Promise<void> {
 
 // ─── Windows Registry ───────────────────────────────────────────────────────
 
-async function installInterceptorWindows(mitmdumpPath: string, target: string, secret?: string): Promise<boolean> {
+async function installInterceptorWindows(mitmdumpPath: string, target: string): Promise<boolean> {
   const processName = getProcessName();
-  const secretEnv = secret ? `set CC_ROUTER_SECRET=${secret} && ` : "";
-  const cmd = `cmd /c "set CC_ROUTER_TARGET=${target} && ${secretEnv}"${mitmdumpPath}" --mode local:${processName} -s "${ADDON_PATH}" --set connection_strategy=lazy --quiet"`;
+  // `set VAR=value && next` would keep the space before && in the value (see
+  // buildWindowsAutostartCommand in daemon/service.ts), so && follows directly.
+  const cmd = `cmd /c "set CC_ROUTER_TARGET=${target}&& "${mitmdumpPath}" --mode local:${processName} -s "${ADDON_PATH}" --set connection_strategy=lazy --quiet"`;
 
   try {
     await execFileP("reg", [

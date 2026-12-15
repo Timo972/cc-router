@@ -39,6 +39,9 @@ vi.mock("child_process", async importOriginal => {
   return { ...actual, default: { ...actual, execFile, execFileSync, spawn }, execFile, execFileSync, spawn };
 });
 
+// The suite fakes child_process; the Python probe below needs the real one.
+const { execFileSync } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
 const shippedAddon = join(repoRoot, "src", "interceptor", "addon.py");
 const savedEnv = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
@@ -81,6 +84,13 @@ describe("writeAddonScript", () => {
     expect(readFileSync(addonPath(), "utf-8")).toBe(expected);
   });
 
+  it.runIf(process.platform !== "win32")("keeps the addon (which holds the secret) owner-only", () => {
+    mkdirSync(dirname(addonPath()), { recursive: true });
+    writeFileSync(addonPath(), "old", { mode: 0o644 });
+    chmodSync(addonPath(), 0o644);
+    manager.writeAddonScript("http://localhost:3456", "s3cret");
+    expect(statSync(addonPath()).mode & 0o777).toBe(0o600);
+  });
 });
 
 describe("resolveAddonSourcePath", () => {
@@ -103,5 +113,151 @@ describe("resolveAddonSourcePath", () => {
     } finally {
       rmSync(empty, { recursive: true, force: true });
     }
+  });
+});
+
+describe("installInterceptorService", () => {
+  const target = "http://localhost:3456";
+  const secret = "cc-rtr-service-secret";
+
+  it("macOS: the LaunchAgent plist does not carry the secret", async () => {
+    state.platform = "macos";
+    state.respond = cmd => cmd === "which" ? { stdout: "/opt/homebrew/bin/mitmdump\n", stderr: "" } : { stdout: "", stderr: "" };
+    await manager.installInterceptorService(target, secret);
+    const plist = readFileSync(join(home, "Library", "LaunchAgents", "com.cc-router.interceptor.plist"), "utf-8");
+    expect(plist).toContain("<string>/opt/homebrew/bin/mitmdump</string>");
+    expect(plist).toContain(`<string>${target}</string>`);
+    expect(plist).not.toContain(secret);
+    expect(plist).not.toContain("CC_ROUTER_SECRET");
+    expect(readFileSync(addonPath(), "utf-8")).toContain(secret);
+  });
+
+  it("Linux: the systemd user unit does not carry the secret", async () => {
+    state.platform = "linux";
+    state.respond = cmd => cmd === "which" ? { stdout: "/usr/bin/mitmdump\n", stderr: "" } : { stdout: "", stderr: "" };
+    await manager.installInterceptorService(target, secret);
+    const unit = readFileSync(join(home, ".config", "systemd", "user", "cc-router-interceptor.service"), "utf-8");
+    expect(unit).toContain(`Environment=CC_ROUTER_TARGET=${target}\n`);
+    expect(unit).not.toContain(secret);
+    expect(unit).not.toContain("CC_ROUTER_SECRET");
+    expect(readFileSync(addonPath(), "utf-8")).toContain(secret);
+  });
+
+  it("Windows: the Run value has no secret and no trailing space in CC_ROUTER_TARGET", async () => {
+    state.platform = "windows";
+    // `where` lists every match, CRLF-terminated.
+    state.respond = cmd => cmd === "where"
+      ? { stdout: "C:\\Tools\\mitmdump.exe\r\nC:\\Other\\mitmdump.exe\r\n", stderr: "" }
+      : { stdout: "", stderr: "" };
+    await manager.installInterceptorService(target, secret);
+    const reg = state.calls.find(call => call.cmd === "reg" && call.args[0] === "add");
+    expect(reg).toBeDefined();
+    const value = reg!.args[reg!.args.indexOf("/d") + 1]!;
+    expect(value).toBe(
+      `cmd /c "set CC_ROUTER_TARGET=${target}&& "C:\\Tools\\mitmdump.exe" --mode local:Claude.exe ` +
+      `-s "${addonPath()}" --set connection_strategy=lazy --quiet"`,
+    );
+    expect(value).not.toContain(secret);
+  });
+
+  it.runIf(process.platform === "win32")("Windows: cmd.exe hands the exact target to the process", async () => {
+    // Run the Run value the way Windows does at login, with a probe script in
+    // place of mitmdump that prints what it got.
+    const dir = mkdtempSync(join(tmpdir(), "cc-router-runvalue-"));
+    try {
+      const probe = join(dir, "probe.cmd");
+      writeFileSync(probe, "@echo [%CC_ROUTER_TARGET%]\r\n");
+      state.platform = "windows";
+      state.respond = cmd => cmd === "where" ? { stdout: `${probe}\r\n`, stderr: "" } : { stdout: "", stderr: "" };
+      await manager.installInterceptorService(target, secret);
+      const reg = state.calls.find(call => call.cmd === "reg" && call.args[0] === "add")!;
+      const value = reg.args[reg.args.indexOf("/d") + 1]!;
+      expect(value.startsWith("cmd /c ")).toBe(true);
+      const { execFile } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
+      const env = { ...process.env, CC_ROUTER_TARGET: undefined };
+      const stdout = await new Promise<string>((resolve, reject) => {
+        execFile("cmd.exe", ["/c", value.slice("cmd /c ".length)], { env, windowsVerbatimArguments: true }, (error, out) => {
+          if (error) reject(error); else resolve(String(out));
+        });
+      });
+      expect(stdout.trim()).toBe(`[${target}]`);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+/** A real Python 3 on PATH, or null (the addon tests are skipped then). */
+function findPython(): string | null {
+  for (const candidate of ["python3", "python"]) {
+    try {
+      const out = execFileSync(candidate, ["--version"], { encoding: "utf-8", stdio: ["ignore", "pipe", "pipe"], timeout: 10_000 });
+      if (/^Python 3\./.test(out.trim())) return candidate;
+    } catch { /* try the next one */ }
+  }
+  return null;
+}
+
+const python = findPython();
+
+describe.runIf(python)("addon.py under Python (mitmproxy stubbed)", () => {
+  const driver = String.raw`
+import json, runpy, sys, types
+http = types.ModuleType("mitmproxy.http")
+http.HTTPFlow = object
+mitmproxy = types.ModuleType("mitmproxy")
+mitmproxy.http = http
+sys.modules["mitmproxy"] = mitmproxy
+sys.modules["mitmproxy.http"] = http
+addon = runpy.run_path(sys.argv[1])
+class Request:
+    def __init__(self):
+        self.pretty_host = "api.anthropic.com"
+        self.host = "api.anthropic.com"
+        self.port = 443
+        self.scheme = "https"
+        self.path = "/v1/messages"
+        self.headers = {}
+class Flow:
+    def __init__(self):
+        self.request = Request()
+flow = Flow()
+addon["request"](flow)
+r = flow.request
+print(json.dumps({"scheme": r.scheme, "host": r.host, "port": r.port, "headers": r.headers}))
+`;
+
+  function runAddon(addonFile: string, env: Record<string, string>): { scheme: string; host: string; port: number; headers: Record<string, string> } {
+    const dir = mkdtempSync(join(tmpdir(), "cc-router-addon-driver-"));
+    try {
+      const driverPath = join(dir, "driver.py");
+      writeFileSync(driverPath, driver);
+      const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
+      for (const key of ["CC_ROUTER_TARGET", "CC_ROUTER_SECRET"]) if (!(key in env)) delete childEnv[key];
+      const out = execFileSync(python!, ["-I", driverPath, addonFile], { encoding: "utf-8", env: childEnv, timeout: 20_000 });
+      return JSON.parse(out);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("ignores the trailing space cmd.exe stores in `set VAR=value && ...`", () => {
+    const result = runAddon(shippedAddon, { CC_ROUTER_TARGET: "http://localhost:3456 ", CC_ROUTER_SECRET: "s3cret " });
+    expect(result).toEqual({
+      scheme: "http", host: "localhost", port: 3456,
+      headers: { host: "localhost:3456", "x-api-key": "s3cret" },
+    });
+  });
+
+  it("brackets an IPv6 target in the Host header so cc-router's Host check accepts it", () => {
+    const result = runAddon(shippedAddon, { CC_ROUTER_TARGET: "http://[::1]:3456" });
+    expect(result.host).toBe("::1");
+    expect(result.headers.host).toBe("[::1]:3456");
+  });
+
+  it("runs from the written addon without any environment, using the embedded values", () => {
+    manager.writeAddonScript("http://127.0.0.1:4567", "embedded-secret");
+    const result = runAddon(addonPath(), {});
+    expect(result.headers).toEqual({ host: "127.0.0.1:4567", "x-api-key": "embedded-secret" });
   });
 });
