@@ -1,6 +1,6 @@
 /** Credential-free coordination between accounts.json and the usage identity journal.
  * Import direction deliberately excludes config/manager and runtime. */
-import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, fsyncSync, openSync, readFileSync, renameSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { UsageStore } from "./store.js";
 import { boundedString, object, usageProvider, type UsageProvider } from "./types.js";
@@ -64,11 +64,17 @@ export function reconcileUsageAccounts(store: UsageStore, records: readonly Acco
   }
   for (const account of current) store.account(account.provider!, account.id);
 }
+/** The renamed account, or undefined when the rename does not fit the transition's alias sets. */
+function renameSource(transition: Transition): AccountAlias | undefined {
+  if (!transition.rename) return undefined;
+  const { oldId, newId } = transition.rename;
+  const source = transition.before.find(a => a.id === oldId);
+  return source && transition.after.some(a => a.id === newId && a.provider === source.provider) ? source : undefined;
+}
 function applyRename(store: UsageStore, transition: Transition, committed: boolean): void {
   if (!transition.rename) return;
   const { oldId, newId } = transition.rename;
-  const source = transition.before.find(a => a.id === oldId);
-  if (!source || !transition.after.some(a => a.id === newId && a.provider === source.provider)) throw new Error("Invalid rename transition");
+  const source = renameSource(transition); if (!source) throw new Error("Invalid rename transition");
   const from = committed ? oldId : newId; const to = committed ? newId : oldId;
   const accounts = store.snapshot().accounts;
   const old = accounts.find(a => !a.retired && a.provider === source.provider && a.alias === from);
@@ -84,6 +90,34 @@ export function recoverAccountTransition(store: UsageStore, directory: string, r
   applyRename(store, transition, committed);
   reconcileUsageAccounts(store, records);
   clearTransition(directory);
+}
+/** Startup recovery always lets the writer start. A transition that can no longer be resolved
+ * against the configured accounts (it outlived later account changes, or its file is damaged) is
+ * dropped, the span since it was written becomes a collection gap, and the caller's reconciliation
+ * retires and creates aliases from the configuration. A storage error still fails and keeps it. */
+export function recoverAccountTransitionOnStart(store: UsageStore, directory: string, records: readonly AccountAlias[]): void {
+  aliases(records); // An invalid configuration is not the transition's fault: it fails as before.
+  try { recoverAccountTransition(store, directory, records); return; }
+  catch (error) { if ((error as NodeJS.ErrnoException).code !== undefined) throw error; }
+  const file = join(directory, "account-transition.json");
+  store.addClosedGap(new Date(Math.min(statSync(file).mtimeMs, Date.now())).toISOString(), "Account changes could not be matched to usage history; account identities were reconciled from the configured accounts.");
+  clearTransition(directory);
+}
+/** After a change the store could not journal, a pending transition must still describe
+ * accounts.json, or every later start refuses it. The side the old file matched becomes the
+ * aliases just saved, so the next start resolves the transition as it would have before this
+ * change; a rename survives only while it still fits. A transition that matched neither side
+ * stays as it is, for the startup safety net. */
+function retargetPendingTransition(directory: string, previous: readonly { id: string; provider?: string }[], next: readonly { id: string; provider?: string }[]): void {
+  const pending = readTransition(directory); if (!pending) return;
+  const side = equal(previous, pending.after) ? "after" : equal(previous, pending.before) ? "before" : undefined;
+  if (!side) return;
+  const retargeted: Transition = side === "after" ? { ...pending, after: aliases(next) } : { ...pending, before: aliases(next) };
+  if (side === "before") delete retargeted.previousFileExisted; // accounts.json exists now.
+  if (retargeted.rename && !renameSource(retargeted)) delete retargeted.rename;
+  const file = join(directory, "account-transition.json"); const { atime, mtime } = statSync(file);
+  atomicPrivate(file, JSON.stringify(retargeted));
+  utimesSync(file, atime, mtime); // A gap recorded for this transition starts when it was first written.
 }
 /** Supply explicit rename intent: never infer identity from tokens, profiles, or one add+delete. */
 export function withUsageRename<T>(accountsPath: string, oldId: string, newId: string, persist: () => T): T {
@@ -103,11 +137,15 @@ export function coordinateAccountWrite(accountsPath: string, previous: readonly 
     reconcileUsageAccounts(store, before);
   } catch (error) {
     // Credential writes never wait for usage history (another writer, a stale lock, an unresolved
-    // transition, an account id the history rejects). Nothing is journaled for this change; the next router start reconciles the
-    // usage accounts with accounts.json, and any pending transition stays for its recovery.
+    // transition, an account id the history rejects). Nothing is journaled for this change; the
+    // next router start reconciles the usage accounts with accounts.json, and a pending
+    // transition is retargeted to the saved aliases for its recovery.
     if (!registered) { try { store?.close(); } catch { /* The store keeps its own uncertainty markers. */ } }
     console.warn(`Warning: usage history bookkeeping skipped for this account change (${error instanceof Error ? error.message : String(error)}); it is reconciled when the router next starts.`);
-    persist(); return;
+    persist();
+    try { retargetPendingTransition(directory, previous, next); }
+    catch { /* The next start drops a transition that no longer matches and records a gap. */ }
+    return;
   }
   try {
     const previousFileExisted = existsSync(accountsPath);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startUsageRuntime } from "../usage/runtime.js";
@@ -20,12 +20,9 @@ describe("persistent usage runtime", () => {
         const seed = UsageStore.open(dir);
         seed.account("openai_subscription", "old");
         seed.close();
-        writeFileSync(join(dir, "account-transition.json"), JSON.stringify({
-          version: 1,
-          before: [{ id: "old", provider: "openai_subscription" }],
-          after: [{ id: "new", provider: "openai_subscription" }],
-          rename: { oldId: "old", newId: "new" },
-        }));
+        // An unreadable transition is a storage error: startup keeps it and fails. (One that only
+        // no longer matches the accounts is dropped with a gap instead; see usage-lifecycle.)
+        mkdirSync(join(dir, "account-transition.json"));
       }
       const accounts = failure === "transition recovery"
         ? [{ id: "unexpected", provider: "openai_subscription" as const }]

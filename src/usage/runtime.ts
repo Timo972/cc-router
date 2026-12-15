@@ -1,4 +1,4 @@
-import { recoverAccountTransition, reconcileUsageAccounts, registerUsageWriter } from "./account-lifecycle.js";
+import { recoverAccountTransitionOnStart, reconcileUsageAccounts, registerUsageWriter } from "./account-lifecycle.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { UsageStore } from "./store.js";
@@ -25,7 +25,7 @@ export function startUsageRuntime(directory: string, accounts: readonly Configur
   const unmeasured = new Set<UsageProvider>(["xai_subscription", ...options.unmeasuredProviders ?? []]);
   try {
     store = UsageStore.open(directory);
-    recoverAccountTransition(store, directory, accounts);
+    recoverAccountTransitionOnStart(store, directory, accounts);
     reconcileUsageAccounts(store, accounts);
     unregister = registerUsageWriter(directory, store, () => { failed = true; });
   } catch {

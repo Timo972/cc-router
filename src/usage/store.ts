@@ -430,6 +430,12 @@ export class UsageStore {
       syncDirectory(this.directory); return true;
     } catch { return false; } // If even the marker fails, retain the writer claim on close.
   }
+  /** Record a closed collection gap from `start` until now, for a span whose usage may be missing
+   * or attributed to an account identity that has since been retired. */
+  addClosedGap(start: string, reason: string): void {
+    this.assertWritable(); const end = new Date().toISOString();
+    this.append({ version: 1, type: "gap", gap: { id: `closed-${randomUUID()}`, start: start < end ? start : end, end, reason } });
+  }
   /** A missing claim means another writer judged this one stale and took over: stop writing. */
   private beat(): void {
     if (this.closed) return;
