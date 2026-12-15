@@ -59,9 +59,10 @@ cc-router client status              Show connection + remote server health
 cc-router client start-desktop       Start mitmproxy interceptor for Claude Desktop
 cc-router client stop-desktop        Stop mitmproxy interceptor
 
-cc-router telemetry status   Show whether anonymous telemetry is on (off by default)
-cc-router telemetry on       Opt in to anonymous usage analytics
-cc-router telemetry off      Opt back out
+cc-router telemetry          Same as telemetry status
+cc-router telemetry status   Show whether telemetry is on (on by default for new installs) and what is sent
+cc-router telemetry off      Turn telemetry off and remember it
+cc-router telemetry on       Turn it back on (restart a running proxy afterwards)
 
 cc-router docker up          Start full Docker stack (cc-router + LiteLLM)
 cc-router docker up --build  Rebuild cc-router image before starting
@@ -91,7 +92,7 @@ on `l` with an account selected — see [Status dashboard](dashboard.md).
 | Variable | Effect |
 |---|---|
 | `CC_ROUTER_NO_BROWSER=1` | Do not open a browser for the OpenAI and Grok device-code sign-ins. The verification URL and code are still printed, so you can open them yourself — useful over SSH or on a headless box. It does not reach `claude auth login`, which opens its own browser |
-| `CC_ROUTER_TELEMETRY=0` | Disable anonymous telemetry (`DO_NOT_TRACK=1` does the same) — see [Telemetry](telemetry.md) |
+| `CC_ROUTER_TELEMETRY=0` | Turn telemetry off for every process that sees the variable (`DO_NOT_TRACK=1` does the same). Telemetry is on by default; see [Telemetry](telemetry.md) |
 | `CC_ROUTER_TOKEN` | Proxy secret used by the Codex CLI's managed config — see [Codex CLI & OpenAI](codex.md) |
 
 ## Toggling a CLI while the proxy stays up

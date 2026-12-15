@@ -106,6 +106,11 @@ auto-start on boot) and the choice is remembered; `cc-router start --reconfigure
 it later. Adding more accounts is `cc-router accounts login`, re-signing one in is
 `cc-router accounts reauth <id>`, and `cc-router status` opens the dashboard.
 
+Telemetry is on by default and starts with the first command you run, without a
+prompt. It never includes prompts, tokens, account names or emails. Run
+`cc-router telemetry off` (or set `CC_ROUTER_TELEMETRY=0` before the first
+command) to turn it off; [Telemetry](docs/telemetry.md) lists exactly what is sent.
+
 Per-platform token extraction, Codex CLI, Docker and everything else lives in
 [the docs](docs/).
 
