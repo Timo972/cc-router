@@ -352,7 +352,9 @@ async function installLinux(serverMode: boolean, port: number, deps: ServiceDeps
   try {
     await deps.run("systemctl", ["--user", "daemon-reload"]);
     await deps.run("systemctl", ["--user", "enable", "cc-router"]);
-    await deps.run("systemctl", ["--user", "start", "cc-router"]);
+    // `start` is a no-op for an active unit, so a rewritten unit (new port,
+    // new CLI path) never took effect. `restart` starts it when it is not.
+    await deps.run("systemctl", ["--user", "restart", "cc-router"]);
     deps.log(chalk.green("✓ Auto-start on boot configured (systemd user service)"));
     deps.log(chalk.gray("  Logs: journalctl --user-unit cc-router -f"));
     deps.log(chalk.gray("  Tip for headless servers: loginctl enable-linger $(whoami)"));

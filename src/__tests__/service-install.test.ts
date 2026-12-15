@@ -118,7 +118,9 @@ describe("installService on macOS", () => {
 });
 
 describe("installService on Linux", () => {
-  it("writes the unit with the port and enables it", async () => {
+  it("writes the unit with the port, enables it and restarts it", async () => {
+    // `systemctl start` does nothing for a unit that is already active, so a
+    // rewritten unit (new port, new CLI path) was never applied.
     const { deps, events, files } = fakeDeps("linux");
 
     await installService(false, 4100, deps);
@@ -128,7 +130,7 @@ describe("installService on Linux", () => {
     expect(events.slice(1)).toEqual([
       "systemctl --user daemon-reload",
       "systemctl --user enable cc-router",
-      "systemctl --user start cc-router",
+      "systemctl --user restart cc-router",
     ]);
     expect(deps.launchDaemon).not.toHaveBeenCalled();
   });
