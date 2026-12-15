@@ -81,9 +81,38 @@ function currentUnitEnv(): UnitEnv {
   };
 }
 
+/** Escape text for an XML (plist) string: a `&` in a path broke the plist. */
+export function xmlEscape(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+/**
+ * One double-quoted word for a systemd unit (systemd.syntax(7)): `\` and `"`
+ * are backslash-escaped and `%` (a specifier) is doubled. In a command line
+ * `$` would expand a variable, so `execStart` doubles it too. Unquoted, a PATH
+ * with spaces (WSL's /mnt/c/Program Files) was cut at the first space.
+ */
+export function systemdQuote(value: string, execStart = false): string {
+  let escaped = value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/%/g, "%%");
+  if (execStart) escaped = escaped.replace(/\$/g, () => "$$");
+  return `"${escaped}"`;
+}
+
 // ─── macOS LaunchAgent ───────────────────────────────────────────────────────
 
-export function buildPlist(serverMode: boolean, unit: UnitEnv = currentUnitEnv()): string {
+export function buildPlist(serverMode: boolean, input: UnitEnv = currentUnitEnv()): string {
+  const unit: UnitEnv = {
+    execPath: xmlEscape(input.execPath),
+    cliEntry: xmlEscape(input.cliEntry),
+    logPath: xmlEscape(input.logPath),
+    home: xmlEscape(input.home),
+    path: xmlEscape(input.path),
+  };
   const envVars = serverMode
     ? `    <key>EnvironmentVariables</key>
     <dict>
@@ -267,9 +296,11 @@ async function launchctlUnload(): Promise<void> {
 // ─── Linux systemd user service ──────────────────────────────────────────────
 
 export function buildSystemdUnit(serverMode: boolean, unit: UnitEnv = currentUnitEnv()): string {
-  const envLine = serverMode
-    ? `Environment=PATH=${unit.path}\nEnvironment=HOST=0.0.0.0\nEnvironment=CC_ROUTER_SERVICE=1`
-    : `Environment=PATH=${unit.path}\nEnvironment=CC_ROUTER_SERVICE=1`;
+  const env = [`PATH=${unit.path}`, ...(serverMode ? ["HOST=0.0.0.0"] : []), "CC_ROUTER_SERVICE=1"];
+  const envLine = env.map(assignment => `Environment=${systemdQuote(assignment)}`).join("\n");
+  const execStart = [unit.execPath, unit.cliEntry, "start", "--foreground"]
+    .map(word => systemdQuote(word, true))
+    .join(" ");
 
   // StartLimit* belong in [Unit] since systemd 230; under [Service] they are
   // ignored and a failing start was retried forever.
@@ -282,7 +313,7 @@ StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=${unit.execPath} ${unit.cliEntry} start --foreground
+ExecStart=${execStart}
 Restart=on-failure
 RestartSec=5
 ${envLine}
