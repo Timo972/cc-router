@@ -17,7 +17,7 @@ import { fileURLToPath } from "url";
 import os from "os";
 import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
-import { isMacos, isWindows, detectPlatform } from "../utils/platform.js";
+import { isMacos, isWindows, detectPlatform, type Platform } from "../utils/platform.js";
 import { CONFIG_DIR } from "../config/paths.js";
 
 const execFileP = promisify(execFile);
@@ -333,19 +333,68 @@ export async function startInterceptor(target: string, secret?: string): Promise
   }
 }
 
-/** Stop the running mitmdump interceptor. */
-export async function stopInterceptor(): Promise<void> {
+type RunCommand = (cmd: string, args: string[]) => Promise<{ stdout: string; stderr: string }>;
+
+/**
+ * Name and command line of a running process, or null when there is none (or
+ * it cannot be looked up). Argument arrays only, no shell.
+ *
+ * - Windows: the image name from `tasklist /FI "PID eq <pid>" /FO CSV /NH`.
+ *   No match prints a localized INFO line, which has no quoted CSV field.
+ * - macOS/Linux: `ps -ww -p <pid> -o comm= -o args=`. The command line is
+ *   needed because an interpreter-launched mitmdump (pip, Homebrew's Python
+ *   virtualenv) can show the interpreter as its name; -ww keeps it whole.
+ */
+export async function lookupProcessCommand(
+  pid: number,
+  platform: Platform = detectPlatform(),
+  run: RunCommand = (cmd, args) => execFileP(cmd, args),
+): Promise<string | null> {
+  try {
+    if (platform === "windows") {
+      const { stdout } = await run("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
+      const row = stdout.split(/\r?\n/).find(line => line.startsWith("\""));
+      return row ? /^"([^"]*)"/.exec(row)?.[1] ?? null : null;
+    }
+    const { stdout } = await run("ps", ["-ww", "-p", String(pid), "-o", "comm=", "-o", "args="]);
+    return stdout.trim() || null;
+  } catch {
+    // ps exits 1 when the PID does not exist.
+    return null;
+  }
+}
+
+/** Whether a process name or command line belongs to mitmproxy's mitmdump. */
+export function isMitmproxyProcess(command: string): boolean {
+  return /mitmdump|mitmproxy/i.test(command);
+}
+
+export interface StopInterceptorDeps {
+  lookupProcess?: (pid: number) => Promise<string | null>;
+  kill?: (pid: number) => void;
+}
+
+/**
+ * Stop the running mitmdump interceptor. The PID file can outlive the process
+ * (a reboot, a crash) and the PID can then belong to an unrelated program, so
+ * the process is only signalled when it still is mitmdump. Either way the PID
+ * file is removed.
+ */
+export async function stopInterceptor(deps: StopInterceptorDeps = {}): Promise<void> {
   const pid = readPid();
   if (!pid) return;
 
-  try {
-    process.kill(pid, "SIGTERM");
-  } catch {
-    // Already dead
+  const lookupProcess = deps.lookupProcess ?? (candidate => lookupProcessCommand(candidate));
+  const command = await lookupProcess(pid).catch(() => null);
+  if (command !== null && isMitmproxyProcess(command)) {
+    try {
+      (deps.kill ?? (target => process.kill(target, "SIGTERM")))(pid);
+    } catch {
+      // Already dead
+    }
   }
 
   try {
-    const { unlinkSync } = await import("fs");
     unlinkSync(PID_PATH);
   } catch {
     // ignore

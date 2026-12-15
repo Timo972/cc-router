@@ -187,6 +187,86 @@ describe("installInterceptorService", () => {
   });
 });
 
+describe("lookupProcessCommand", () => {
+  it("Windows: reads the image name from tasklist CSV output", async () => {
+    const calls: Array<[string, string[]]> = [];
+    const run = async (cmd: string, args: string[]) => {
+      calls.push([cmd, args]);
+      return { stdout: '"mitmdump.exe","4242","Console","1","45,120 K"\r\n', stderr: "" };
+    };
+    expect(await manager.lookupProcessCommand(4242, "windows", run)).toBe("mitmdump.exe");
+    expect(calls).toEqual([["tasklist", ["/FI", "PID eq 4242", "/FO", "CSV", "/NH"]]]);
+  });
+
+  it("Windows: no matching task reads as no process, in any language", async () => {
+    const run = async () => ({ stdout: "INFO: No tasks are running which match the specified criteria.\r\n", stderr: "" });
+    expect(await manager.lookupProcessCommand(4242, "windows", run)).toBeNull();
+  });
+
+  it.each(["macos", "linux"] as const)("%s: reads name and command line from ps", async platform => {
+    const calls: Array<[string, string[]]> = [];
+    const run = async (cmd: string, args: string[]) => {
+      calls.push([cmd, args]);
+      return { stdout: "Python /opt/homebrew/bin/mitmdump --mode local:Claude\n", stderr: "" };
+    };
+    expect(await manager.lookupProcessCommand(4242, platform, run)).toBe("Python /opt/homebrew/bin/mitmdump --mode local:Claude");
+    expect(calls).toEqual([["ps", ["-ww", "-p", "4242", "-o", "comm=", "-o", "args="]]]);
+  });
+
+  it("a failing lookup (ps exits 1 for an unknown PID) reads as no process", async () => {
+    const run = async () => { throw new Error("exit 1"); };
+    expect(await manager.lookupProcessCommand(4242, "linux", run)).toBeNull();
+    expect(await manager.lookupProcessCommand(4242, "windows", run)).toBeNull();
+  });
+});
+
+describe("stopInterceptor", () => {
+  // Never a live PID (int32 max, rounded to Windows' multiple of 4), so not
+  // even the pre-fix code that signalled blindly could reach a real process.
+  const PID = 2_147_483_644;
+
+  function writePidFile(pid: number): void {
+    mkdirSync(dirname(pidPath()), { recursive: true });
+    writeFileSync(pidPath(), String(pid));
+  }
+
+  it("stops a PID that is mitmdump", async () => {
+    writePidFile(PID);
+    const killed: number[] = [];
+    await manager.stopInterceptor({ lookupProcess: async () => "mitmdump.exe", kill: pid => { killed.push(pid); } });
+    expect(killed).toEqual([PID]);
+    expect(existsSync(pidPath())).toBe(false);
+  });
+
+  it.each([
+    ["another program reusing the PID", "chrome.exe"],
+    ["no process at all", null],
+  ])("leaves %s alone and drops the stale PID file", async (_label, command) => {
+    writePidFile(PID);
+    const killed: number[] = [];
+    await manager.stopInterceptor({ lookupProcess: async () => command, kill: pid => { killed.push(pid); } });
+    expect(killed).toEqual([]);
+    expect(existsSync(pidPath())).toBe(false);
+  });
+
+  it("does nothing without a PID file", async () => {
+    const lookupProcess = vi.fn(async () => "mitmdump");
+    await manager.stopInterceptor({ lookupProcess, kill: () => { throw new Error("must not kill"); } });
+    expect(lookupProcess).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["mitmdump.exe", true],
+    ["MITMDUMP.EXE", true],
+    ["/usr/bin/python3 /home/u/.local/bin/mitmdump --mode local:claude", true],
+    ["mitmproxy", true],
+    ["chrome.exe", false],
+    ["", false],
+  ])("isMitmproxyProcess(%j) is %s", (command, expected) => {
+    expect(manager.isMitmproxyProcess(command)).toBe(expected);
+  });
+});
+
 /** A real Python 3 on PATH, or null (the addon tests are skipped then). */
 function findPython(): string | null {
   for (const candidate of ["python3", "python"]) {
