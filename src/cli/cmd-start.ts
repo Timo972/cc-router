@@ -15,8 +15,6 @@ import { launchDaemon, waitForHealth } from "../daemon/launcher.js";
 import { isProxyRunning, managesPidFile } from "../daemon/pid.js";
 import { installService } from "../daemon/service.js";
 import { getLocalIPs } from "../utils/network.js";
-import { stablePnpmEntry } from "../utils/install-path.js";
-import { existsSync } from "fs";
 
 /**
  * How long service-mode start waits for the proxy to answer after the
@@ -311,20 +309,6 @@ export function canPromptForRunPreferences(
   return stdinIsTTY === true;
 }
 
-/**
- * The arguments that restart this CLI after an update. pnpm's bin shim starts
- * the versioned store path, which still holds the old version after
- * `pnpm add -g`: restarting it ran the old code again, from a folder pnpm
- * prunes later. Its stable link runs the new version.
- */
-export function restartArgs(
-  argv: string[] = process.argv,
-  exists: (path: string) => boolean = existsSync,
-): string[] {
-  const [, script, ...rest] = argv;
-  return script === undefined ? rest : [stablePnpmEntry(script, exists), ...rest];
-}
-
 async function maybeUpdate(): Promise<void> {
   if (!canPromptForUpdate()) return;
   let check;
@@ -354,7 +338,7 @@ async function maybeUpdate(): Promise<void> {
     if (ok) {
       console.log(chalk.green("  ✓ Updated. Restarting with new version...\n"));
       const { spawn } = await import("child_process");
-      const child = spawn(process.execPath, restartArgs(), {
+      const child = spawn(process.execPath, process.argv.slice(1), {
         stdio: "inherit",
         env: process.env,
       });

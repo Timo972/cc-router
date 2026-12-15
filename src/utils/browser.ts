@@ -1,14 +1,8 @@
 import { spawn as nodeSpawn } from "node:child_process";
-import { windowsSystemTool } from "./windows-tools.js";
 
-export function browserCommandFor(
-  platform: NodeJS.Platform,
-  url: string,
-  env: NodeJS.ProcessEnv = process.env,
-): { command: string; args: string[] } {
+export function browserCommandFor(platform: NodeJS.Platform, url: string): { command: string; args: string[] } {
   if (platform === "darwin") return { command: "open", args: [url] };
-  // By full path: a cmd.exe in the current directory must never run.
-  if (platform === "win32") return { command: env["ComSpec"] ?? windowsSystemTool("cmd.exe", env), args: ["/c", "start", "", url] };
+  if (platform === "win32") return { command: "cmd", args: ["/c", "start", "", url] };
   return { command: "xdg-open", args: [url] };
 }
 
@@ -27,7 +21,7 @@ export function openInBrowser(
 ): Promise<boolean> {
   const env = deps.env ?? process.env;
   if (env.CC_ROUTER_NO_BROWSER === "1") return Promise.resolve(false);
-  const { command, args } = browserCommandFor(deps.platform ?? process.platform, url, env);
+  const { command, args } = browserCommandFor(deps.platform ?? process.platform, url);
   const spawn = deps.spawn ?? nodeSpawn;
   return new Promise(resolve => {
     try {
