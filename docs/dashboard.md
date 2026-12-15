@@ -54,10 +54,16 @@ data; Grok rows are an overview only.
 
 Account IDs are truncated to 22 characters in this column.
 
-Authenticated account views include dynamic model-scoped allowance rows, their
-reset times, applicable global or requested-model cooldowns, paid-extra state,
-and whether the usage snapshot is fresh, stale or unavailable. **A stale row is
-shown as unknown rather than as authoritative available capacity.**
+With ACCOUNTS focused, the selected account lists its dynamic rows below it:
+one per model-scoped allowance (Claude) or named usage bucket (ChatGPT) with its
+utilisation and reset time, paid-extra state, whether the usage snapshot is
+fresh, stale or unavailable, and any global, requested-model or bucket cooldown
+with the time it ends. **A stale row is shown as unknown rather than as
+authoritative available capacity.** Every account the router is skipping for a
+cooldown, selected or not, has a yellow `◌` dot, and its `↻5h` cell shows the
+time left on that cooldown in yellow instead of the 5-hour reset. A group
+header that counts accounts with a full 7-day window also says when the first
+of them resets, e.g. `2 7d full · next ↻1d4h`.
 
 ### TOTALS
 

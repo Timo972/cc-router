@@ -63,10 +63,13 @@ exhaust a model-scoped weekly allowance while the account's overall weekly
 utilisation is still below 100%. For example, an account can show 67% overall
 weekly use while the requested model family is already at 100%.
 
-Inspect the authenticated dashboard or `cc-router status --json`. Find the
-requested model's capacity row, its snapshot freshness, and the earliest reset
-or cooldown. The row distinguishes included allowance, paid-extra use, an
-applicable requested-model cooldown, and stale or unavailable usage data.
+Inspect the authenticated dashboard or `cc-router status --json`. In the
+dashboard, press `Tab` to focus ACCOUNTS and select the account: the rows under
+it show the requested model's capacity, its snapshot freshness, and its reset or
+cooldown. The row distinguishes included allowance, paid-extra use, an
+applicable requested-model cooldown, and stale or unavailable usage data. An
+account the router skips for a cooldown has a yellow `◌` dot, and its `↻5h`
+cell shows when the cooldown ends.
 
 When Anthropic returns a 429, cc-router passes it through unchanged, records a
 global or unambiguous requested-model cooldown, invalidates that session's

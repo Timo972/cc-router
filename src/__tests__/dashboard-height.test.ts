@@ -494,6 +494,46 @@ describe("dashboard viewport fitting", () => {
     }
   }, 15_000);
 
+  it("fits the capacity rows listed under the selected account without oscillating", async () => {
+    // With ACCOUNTS focused the selected account lists one row per model
+    // allowance and cooldown. Those extra lines must go through the same
+    // measured fit as everything else: the frame stays bounded, the selection
+    // and its rows stay visible, and moving to a short account re-fits.
+    const health = tallHealth();
+    health.accounts = [makeAccount("short-01"), tallAccount("tall-02"), makeAccount("short-03")];
+    const dash = renderDashboard(health, {}, { rows: 30, columns: 220 });
+    try {
+      await dash.waitUntil(() => {
+        expect(dash.lastFrame()).toContain("ACCOUNTS");
+      });
+      await dash.press("\t");
+      await dash.press(KEY_DOWN);
+      await dash.waitUntil(() => {
+        const frame = dash.lastFrame();
+        expect(frame).toContain("tall-02");
+        expect(frame).toContain("Model Family 0 · included available 85%");
+        expect(frameHeight(frame)).toBeLessThanOrEqual(30);
+      });
+      vi.stubGlobal("fetch", vi.fn(() => new Promise(() => { /* hang */ })));
+      await new Promise(resolve => setTimeout(resolve, 300));
+      const settled = dash.frames().length;
+      await new Promise(resolve => setTimeout(resolve, 400));
+      expect(dash.frames().length - settled).toBeLessThanOrEqual(2);
+      expect(frameHeight(dash.lastFrame())).toBeLessThanOrEqual(30);
+
+      await dash.press(KEY_DOWN);
+      await dash.waitUntil(() => {
+        const frame = dash.lastFrame();
+        expect(frame).toContain("short-03");
+        expect(frame).toContain("Claude Fable · included available 30%");
+        expect(frame).not.toContain("Model Family 0 · included");
+        expect(frameHeight(frame)).toBeLessThanOrEqual(30);
+      });
+    } finally {
+      await dash.cleanup();
+    }
+  }, 15_000);
+
   it("still shows the full 20 activity rows when the terminal is tall enough", async () => {
     const dash = renderDashboard(tallHealth(), {}, { rows: 120, columns: 220 });
     try {

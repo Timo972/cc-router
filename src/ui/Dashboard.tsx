@@ -452,6 +452,24 @@ export function orderAccountsForDashboard<T extends Pick<AccountStat, "id" | "pr
   ];
 }
 
+/**
+ * When the router stops skipping an account it holds in a cooldown, in ms:
+ * the global cooldown while one is active (it blocks every model), otherwise
+ * the soonest requested-model (Claude) or bucket (Codex) cooldown. Undefined
+ * when nothing is cooling.
+ */
+export function activeCooldownUntilMs(
+  account: Pick<AccountStat, "globalCooldownUntilMs" | "modelCooldowns" | "codexRateLimits">,
+  now = Date.now(),
+): number | undefined {
+  if (account.globalCooldownUntilMs && account.globalCooldownUntilMs > now) return account.globalCooldownUntilMs;
+  const scoped = [
+    ...(account.modelCooldowns ?? []).map(cooldown => cooldown.untilMs),
+    ...(account.codexRateLimits?.buckets ?? []).map(bucket => bucket.cooldownUntilMs),
+  ].filter(untilMs => untilMs > now);
+  return scoped.length > 0 ? Math.min(...scoped) : undefined;
+}
+
 /** Compact view hides healthy/inactive model rows; selection shows the full set. */
 export function visibleCapacityRows(rows: AccountCapacityRow[], selected: boolean): AccountCapacityRow[] {
   if (selected) return rows;
@@ -1086,8 +1104,13 @@ function LiveDashboard({
     // pending attempt on the very commit that should have recorded the
     // denial, re-enabling the grow/shrink oscillation. Geometry drift from
     // scrolling (like every other content mutation the key cannot see) is
-    // covered by the denial TTL instead.
-    const fitKey = `${terminalRows}:${terminalColumns}:${orderedAccounts.length}:${modelsStatus?.models.length ?? 0}:${logs[0]?.ts ?? 0}:${compact}`;
+    // covered by the denial TTL instead. The selected account IS part of it
+    // while ACCOUNTS has focus: it lists its capacity rows, so moving the
+    // selection (a keypress, never the controller) changes row heights.
+    const selectedRowsKey = focus === "accounts" && selectedAccount
+      ? `${selectedAccount.id}+${selectedCapacityRows(selectedAccount).length}`
+      : "";
+    const fitKey = `${terminalRows}:${terminalColumns}:${orderedAccounts.length}:${modelsStatus?.models.length ?? 0}:${logs[0]?.ts ?? 0}:${compact}:${selectedRowsKey}`;
     if (fitKeyRef.current !== fitKey) {
       fitKeyRef.current = fitKey;
       fitMemoryRef.current = { attempts: {}, denials: {} };
@@ -2209,6 +2232,8 @@ function AccountGroups({
 function GroupHeader({ label, accounts }: { label: string; accounts: AccountStat[] }) {
   const healthy = accounts.filter(account => account.healthy).length;
   const weeklyFull = accounts.filter(isWeeklyLimited);
+  // When the first of them gets its weekly allowance back.
+  const nextWeeklyReset = earliestWeeklyReset(weeklyFull);
   const color = healthy === accounts.length && weeklyFull.length === 0 ? "green" : "yellow";
   const fableHint = label === "CLAUDE" ? exhaustedModelHint(accounts) : undefined;
   // Grok has no usage windows, so surface its plan ("GrokPro") in the header —
@@ -2219,7 +2244,9 @@ function GroupHeader({ label, accounts }: { label: string; accounts: AccountStat
     <Box>
       <Text bold color="gray"> {label}  </Text>
       <Text color={color}>{healthy}/{accounts.length} ok</Text>
-      {weeklyFull.length > 0 && <Text color="red">{`  ·  ${weeklyFull.length} 7d full`}</Text>}
+      {weeklyFull.length > 0 && (
+        <Text color="red">{`  ·  ${weeklyFull.length} 7d full${nextWeeklyReset ? ` · next ↻${formatResetIn(nextWeeklyReset)}` : ""}`}</Text>
+      )}
       {fableHint && <Text color="red">{`  ·  ${fableHint}`}</Text>}
       {grokPlan && <Text color="gray">{`  ·  ${grokPlan}`}</Text>}
     </Box>
@@ -2253,6 +2280,13 @@ function exhaustedModelHint(accounts: AccountStat[]): string | undefined {
     }
   }
   return hits[0];
+}
+
+/** The model/bucket allowance and cooldown rows listed under a selected account. */
+function selectedCapacityRows(account: AccountStat): AccountCapacityRow[] {
+  return visibleCapacityRows(isOpenAIAccount(account)
+    ? getCodexCapacityRows(account.codexRateLimits, account.globalCooldownUntilMs)
+    : getAccountCapacityRows(account), true);
 }
 
 // ─── Account row (one aligned line, no bars) ─────────────────────────────────
@@ -2291,9 +2325,16 @@ function AccountRow({ account: a, selected }: { account: AccountStat; selected: 
     ? weeklyWindow
     : hasClaudeQuota ? globalCapacity.sevenDay : undefined;
   const creditsLabel = resetCreditsColumnLabel(a);
+  // The router skips a cooling account (for every model, or for the model or
+  // bucket that hit its limit): the dot turns yellow and the ↻5h cell counts
+  // down to when routing resumes, instead of a green row with no time.
+  const cooldownUntilMs = activeCooldownUntilMs(a);
+  const cooling = cooldownUntilMs !== undefined;
+  // The selected row lists its dynamic model/bucket allowances and cooldowns.
+  const capacityRows = selected ? selectedCapacityRows(a) : [];
 
-  const dot = isDisabled ? "⊘" : isLimited ? "⊘" : a.busy ? "◌" : a.healthy ? "●" : "●";
-  const dotColor = isDisabled ? "gray" : isLimited ? "red" : a.busy ? "yellow" : a.healthy ? "green" : "red";
+  const dot = isDisabled ? "⊘" : isLimited ? "⊘" : a.busy || cooling ? "◌" : a.healthy ? "●" : "●";
+  const dotColor = isDisabled ? "gray" : isLimited ? "red" : a.busy || cooling ? "yellow" : a.healthy ? "green" : "red";
   const sessions = a.activeSessions ?? 0;
   const inflight = a.inFlightRequests ?? 0;
   const load = sessions <= 0 && inflight <= 0
@@ -2303,6 +2344,7 @@ function AccountRow({ account: a, selected }: { account: AccountStat; selected: 
       : String(sessions);
 
   return (
+    <Box flexDirection="column">
     <Box>
       <Text color={selected ? "cyan" : undefined}>{selected ? "▶" : " "}</Text>
       <Text color={dotColor}>{dot}</Text>
@@ -2319,12 +2361,25 @@ function AccountRow({ account: a, selected }: { account: AccountStat; selected: 
         {`  ${note.padEnd(COL.note)}`}
       </Text>
       <Text> </Text>
-      <ResetCell resetTs={fiveHour?.resetAt} />
+      {cooldownUntilMs !== undefined
+        ? <ResetCell resetTs={Math.floor(cooldownUntilMs / 1000)} color="yellow" />
+        : <ResetCell resetTs={fiveHour?.resetAt} />}
       <Text> </Text>
       <ResetCell resetTs={sevenDay?.resetAt} />
       <Text> </Text>
       <Text color="gray">{creditsLabel.padStart(COL.rst)}</Text>
       {a.credentialsPendingWrite && <Text color="yellow">  unsaved</Text>}
+    </Box>
+      {capacityRows.map((row, index) => (
+        <Box key={`${row.label}-${index}`} paddingLeft={4}>
+          <Text wrap="truncate-end">
+            <Text color={row.color}>{` ${row.label}`}</Text>
+            <Text color="gray">{` · ${row.state}`}</Text>
+            {row.utilization !== undefined && <Text color={row.color}>{` ${Math.round(row.utilization * 100)}%`}</Text>}
+            {row.resetAt !== undefined && row.resetAt > 0 && <Text color="gray">{` ↻${formatResetIn(row.resetAt)}`}</Text>}
+          </Text>
+        </Box>
+      ))}
     </Box>
   );
 }
@@ -2338,11 +2393,11 @@ function QuotaCell({ util }: { util?: number }) {
   return <Text color={color}>{`${pct}%`.padStart(COL.pct)}</Text>;
 }
 
-function ResetCell({ resetTs }: { resetTs?: number }) {
+function ResetCell({ resetTs, color = "gray" }: { resetTs?: number; color?: "gray" | "yellow" }) {
   if (!resetTs || resetTs <= 0) {
     return <Text color="gray">{"—".padEnd(COL.reset)}</Text>;
   }
-  return <Text color="gray">{`↻${formatResetIn(resetTs)}`.padEnd(COL.reset)}</Text>;
+  return <Text color={color}>{`↻${formatResetIn(resetTs)}`.padEnd(COL.reset)}</Text>;
 }
 
 function formatResetIn(unixSeconds: number): string {
