@@ -16,6 +16,9 @@ const END = "# cc-router:end";
  */
 const SUPERSEDED_PREFIX = "# cc-router:superseded ";
 
+/** The variable Codex reads the cc-router proxy secret from (`env_key`). */
+export const CODEX_TOKEN_ENV_KEY = "CC_ROUTER_TOKEN";
+
 interface CodexConfigFs {
   existsSync: (path: string) => boolean;
   readFileSync: (path: string, encoding: BufferEncoding) => string;
@@ -458,7 +461,7 @@ export function writeCodexRouterConfigFromClient(
   const result = writeCodexRouterConfig({
     ...opts,
     baseUrl: codexBaseUrlFromRouterUrl(cfg.client.remoteUrl),
-    tokenEnvKey: hasSecret ? "CC_ROUTER_TOKEN" : undefined,
+    tokenEnvKey: hasSecret ? CODEX_TOKEN_ENV_KEY : undefined,
   });
 
   return {

@@ -1,3 +1,4 @@
+import chalk from "chalk";
 import { writeClaudeSettings, removeClaudeSettings, readClaudeProxySettings } from "./claude-config.js";
 import {
   writeCodexRouterConfig,
@@ -5,6 +6,8 @@ import {
   removeCodexRouterConfig,
   readCodexRouterConfig,
   codexBaseUrlFromRouterUrl,
+  CODEX_TOKEN_ENV_KEY,
+  type WriteCodexRouterConfigResult,
 } from "./codex-config.js";
 import { readConfig } from "../config/manager.js";
 import { PROXY_PORT, CLAUDE_SETTINGS_PATH } from "../config/paths.js";
@@ -31,11 +34,36 @@ export interface CliRoutingChange {
   enabled: boolean;
   baseUrl?: string;
   path?: string;
+  /** The variable Codex must find the proxy secret in, when one is needed. */
+  tokenEnvKey?: string;
 }
 
 function configuredPort(explicit?: number): number {
   if (explicit !== undefined && Number.isFinite(explicit)) return explicit;
   return readConfig().runPreferences?.port ?? PROXY_PORT;
+}
+
+/**
+ * Points Codex at the router on this machine. A proxySecret (always set in
+ * server mode) puts every request behind the proxy's auth check, so Codex has
+ * to send it: env_key names the variable Codex reads it from. Without a
+ * secret no env_key is written, since Codex refuses to start while the
+ * variable env_key names is unset.
+ */
+export function writeLocalCodexRouterConfig(port: number, defaultModel?: string): WriteCodexRouterConfigResult {
+  return writeCodexRouterConfig({
+    baseUrl: `http://localhost:${port}/v1`,
+    defaultModel,
+    tokenEnvKey: readConfig().proxySecret ? CODEX_TOKEN_ENV_KEY : undefined,
+  });
+}
+
+/** How to hand Codex the proxy secret, for each common shell. Never prints the secret. */
+export function printCodexTokenReminder(envKey: string): void {
+  console.log(chalk.yellow(`  Codex auth: set ${envKey} to your cc-router proxy secret before running codex.`));
+  console.log(chalk.gray(`    bash/zsh:   export ${envKey}="<your-cc-router-secret>"`));
+  console.log(chalk.gray(`    PowerShell: $env:${envKey} = "<your-cc-router-secret>"`));
+  console.log(chalk.gray(`    cmd:        set "${envKey}=<your-cc-router-secret>"`));
 }
 
 export function readClaudeRouting(): ClaudeRoutingStatus {
@@ -96,19 +124,15 @@ export function setCodexRouting(enabled: boolean, opts: { port?: number; model?:
       enabled: true,
       baseUrl: codexBaseUrlFromRouterUrl(cfg.client.remoteUrl),
       path: result.path,
+      tokenEnvKey: result.tokenEnvKey,
     };
   }
-  // Local routing has no auth in front of the proxy, so no env_key is
-  // written — Codex would otherwise hard-abort on startup if that env var
-  // isn't set.
-  const result = writeCodexRouterConfig({
-    baseUrl: `http://localhost:${port}/v1`,
-    defaultModel: opts.model,
-  });
+  const result = writeLocalCodexRouterConfig(port, opts.model);
   return {
     changed: true,
     enabled: true,
     baseUrl: `http://localhost:${port}/v1`,
     path: result.path,
+    tokenEnvKey: result.tokenEnvKey,
   };
 }
