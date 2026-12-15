@@ -19,6 +19,7 @@ import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
 import { isMacos, isWindows, detectPlatform, type Platform } from "../utils/platform.js";
 import { CONFIG_DIR } from "../config/paths.js";
+import { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
 
 const execFileP = promisify(execFile);
 
@@ -472,24 +473,25 @@ async function resolveMitmdumpPath(): Promise<string> {
 // systemd unit are world-readable by default, and the addon written by
 // writeAddonScript (owner-only) already embeds it.
 
+/** mitmdump's arguments in the service definitions, after its own path. */
+function interceptorArgs(): string[] {
+  return ["--mode", `local:${getProcessName()}`, "-s", ADDON_PATH, "--set", "connection_strategy=lazy", "--quiet"];
+}
+
+// Every interpolated plist string is XML-escaped: a `&` or `<` in a path or
+// in PATH made the plist invalid.
 function buildInterceptorPlist(mitmdumpPath: string, target: string): string {
-  const processName = getProcessName();
+  const s = (value: string) => `<string>${xmlEscape(value)}</string>`;
+  const programArguments = [mitmdumpPath, ...interceptorArgs()].map(arg => `        ${s(arg)}`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>${LAUNCHD_LABEL}</string>
+    ${s(LAUNCHD_LABEL)}
     <key>ProgramArguments</key>
     <array>
-        <string>${mitmdumpPath}</string>
-        <string>--mode</string>
-        <string>local:${processName}</string>
-        <string>-s</string>
-        <string>${ADDON_PATH}</string>
-        <string>--set</string>
-        <string>connection_strategy=lazy</string>
-        <string>--quiet</string>
+${programArguments}
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -499,39 +501,43 @@ function buildInterceptorPlist(mitmdumpPath: string, target: string): string {
         <false/>
     </dict>
     <key>StandardOutPath</key>
-    <string>${LOG_PATH}</string>
+    ${s(LOG_PATH)}
     <key>StandardErrorPath</key>
-    <string>${LOG_PATH}</string>
+    ${s(LOG_PATH)}
     <key>WorkingDirectory</key>
-    <string>${os.homedir()}</string>
+    ${s(os.homedir())}
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>${process.env["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"}</string>
+        ${s(process.env["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")}
         <key>CC_ROUTER_TARGET</key>
-        <string>${target}</string>
+        ${s(target)}
     </dict>
 </dict>
 </plist>
 `;
 }
 
+// Every ExecStart word and Environment assignment is one double-quoted word
+// (systemd.syntax(7)): unquoted, a space split a path or cut PATH, and `%`
+// was read as a specifier.
 function buildInterceptorSystemdUnit(mitmdumpPath: string, target: string): string {
-  const processName = getProcessName();
+  const execStart = [mitmdumpPath, ...interceptorArgs()].map(word => systemdQuote(word, true)).join(" ");
+  const path = process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin";
   return `[Unit]
-Description=CC-Router Interceptor — mitmproxy for Claude Desktop
+Description=CC-Router Interceptor (mitmproxy for Claude Desktop)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${mitmdumpPath} --mode local:${processName} -s ${ADDON_PATH} --set connection_strategy=lazy --quiet
+ExecStart=${execStart}
 Restart=on-failure
 RestartSec=5
 StartLimitIntervalSec=60
 StartLimitBurst=5
-Environment=PATH=${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}
-Environment=CC_ROUTER_TARGET=${target}
+Environment=${systemdQuote(`PATH=${path}`)}
+Environment=${systemdQuote(`CC_ROUTER_TARGET=${target}`)}
 
 [Install]
 WantedBy=default.target

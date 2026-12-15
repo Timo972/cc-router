@@ -153,7 +153,7 @@ describe("installInterceptorService", () => {
     state.respond = cmd => cmd === "which" ? { stdout: "/usr/bin/mitmdump\n", stderr: "" } : { stdout: "", stderr: "" };
     await manager.installInterceptorService(target, secret);
     const unit = readFileSync(join(home, ".config", "systemd", "user", "cc-router-interceptor.service"), "utf-8");
-    expect(unit).toContain(`Environment=CC_ROUTER_TARGET=${target}\n`);
+    expect(unit).toContain(`Environment="CC_ROUTER_TARGET=${target}"\n`);
     expect(unit).not.toContain(secret);
     expect(unit).not.toContain("CC_ROUTER_SECRET");
     expect(readFileSync(addonPath(), "utf-8")).toContain(secret);
@@ -200,6 +200,80 @@ describe("installInterceptorService", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("installInterceptorService with unusual paths", () => {
+  // A home with a space, `&` and `%`, a mitmdump path with a space and `$`,
+  // and a PATH with all of them plus `<`.
+  const target = "http://localhost:3456";
+  const mitmdump = "/opt/my tools & co/$mitm/mitmdump";
+  const odd = { PATH: "/mnt/c/Program Files/x&y:/opt/<odd>%h/bin:/usr/bin" };
+  let oddHome: string;
+  let oddManager: typeof manager;
+  let quoting: typeof import("../utils/service-quoting.js");
+  const savedPath = process.env.PATH;
+
+  beforeAll(async () => {
+    oddHome = mkdtempSync(join(tmpdir(), "cc router & 100%-"));
+    process.env.HOME = oddHome;
+    process.env.USERPROFILE = oddHome;
+    vi.resetModules();
+    oddManager = await import("../interceptor/mitmproxy-manager.js");
+    quoting = await import("../utils/service-quoting.js");
+  });
+
+  afterAll(() => {
+    process.env.PATH = savedPath;
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    rmSync(oddHome, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    process.env.PATH = odd.PATH;
+    state.respond = cmd => cmd === "which" ? { stdout: `${mitmdump}\n`, stderr: "" } : { stdout: "", stderr: "" };
+  });
+
+  const addon = () => join(oddHome, ".cc-router", "interceptor", "addon.py");
+  const log = () => join(oddHome, ".cc-router", "interceptor", "mitmdump.log");
+
+  it("macOS: every plist string is XML-escaped", async () => {
+    state.platform = "macos";
+    try {
+      await oddManager.installInterceptorService(target);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    const plist = readFileSync(join(oddHome, "Library", "LaunchAgents", "com.cc-router.interceptor.plist"), "utf-8");
+    expect(plist).toContain("<string>/opt/my tools &amp; co/$mitm/mitmdump</string>");
+    expect(plist).toContain("<string>/mnt/c/Program Files/x&amp;y:/opt/&lt;odd&gt;%h/bin:/usr/bin</string>");
+    expect(plist).toContain(`<string>${quoting.xmlEscape(addon())}</string>`);
+    expect(plist).toContain(`<string>${quoting.xmlEscape(log())}</string>`);
+    expect(plist).toContain(`<string>${quoting.xmlEscape(oddHome)}</string>`);
+    // No bare `&`, and `<` only opens tags.
+    expect(plist).not.toMatch(/&(?!amp;|lt;|gt;|quot;|apos;)/);
+    expect(plist).not.toMatch(/<(?![?!/a-zA-Z])/);
+    expect(plist).not.toContain("<odd>");
+  });
+
+  it("Linux: ExecStart words and Environment assignments are quoted for systemd", async () => {
+    state.platform = "linux";
+    try {
+      await oddManager.installInterceptorService(target);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    const unit = readFileSync(join(oddHome, ".config", "systemd", "user", "cc-router-interceptor.service"), "utf-8");
+    const lines = unit.split("\n");
+    expect(lines).toContain(
+      'ExecStart="/opt/my tools & co/$$mitm/mitmdump" "--mode" "local:claude" '
+      + `"-s" ${quoting.systemdQuote(addon(), true)} "--set" "connection_strategy=lazy" "--quiet"`,
+    );
+    expect(lines).toContain('Environment="PATH=/mnt/c/Program Files/x&y:/opt/<odd>%%h/bin:/usr/bin"');
+    expect(lines).toContain(`Environment="CC_ROUTER_TARGET=${target}"`);
+    // The home's `%` reaches systemd doubled, never as a specifier.
+    expect(unit).not.toMatch(/(^|[^%])%(?!%)/m);
   });
 });
 
