@@ -1127,11 +1127,58 @@ describe("refreshAfterUpstream401", () => {
 
     expect(await refreshAfterUpstream401(account, pool, { persist })).toBe(false);
     expect(await refreshAfterUpstream401(account, pool, { persist })).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(await refreshAfterUpstream401(account, pool, { persist })).toBe(false);
+    // One POST for the whole burst: later 401s inside the pause start none.
     expect(fetch).toHaveBeenCalledTimes(1);
-    // The token stays usable meanwhile; once the pause is over it is due.
+  });
+
+  it("takes a rejected token out of rotation while its refresh fails, and back in once one succeeds", async () => {
+    const rejected = makePoolAccount(Date.now() + 8 * 60 * 60 * 1000);
+    const spare = { ...makePoolAccount(Date.now() + 8 * 60 * 60 * 1000), id: "spare" };
+    const accounts = [rejected, spare];
+    const pool = new TokenPool(accounts);
+    const persist = vi.fn();
+    vi.mocked(fetch).mockResolvedValueOnce({
+      ok: false,
+      status: 429,
+      text: async () => "Too Many Requests",
+    } as Response);
+
+    // Anthropic answered 401 for the token, and the OAuth endpoint is busy.
+    expect(await refreshAfterUpstream401(rejected, pool, { persist })).toBe(false);
+
+    // Sending the known-bad token again would only earn another 401, so new
+    // requests go to the spare account instead.
+    expect(rejected.healthy).toBe(false);
+    expect(rejected.authExpired).toBeFalsy();
+    expect(pool.getNext()).toBe(spare);
+    expect(pool.getNext()).toBe(spare);
+
+    // The loop retries the unhealthy account, and a success restores it.
+    vi.mocked(fetch).mockResolvedValueOnce(successfulRefreshResponse("AFTER-PAUSE"));
+    expect(await refreshAccountsOnce(accounts, { persist })).toEqual({ failed: 0 });
+    expect(rejected.healthy).toBe(true);
+    expect(rejected.tokens.accessToken).toBe("sk-ant-oat01-AFTER-PAUSE");
+    expect(accessTokenNeedsReplacement(rejected)).toBe(false);
+    expect(pool.isEligible(rejected.id)).toBe(true);
+  });
+
+  it("takes a token out of rotation when a 401 arrives while its refresh is paused", async () => {
+    const account = makePoolAccount(Date.now() + 9 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    const persist = vi.fn();
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503, text: async () => "" } as Response);
+
+    // A scheduled refresh fails transiently while the token still works.
+    expect(await refreshAccountIfCurrent(account, pool, { persist })).toBe(false);
     expect(account.healthy).toBe(true);
-    expect(needsRefresh(account)).toBe(false);
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(needsRefresh(account)).toBe(true);
+
+    // Then Anthropic rejects the token. The pause holds the refresh back, but
+    // the rejected token must not be routed meanwhile.
+    expect(await refreshAfterUpstream401(account, pool, { persist })).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(account.healthy).toBe(false);
+    expect(pool.isEligible(account.id)).toBe(false);
   });
 });

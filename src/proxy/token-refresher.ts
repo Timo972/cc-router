@@ -217,8 +217,10 @@ function isTerminalAuthFailure(status: number, body: string): boolean {
 }
 
 /**
- * Book a failed refresh. Only a terminal rejection, or a failure once the
- * access token has actually expired, takes the account out of rotation.
+ * Book a failed refresh. Only a terminal rejection, or a failure while the
+ * access token cannot serve requests (expired, or answered with 401), takes
+ * the account out of rotation. The loop retries an unhealthy account on every
+ * tick, and a successful refresh puts it back.
  *
  * Any failure used to. Because `needsRefresh` stays false until the refresh
  * window, the loop then skipped the account and the pool refused it, so a
@@ -245,7 +247,13 @@ function markRefreshFailure(account: Account, terminal: boolean, now: number = D
     failures,
     until: now + Math.min(REFRESH_RETRY_BASE_MS * 2 ** (failures - 1), REFRESH_RETRY_MAX_MS),
   });
-  if (account.tokens.expiresAt <= now) account.healthy = false;
+  // A rejected token left in rotation went out on every new request and came
+  // back 401 while other accounts were free.
+  if (accessTokenUnusable(account, now)) account.healthy = false;
+}
+
+function inRefreshBackoff(account: Account, now: number = Date.now()): boolean {
+  return (refreshBackoff.get(account)?.until ?? 0) > now;
 }
 
 export interface NeedsRefreshOptions {
@@ -270,7 +278,7 @@ export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}
   // An expired token, or an account a failed refresh took out of rotation,
   // has nothing to fall back on, so it is always due.
   if (!account.healthy || account.tokens.expiresAt <= now) return true;
-  if (!options.ignoreBackoff && (refreshBackoff.get(account)?.until ?? 0) > now) return false;
+  if (!options.ignoreBackoff && inRefreshBackoff(account, now)) return false;
   return accessTokenRejected(account) || (account.tokens.expiresAt - now) < REFRESH_BUFFER_MS;
 }
 
@@ -282,6 +290,16 @@ export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}
  */
 export function accessTokenNeedsReplacement(account: Account, now: number = Date.now()): boolean {
   return account.tokens.expiresAt - now <= ACCESS_TOKEN_EXPIRY_SKEW_MS || accessTokenRejected(account);
+}
+
+/**
+ * True when the current access token cannot serve a request at all: it has
+ * expired, or Anthropic answered it with 401. Unlike
+ * `accessTokenNeedsReplacement`, a token in its last minute still counts as
+ * usable.
+ */
+export function accessTokenUnusable(account: Account, now: number = Date.now()): boolean {
+  return account.tokens.expiresAt <= now || accessTokenRejected(account);
 }
 
 function accessTokenRejected(account: Account): boolean {
@@ -296,8 +314,10 @@ function accessTokenRejected(account: Account): boolean {
  * A 401 within MIN_UPSTREAM_401_REFRESH_INTERVAL_MS of the last successful
  * refresh is now ignored. Otherwise the token is marked rejected, so requests
  * routed to the account wait (bounded) for its replacement instead of sending
- * it again, and a refresh starts or is joined, unless the account is pausing
- * after a transient failure.
+ * it again, and a refresh starts or is joined. While the account is pausing
+ * after a transient failure no refresh starts; the account leaves rotation
+ * instead, so new requests stop getting the known-bad token, and the loop
+ * retries it.
  */
 export function refreshAfterUpstream401(
   account: Account,
@@ -307,6 +327,12 @@ export function refreshAfterUpstream401(
   if (account.authExpired || isTokenOnly(account.tokens)) return Promise.resolve(false);
   if (Date.now() - account.lastRefresh < MIN_UPSTREAM_401_REFRESH_INTERVAL_MS) return Promise.resolve(false);
   rejectedAccessTokens.set(account, account.tokens.accessToken);
+  // Checked before `needsRefresh`, which ignores the pause for an unhealthy
+  // account: a burst of 401s must not post once each.
+  if (inRefreshBackoff(account)) {
+    account.healthy = false;
+    return Promise.resolve(false);
+  }
   if (!needsRefresh(account)) return Promise.resolve(false);
   return refreshAccountIfCurrent(account, pool, options);
 }
