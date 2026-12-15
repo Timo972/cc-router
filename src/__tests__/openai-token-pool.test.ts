@@ -4,6 +4,7 @@ import { createOpenAIAccount, applyCodexRateLimits, learnModelBucket } from "../
 import type { OpenAIAccount } from "../providers/openai/account-state.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { parseCodexRateLimits } from "../providers/openai/usage.js";
+import { SessionRouter } from "../proxy/session-router.js";
 
 const NOW_MS = 1_754_000_000_000;
 const NOW_SEC = Math.floor(NOW_MS / 1000);
@@ -413,6 +414,70 @@ describe("OpenAITokenPool selection and caps", () => {
     const a = makeAccount("a", { sessionLimitPercent: 0 });
     const pool = new OpenAITokenPool([a], { now: () => NOW_MS });
     expect(pool.acquireBest(new Map()).fallback).toBe(true);
+  });
+
+  it("keeps sessions on their capped accounts while no account is within its caps", () => {
+    const a = makeAccount("a", { sessionLimitPercent: 80 });
+    const b = makeAccount("b", { sessionLimitPercent: 80 });
+    applyHeaders(a, { "x-codex-primary-used-percent": "85", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    applyHeaders(b, { "x-codex-primary-used-percent": "86", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    const pool = new OpenAITokenPool([a, b], { now: () => NOW_MS });
+    const onCapBypass = vi.fn();
+    pool.onCapBypass = onCapBypass;
+    const router = new SessionRouter<OpenAIAccount>(pool, { now: () => NOW_MS });
+
+    const lastAccount = new Map<string, string>();
+    let switches = 0;
+    for (let i = 0; i < 24; i++) {
+      const session = `session-${i % 3}`;
+      const route = router.acquire(session);
+      const previous = lastAccount.get(session);
+      if (previous !== undefined && previous !== route.account.id) switches++;
+      lastAccount.set(session, route.account.id);
+      expect(route.fallback).toBe(true);
+      route.account.rateLimits.buckets.get("codex")!.primary!.utilization += 0.004;
+      route.release();
+    }
+
+    expect(switches).toBe(0);
+    expect(onCapBypass).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives a capped sticky account up once another account has room", () => {
+    const a = makeAccount("a", { sessionLimitPercent: 80 });
+    const b = makeAccount("b", { sessionLimitPercent: 80 });
+    applyHeaders(a, { "x-codex-primary-used-percent": "90", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    applyHeaders(b, { "x-codex-primary-used-percent": "90", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    const pool = new OpenAITokenPool([a, b], { now: () => NOW_MS });
+
+    const kept = pool.tryAcquire("a");
+    expect(kept?.account).toBe(a);
+    expect(kept?.fallback).toBe(true);
+    kept?.release();
+
+    b.rateLimits.buckets.get("codex")!.primary!.utilization = 0.5;
+    expect(pool.tryAcquire("a")).toBeNull();
+  });
+
+  it("announces a cap bypass again only after the account went back under its cap", () => {
+    const a = makeAccount("a", { sessionLimitPercent: 80 });
+    applyHeaders(a, { "x-codex-primary-used-percent": "90", "x-codex-primary-reset-at": String(NOW_SEC + 3600) });
+    const pool = new OpenAITokenPool([a], { now: () => NOW_MS });
+    const onCapBypass = vi.fn();
+    pool.onCapBypass = onCapBypass;
+    const window = a.rateLimits.buckets.get("codex")!.primary!;
+
+    pool.acquireBest(new Map()).release();
+    pool.acquireBest(new Map()).release();
+    pool.tryAcquire("a")?.release();
+    expect(onCapBypass).toHaveBeenCalledTimes(1);
+
+    window.utilization = 0.5;
+    pool.acquireBest(new Map()).release();
+    window.utilization = 0.95;
+    pool.acquireBest(new Map()).release();
+    pool.acquireBest(new Map()).release();
+    expect(onCapBypass).toHaveBeenCalledTimes(2);
   });
 });
 

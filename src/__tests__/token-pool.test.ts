@@ -398,6 +398,88 @@ describe("TokenPool — timestamp cooldown", () => {
   });
 });
 
+describe("TokenPool: model overload holds", () => {
+  function opusHeadroom(account: Account, requestedSeq: number, fetchedAt: number): void {
+    account.rateLimits.usage = {
+      fiveHour: { utilization: 0.1, resetAt: 5_000 },
+      sevenDay: { utilization: 0.1, resetAt: 9_000 },
+      modelLimits: [{
+        kind: "weekly_scoped",
+        group: "weekly",
+        modelFamily: "opus",
+        displayName: "Opus",
+        utilization: 0.2,
+        resetAt: 9_000,
+        active: true,
+        severity: "",
+      }],
+      requestedSeq,
+      fetchedAt,
+      fetchStatus: "fresh",
+    };
+  }
+
+  it("blocks only the overloaded family, and only until the clock releases it", () => {
+    let now = 1_000_000;
+    const account = makeAccount("a");
+    const pool = new TokenPool([account], { now: () => now });
+
+    pool.setModelOverloadCooldownForAccount(account, "Claude Opus 5", 30_000);
+
+    expect(pool.isEligible("a", OPUS_CONTEXT)).toBe(false);
+    expect(pool.isEligible("a", SONNET_CONTEXT)).toBe(true);
+    expect(pool.getApplicableCooldownUntil("a", OPUS_CONTEXT)).toBe(1_030_000);
+    expect(pool.getEarliestCooldownUntil("a")).toBe(1_030_000);
+    expect(pool.getCooldownSummary("a")).toEqual({
+      globalUntilMs: 0,
+      modelCooldowns: [{ modelFamily: "opus", untilMs: 1_030_000 }],
+    });
+
+    now = 1_030_000;
+    expect(pool.isEligible("a", OPUS_CONTEXT)).toBe(true);
+    expect(pool.getCooldownSummary("a")).toEqual({ globalUntilMs: 0, modelCooldowns: [] });
+  });
+
+  it("is not released by a usage snapshot, which says nothing about an overload", () => {
+    let now = 1_000_000;
+    let seq = 0;
+    const account = makeAccount("a");
+    const pool = new TokenPool([account], { now: () => now, nextSequence: () => ++seq });
+
+    pool.setModelOverloadCooldownForAccount(account, "opus", 30_000);
+    pool.setModelCooldownForAccount(account, "opus", 3_600_000);
+    now += 1_000;
+    opusHeadroom(account, ++seq, now);
+
+    // The quota cooldown is superseded by the later snapshot; the overload
+    // hold beside it still serves out its 30 seconds.
+    expect(pool.getApplicableCooldownUntil("a", OPUS_CONTEXT)).toBe(1_030_000);
+    expect(pool.isEligible("a", OPUS_CONTEXT)).toBe(false);
+
+    now = 1_030_000;
+    expect(pool.isEligible("a", OPUS_CONTEXT)).toBe(true);
+  });
+
+  it("ignores a stale account incarnation and an empty family", () => {
+    const old = makeAccount("a");
+    const pool = new TokenPool([old], { now: () => 1_000 });
+    pool.removeAccount("a");
+    pool.addAccount({
+      id: "a",
+      accessToken: "sk-ant-oat01-replacement",
+      refreshToken: "sk-ant-ort01-replacement",
+      expiresAt: Date.now() + 3_600_000,
+      scopes: ["user:inference"],
+    });
+
+    pool.setModelOverloadCooldownForAccount(old, "opus", 30_000);
+    pool.setModelOverloadCooldownForAccount(pool.findById("a")!, " ", 30_000);
+
+    expect(pool.isEligible("a", OPUS_CONTEXT)).toBe(true);
+    expect(pool.isCoolingDown("a")).toBe(false);
+  });
+});
+
 describe("TokenPool — unhealthy accounts", () => {
   it("skips unhealthy accounts", () => {
     const pool = new TokenPool([
@@ -1208,6 +1290,46 @@ describe("TokenPool — user caps", () => {
     pool.getNext();
     expect(bypassed).not.toBeNull();
     expect(bypassed!.id).toBe("a");
+  });
+
+  it("announces a cap bypass once per stretch past the cap", () => {
+    const a = makeAccount("a");
+    a.sessionLimitPercent = 80;
+    a.rateLimits = { ...DEFAULT_RATE_LIMITS, fiveHourUtil: 0.9 };
+    const pool = new TokenPool([a]);
+    const bypassed: string[] = [];
+    pool.onCapBypass = (acct) => { bypassed.push(acct.id); };
+
+    pool.getNext();
+    pool.getNext();
+    pool.tryAcquire("a")?.release();
+    expect(bypassed).toEqual(["a"]);
+
+    // Back under the cap ends the stretch; going over again is news.
+    a.rateLimits.fiveHourUtil = 0.5;
+    pool.getNext();
+    a.rateLimits.fiveHourUtil = 0.95;
+    pool.getNext();
+    pool.getNext();
+    expect(bypassed).toEqual(["a", "a"]);
+  });
+
+  it("keeps a capped sticky account only while no account is within its caps", () => {
+    const a = makeAccount("a");
+    const b = makeAccount("b");
+    for (const account of [a, b]) {
+      account.sessionLimitPercent = 80;
+      account.rateLimits = { ...DEFAULT_RATE_LIMITS, fiveHourUtil: 0.9 };
+    }
+    const pool = new TokenPool([a, b]);
+
+    const kept = pool.tryAcquire("a");
+    expect(kept?.account).toBe(a);
+    expect(kept?.fallback).toBe(true);
+    kept?.release();
+
+    b.rateLimits.fiveHourUtil = 0.5;
+    expect(pool.tryAcquire("a")).toBeNull();
   });
 });
 

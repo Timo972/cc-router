@@ -102,6 +102,14 @@ interface AccountCooldowns {
    *  `definiteGlobal`: a merged expiry loses the sequence that justified it. */
   modelUntil: Map<string, CooldownEntry[]>;
   /**
+   * Per model family, overload holds (a 529 for one model), kept apart from
+   * `modelUntil` for the reason `definiteGlobal` keeps its scopes apart: no
+   * usage snapshot describes an overload, so only the clock releases these,
+   * and a quota cooldown for the same family must neither absorb nor release
+   * one.
+   */
+  modelOverloadUntil: Map<string, CooldownEntry[]>;
+  /**
    * Global cooldowns grouped by scope, and within a scope kept as separate
    * expiries rather than one maximum.
    *
@@ -375,6 +383,14 @@ export class TokenPool implements AccountPool<Account> {
    * Weak so an account removed while blocked is not retained.
    */
   private readonly globallyBlocked = new WeakSet<Account>();
+  /**
+   * Accounts already announced through `onCapBypass` during their current
+   * stretch past a user cap. Without it every request in a capped pool wrote
+   * its own error row. Cleared when the account is seen under its cap again,
+   * so the next stretch is announced afresh. Weak for the same reason as
+   * `globallyBlocked`.
+   */
+  private readonly capBypassAnnounced = new WeakSet<Account>();
   private currentIndex = 0;
   private nextAmbiguousCooldownToken = 1;
 
@@ -422,7 +438,7 @@ export class TokenPool implements AccountPool<Account> {
     if (hardEligible.length > 0) {
       const account = this.selectEligible(hardEligible, activeSessions, context);
       this.advanceCursor(account);
-      this.onCapBypass?.(account);
+      this.announceCapBypass(account);
       return this.createLease(account, true);
     }
 
@@ -438,13 +454,28 @@ export class TokenPool implements AccountPool<Account> {
     );
   }
 
-  /** Acquire a specific account for an existing sticky session. */
+  /**
+   * Acquire a specific account for an existing sticky session.
+   *
+   * An account past its user cap normally gives the session up so it can move
+   * to one with room. When no account has room, moving buys nothing: the
+   * session lands on another capped account, and since that choice follows
+   * load and utilization it keeps flipping as they move, each flip a full
+   * prompt-cache miss. The bound account then keeps the session for as long
+   * as nothing hard blocks it.
+   */
   tryAcquire(accountId: string, context?: RouteContext): AccountLease | null {
     const account = this.findById(accountId);
     if (!account) return null;
     this.refreshBlockingState(account);
-    if (this.hardBlock(account, context) || this.overUserCap(account)) return null;
-    return this.createLease(account, false);
+    if (this.hardBlock(account, context)) return null;
+    if (!this.overUserCap(account)) return this.createLease(account, false);
+    this.sweepExpiredCooldowns();
+    const anyWithinUserCaps = this.accounts.some(candidate =>
+      this.hardBlock(candidate, context) === null && !this.overUserCap(candidate));
+    if (anyWithinUserCaps) return null;
+    this.announceCapBypass(account);
+    return this.createLease(account, true);
   }
 
   isEligible(accountId: string, context?: RouteContext): boolean {
@@ -512,6 +543,27 @@ export class TokenPool implements AccountPool<Account> {
     ));
   }
 
+  /**
+   * Hold one model family back on the exact account incarnation routed after
+   * an upstream overload. Anthropic sheds load per model, so other families
+   * stay routable. Purely time-based: no usage snapshot supersedes it.
+   */
+  setModelOverloadCooldownForAccount(
+    account: Account,
+    modelFamily: string,
+    durationMs: number,
+  ): void {
+    const expiry = this.proposedExpiry(account, durationMs);
+    const family = normalizeModelFamily(modelFamily);
+    if (expiry === undefined || family === undefined) return;
+    const state = this.cooldownsFor(account);
+    putEntries(state.modelOverloadUntil, family, cooldownEntries.merge(
+      state.modelOverloadUntil.get(family),
+      expiry,
+      this.nextSequence(),
+    ));
+  }
+
   /** Mark a conservative global cooldown as eligible for later narrowing. */
   setAmbiguousGlobalCooldownForAccount(
     account: Account,
@@ -573,7 +625,7 @@ export class TokenPool implements AccountPool<Account> {
     const family = normalizeModelFamily(context?.modelFamily ?? context?.requestedModel);
     return Math.max(
       current.globalUntil,
-      family ? cooldownEntries.latestUntil(current.modelUntil.get(family)) : 0,
+      family ? this.modelCooldownUntil(current, family) : 0,
     );
   }
 
@@ -604,10 +656,10 @@ export class TokenPool implements AccountPool<Account> {
     if (!current) return { globalUntilMs: 0, modelCooldowns: [] };
     return {
       globalUntilMs: current.globalUntil,
-      modelCooldowns: [...current.modelUntil]
-        .map(([modelFamily, entries]) => ({
+      modelCooldowns: this.cooledModelFamilies(current)
+        .map(modelFamily => ({
           modelFamily,
-          untilMs: cooldownEntries.latestUntil(entries),
+          untilMs: this.modelCooldownUntil(current, modelFamily),
         }))
         .filter(cooldown => cooldown.untilMs > 0)
         .sort((left, right) => left.modelFamily.localeCompare(right.modelFamily))
@@ -749,6 +801,7 @@ export class TokenPool implements AccountPool<Account> {
       state = {
         globalUntil: 0,
         modelUntil: new Map(),
+        modelOverloadUntil: new Map(),
         definiteGlobal: new Map(),
         pendingAmbiguous: new Map(),
       };
@@ -783,6 +836,17 @@ export class TokenPool implements AccountPool<Account> {
 
     if (this.accountGloballyBlocked(account)) this.globallyBlocked.add(account);
     else if (this.globallyBlocked.delete(account)) this.onCooldownExpired?.(account);
+
+    // A rolled-over window or a raised cap ends the account's stretch past
+    // its cap, so a later bypass onto it is news again.
+    if (!this.overUserCap(account)) this.capBypassAnnounced.delete(account);
+  }
+
+  /** Report a cap bypass once per account and stretch past its cap. */
+  private announceCapBypass(account: Account): void {
+    if (this.capBypassAnnounced.has(account)) return;
+    this.capBypassAnnounced.add(account);
+    this.onCapBypass?.(account);
   }
 
   /**
@@ -810,6 +874,9 @@ export class TokenPool implements AccountPool<Account> {
     }
     for (const [family, entries] of state.modelUntil) {
       putEntries(state.modelUntil, family, cooldownEntries.live(entries, now));
+    }
+    for (const [family, entries] of state.modelOverloadUntil) {
+      putEntries(state.modelOverloadUntil, family, cooldownEntries.live(entries, now));
     }
     this.releaseCooldownsSupersededByUsage(account, state);
     this.recomputeGlobalUntil(state);
@@ -871,9 +938,22 @@ export class TokenPool implements AccountPool<Account> {
   }
 
   private deleteEmptyCooldowns(account: Account, state: AccountCooldowns): void {
-    if (state.globalUntil === 0 && state.modelUntil.size === 0) {
+    if (state.globalUntil === 0 && state.modelUntil.size === 0 && state.modelOverloadUntil.size === 0) {
       this.cooldowns.delete(account);
     }
+  }
+
+  /** Every family with a model-scoped cooldown or overload hold on record. */
+  private cooledModelFamilies(state: AccountCooldowns): string[] {
+    return [...new Set([...state.modelUntil.keys(), ...state.modelOverloadUntil.keys()])];
+  }
+
+  /** A family's effective model-scoped expiry, quota cooldown and overload hold alike. */
+  private modelCooldownUntil(state: AccountCooldowns, family: string): number {
+    return Math.max(
+      cooldownEntries.latestUntil(state.modelUntil.get(family)),
+      cooldownEntries.latestUntil(state.modelOverloadUntil.get(family)),
+    );
   }
 
   private recomputeGlobalUntil(state: AccountCooldowns): void {
@@ -895,7 +975,7 @@ export class TokenPool implements AccountPool<Account> {
     if (!current) return 0;
     const expiries = [
       current.globalUntil,
-      ...[...current.modelUntil.values()].map(entries => cooldownEntries.latestUntil(entries)),
+      ...this.cooledModelFamilies(current).map(family => this.modelCooldownUntil(current, family)),
     ].filter(value => value > 0);
     return expiries.length > 0 ? Math.min(...expiries) : 0;
   }
@@ -982,7 +1062,9 @@ export class TokenPool implements AccountPool<Account> {
   }
 
   /** Optional listener fired when a request is routed to a capped account
-   *  because every account in the pool was over its user-configured cap. */
+   *  because every account in the pool was over its user-configured cap.
+   *  Fires once per account until it drops back under its cap, not on every
+   *  request routed past it. */
   public onCapBypass?: (account: Account) => void;
 
   /** Optional listener fired when a rate-limited account's cooldown expires

@@ -733,8 +733,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   const initialConfig = readConfig();
   const modelRouting = initialConfig.modelRouting ?? {};
 
-  // Log when the pool falls back to a capped account — makes the cap bypass
-  // visible in the dashboard's "RECENT ACTIVITY" instead of being silent.
+  // Log when the pool falls back to a capped account, so the cap bypass is
+  // visible in the dashboard's "RECENT ACTIVITY" instead of being silent. The
+  // pool reports each account once per stretch past its cap, not per request,
+  // so a capped pool does not flush the activity log with these rows.
   pool.onCapBypass = (a) => {
     const msg = `all accounts capped — routing to ${a.id} (5h: ${Math.round(a.rateLimits.fiveHourUtil * 100)}%, 7d: ${Math.round(a.rateLimits.sevenDayUtil * 100)}%)`;
     logError(a.id, 0, msg);
