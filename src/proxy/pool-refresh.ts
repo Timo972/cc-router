@@ -1,5 +1,5 @@
 /**
- * One operator-triggered "reload everything" pass over the live pools —
+ * One operator-triggered "reload everything" pass over the live pools:
  * what a router restart gives you, without dropping in-flight requests or
  * sticky sessions: expired cooldowns are swept, due (or quarantined) tokens
  * go through the same refresh path the background loops use, and every
@@ -64,8 +64,8 @@ export async function refreshAllAccounts(
       options.onError?.(source.provider, error);
     }
 
-    // Snapshot AFTER the token pass — a refresh may have quarantined or
-    // recovered accounts — and as a copy: the pools hand out their live
+    // Snapshot AFTER the token pass (a refresh may have quarantined or
+    // recovered accounts) and as a copy: the pools hand out their live
     // array, which an add/delete can mutate while usage fetches settle.
     const accounts = [...source.getAll()];
     const outcomes = await Promise.allSettled(accounts.map(account => source.refreshUsage(account)));
@@ -98,7 +98,7 @@ export async function refreshAllAccounts(
  * Single-flight wrapper: a second reload request while one is running joins
  * the running one instead of starting another pass. Needed because the
  * dashboard's client deadline is shorter than the worst case of many
- * accounts all timing out — a client that gave up and pressed again must
+ * accounts all timing out: a client that gave up and pressed again must
  * not stack a second sweep on the pools.
  */
 export function createRefreshAllRunner(

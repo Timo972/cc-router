@@ -39,7 +39,7 @@
 1. **Retry after unknown outcome while `next_grant_id` changed.** A retry with the same redemption id must post the *original* grant id (Task 4 test).
 2. **Account without a profile scope or cached org.** A missing org UUID must stop before any POST, with 503 "not submitted", not 502 "unknown" (Task 4 and Task 5 tests).
 3. **Claude account benched on the 5h window.** After a confirmed reset and a fresh 0% snapshot, the account must route again. An unrelated overload hold must survive (Task 5 integration test).
-4. **Server stops offering resets** (`eligible: false` with `cli_version`). The dashboard shows `—` and a banner naming the reason; Ctrl+R never posts (Task 6 test).
+4. **Server stops offering resets** (`eligible: false` with `cli_version`). The dashboard shows `-` and a banner naming the reason; Ctrl+R never posts (Task 6 test).
 5. **Upstream sends a grant list with a bad id or unknown `clears` names.** Bad grants are dropped, and unknown window names never reach the dashboard (Task 1 test).
 
 ---
@@ -809,7 +809,7 @@ export interface PublicLimitResets {
   clears: string[];
 }
 
-/** Disclosure-safe summary: counts, dates and flags only — grant ids stay in-process. */
+/** Disclosure-safe summary: counts, dates and flags only. Grant ids stay in-process. */
 export function publicLimitResets(state: LimitResetState): PublicLimitResets {
   const next = state.grants.find(grant => grant.id === state.nextGrantId);
   const available = state.grants.filter(grant => !grant.paused).reduce((sum, grant) => sum + grant.resetsLeft, 0);
@@ -891,7 +891,7 @@ git commit -m "feat: redeem Claude resets through the account reset route"
 
 ---
 
-### Task 6: Dashboard — count, gating, confirmation and banners
+### Task 6: Dashboard · count, gating, confirmation and banners
 
 **Files:**
 - Modify: `src/ui/accountsApi.ts` (`UsageResetResult`, `resetUsage` parsing)
@@ -931,15 +931,15 @@ describe("Claude limit resets in the dashboard", () => {
   it("shows the banked count, or an em dash when unknown or ineligible", () => {
     expect(resetCreditsColumnLabel(withResets(ok))).toBe("1");
     expect(resetCreditsColumnLabel(withResets({ ...ok, available: 0 }))).toBe("0");
-    expect(resetCreditsColumnLabel(withResets({ ...ok, eligible: false, ineligibleReason: "surface", available: 0 }))).toBe("—");
-    expect(resetCreditsColumnLabel(claude("no-usage"))).toBe("—");
+    expect(resetCreditsColumnLabel(withResets({ ...ok, eligible: false, ineligibleReason: "surface", available: 0 }))).toBe("-");
+    expect(resetCreditsColumnLabel(claude("no-usage"))).toBe("-");
   });
 
   it("explains why a reset cannot start", () => {
     expect(claudeResetBlocker(withResets(ok))).toBeUndefined();
-    expect(claudeResetBlocker(claude("no-usage"))).toBe("Reset status unknown — reload with R");
+    expect(claudeResetBlocker(claude("no-usage"))).toBe("Reset status unknown. Reload with R");
     expect(claudeResetBlocker(withResets({ ...ok, eligible: false, ineligibleReason: "cli_version" })))
-      .toBe("Claude Code version too old for resets — update cc-router");
+      .toBe("Claude Code version too old for resets. Update cc-router");
     expect(claudeResetBlocker(withResets({ ...ok, eligible: false, ineligibleReason: "tier" }))).toBe("Resets unavailable for this account (tier)");
     expect(claudeResetBlocker(withResets({ ...ok, available: 0 }))).toBe("No resets available");
     expect(claudeResetBlocker(withResets({ ...ok, usableNow: false, requiresLimit: true }))).toBe("Reset only usable at a limit");
@@ -1008,12 +1008,12 @@ interface LimitResetsView {
 
 ```ts
   if (isOpenAIAccount(account)) return String(account.codexRateLimits?.resetCredits?.available ?? 0);
-  if (!isClaudeAccount(account)) return "—";
+  if (!isClaudeAccount(account)) return "-";
   const resets = account.rateLimits?.usage?.limitResets;
-  return resets?.eligible ? String(resets.available) : "—";
+  return resets?.eligible ? String(resets.available) : "-";
 ```
 
-Update its doc comment ("banked usage-limit resets; Grok and unknown Claude status are an em dash"). Fix the existing test in `dashboard-groups.test.ts:185` that expects Claude to be `—`: it still passes, because `claude()` has no usage. Leave it.
+Update its doc comment ("banked usage-limit resets; Grok and unknown Claude status are `-`"). Fix the existing test in `dashboard-groups.test.ts:185` that expects Claude to be `-`: it still passes, because `claude()` has no usage. Leave it.
 
 (c) Add, next to it:
 
@@ -1022,10 +1022,10 @@ const RESET_WINDOW_LABELS: Record<string, string> = { five_hour: "5h", seven_day
 
 export function claudeResetBlocker(account: Pick<AccountStat, "rateLimits">): string | undefined {
   const resets = account.rateLimits?.usage?.limitResets;
-  if (!resets) return "Reset status unknown — reload with R";
+  if (!resets) return "Reset status unknown. Reload with R";
   if (!resets.eligible) {
     return resets.ineligibleReason === "cli_version"
-      ? "Claude Code version too old for resets — update cc-router"
+      ? "Claude Code version too old for resets. Update cc-router"
       : `Resets unavailable for this account (${resets.ineligibleReason ?? "unknown"})`;
   }
   if (resets.available <= 0) return "No resets available";
@@ -1078,7 +1078,7 @@ export function claudeResetConfirmText(id: string, resets: LimitResetsView): str
             no_credit: `No reset credits available for ${id}`,
           })[result.code];
       const confirmed = result.code === "reset" || result.code === "already_redeemed" || result.code === "already_used";
-      showBanner(text + (result.usageRefreshed ? "" : " — usage refresh failed; reload with R"),
+      showBanner(text + (result.usageRefreshed ? "" : " (usage refresh failed; reload with R)"),
         result.usageRefreshed && confirmed ? "green" : "yellow");
 ```
 
@@ -1125,11 +1125,11 @@ git commit -m "feat(dashboard): show and redeem Claude usage-limit resets"
 - Modify: `CHANGELOG.md` (top "Unreleased" section; create it in the file's existing style if absent)
 
 - [ ] **Step 1: Edit `docs/dashboard.md`.**
-  - `rst` row: `Banked usage-limit resets (ChatGPT credits, Claude resets; — when unknown or ineligible)`.
+  - `rst` row: `Banked usage-limit resets (ChatGPT credits, Claude resets; - when unknown or ineligible)`.
   - `Ctrl+R` row: `Redeem one banked usage-limit reset (ChatGPT and Claude accounts)`.
   - Rename the section to `## Redeeming a usage reset` and keep the ChatGPT text. Add a Claude paragraph:
 
-    > Claude Pro, Max and Team accounts can hold resets granted by Anthropic (for example the Opus 5.5 launch reset). A reset refills the windows it names — the confirmation lists them, with the count left and the use-by date — and does not move your weekly reset day. Some resets can be used at any time; others only while the account is at a limit, and the dashboard says so instead of sending the request. Status comes from the same usage poll as the `5h`/`7d` columns, so press `R` if the count looks stale. If `rst` shows `—` and `Ctrl+R` reports an old Claude Code version, update cc-router.
+    > Claude Pro, Max and Team accounts can hold resets granted by Anthropic (for example the Opus 5.5 launch reset). A reset refills the windows it names (the confirmation lists them, with the count left and the use-by date) and does not move your weekly reset day. Some resets can be used at any time; others only while the account is at a limit, and the dashboard says so instead of sending the request. Status comes from the same usage poll as the `5h`/`7d` columns, so press `R` if the count looks stale. If `rst` shows `-` and `Ctrl+R` reports an old Claude Code version, update cc-router.
 
   - Add the caveat: this uses the same undocumented endpoint as Claude Code's `/limit-reset`, and may stop working if Anthropic changes it.
 

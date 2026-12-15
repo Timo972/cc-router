@@ -90,7 +90,7 @@ describe("dashboard CLI toggles", () => {
     try {
       await dash.waitUntil(() => {
         // Compact OPERATIONS header: `cli C/X [c]/[x]` (enabled state is
-        // colour-coded, not spelled out — the merged new-UI layout).
+        // colour-coded, not spelled out, in the merged new-UI layout).
         expect(dash.lastFrame()).toContain("cli");
         expect(dash.lastFrame()).toContain("[c]/[x]");
       });

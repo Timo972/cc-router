@@ -130,8 +130,8 @@ async function jsonOutput(port: number): Promise<void> {
  *
  * The dashboard cannot run inquirer prompts while Ink owns stdin, so when
  * the user presses `n` to add an account, Ink unmounts **completely** first.
- * Only after `waitUntilExit()` resolves — and stdin is restored from raw mode
- * — does the OAuth flow run. Once tokens are obtained and POSTed to the
+ * Only after `waitUntilExit()` resolves (and stdin is restored from raw mode)
+ * does the OAuth flow run. Once tokens are obtained and POSTed to the
  * server, the dashboard is re-rendered and polling resumes.
  *
  * IMPORTANT: The previous design resolved the outer promise from inside
@@ -186,14 +186,14 @@ async function dashboardLoop(port: number): Promise<void> {
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(false);
     }
-    // Ink may have paused stdin — resume it so inquirer can read input.
+    // Ink may have paused stdin. Resume it so inquirer can read input.
     process.stdin.resume();
 
     if (pendingIntent.kind === "quit") return;
 
     // Ink unref()s stdin when it unmounts, and neither resume() nor
     // readline ref it again. With nothing else keeping the event loop
-    // alive, the process exits while inquirer is still waiting for a key —
+    // alive, the process exits while inquirer is still waiting for a key:
     // inquirer reports it as "User force closed the prompt with 0 null" and
     // the sign-in never runs. Ref it for the interactive flow; the next
     // dashboard mount takes ownership again, and the quit path above never
@@ -201,7 +201,7 @@ async function dashboardLoop(port: number): Promise<void> {
     process.stdin.ref();
 
     if (pendingIntent.kind === "addAccount") {
-      // Intent: addAccount — run the OAuth flow, then POST the resulting
+      // Intent: addAccount. Run the OAuth flow, then POST the resulting
       // tokens to the server we're connected to (local or remote).
       console.log();
       console.log(chalk.cyan("→ Adding a new account..."));
@@ -217,7 +217,7 @@ async function dashboardLoop(port: number): Promise<void> {
       continue;
     }
 
-    // Intent: reauth — sign in again under the existing id and replace the
+    // Intent: reauth. Sign in again under the existing id and replace the
     // stored credentials in place, keeping the account's caps and settings.
     console.log();
     console.log(chalk.cyan(`→ Re-authenticating ${pendingIntent.id}...`));

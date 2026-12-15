@@ -46,7 +46,7 @@ export function isRetryableUpstreamStatus(status: number): boolean {
  * while an upstream failure response sits ready to relay. Refreshes normally
  * settle within a couple of seconds; the refresh fetch itself carries no
  * deadline, and the pre-response proxy timeout was already disarmed when the
- * failure's headers arrived — so without this bound a stalled OAuth endpoint
+ * failure's headers arrived, so without this bound a stalled OAuth endpoint
  * could withhold a ready 429/5xx for minutes. Generous on purpose: the
  * fallback is relaying a failure the client may not recover from, so a slow
  * but working refresh deserves the extra seconds.
@@ -55,8 +55,8 @@ export const RETRY_REFRESH_TIMEOUT_MS = 15_000;
 
 /**
  * Await `work` for at most `ms`, resolving to `fallback` when the deadline
- * passes or `signal` aborts first. `work` is NOT cancelled — a token refresh
- * that settles late still updates its account for future requests — the
+ * passes or `signal` aborts first. `work` is NOT cancelled (a token refresh
+ * that settles late still updates its account for future requests). The
  * caller merely stops waiting for it, and a late rejection is swallowed so
  * abandoning the wait can never surface an unhandled rejection. A rejection
  * inside the deadline also resolves to `fallback`; callers that need to tell
@@ -86,7 +86,7 @@ export function boundedWait<T, F>(
 }
 
 /**
- * Resolve after `ms`, or as soon as `signal` aborts — a client that hung up
+ * Resolve after `ms`, or as soon as `signal` aborts: a client that hung up
  * must not keep a retry pending. Never rejects.
  */
 export function retryDelay(ms: number, signal?: AbortSignal): Promise<void> {

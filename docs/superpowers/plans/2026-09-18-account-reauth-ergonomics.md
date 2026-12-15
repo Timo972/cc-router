@@ -1,4 +1,4 @@
-# Account sign-in, re-auth and refresh ergonomics — Implementation Plan
+# Account sign-in, re-auth and refresh ergonomics: Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -109,7 +109,7 @@ If `manager.test.ts` has no deserialize access, export `deserialize` from `manag
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `pnpm vitest run src/__tests__/token-extractor.test.ts src/__tests__/manager.test.ts`
-Expected: FAIL — the first returns `null`, the second fails type-check / `refreshToken` is `undefined` but serialized.
+Expected: FAIL. The first returns `null`, the second fails type-check / `refreshToken` is `undefined` but serialized.
 
 - [ ] **Step 3: Change the types**
 
@@ -149,7 +149,7 @@ In `src/config/manager.ts` `serialize`, replace `refreshToken: a.tokens.refreshT
 
 - [ ] **Step 6: Fix the fallout**
 
-Run `pnpm lint`. Every site that reads `tokens.refreshToken` as a `string` now errors. Expected sites: `src/proxy/token-refresher.ts` `_doRefresh` (leave for Task 2 — add a `!` there temporarily only if lint blocks you, Task 2 removes it), `src/cli/cmd-status.ts` `runAddAccountFlow` (pass `refreshToken: account.tokens.refreshToken` as-is; the field is optional now), `src/proxy/server.ts` replace/POST paths (Task 3 rewrites them; for now change `refreshToken: body.refreshToken` to `refreshToken: body.refreshToken ?? ""` in the OpenAI branches only and leave Anthropic ones as-is since the record type is optional). Do not change behaviour beyond types.
+Run `pnpm lint`. Every site that reads `tokens.refreshToken` as a `string` now errors. Expected sites: `src/proxy/token-refresher.ts` `_doRefresh` (leave for Task 2. Add a `!` there temporarily only if lint blocks you, Task 2 removes it), `src/cli/cmd-status.ts` `runAddAccountFlow` (pass `refreshToken: account.tokens.refreshToken` as-is; the field is optional now), `src/proxy/server.ts` replace/POST paths (Task 3 rewrites them; for now change `refreshToken: body.refreshToken` to `refreshToken: body.refreshToken ?? ""` in the OpenAI branches only and leave Anthropic ones as-is since the record type is optional). Do not change behaviour beyond types.
 
 - [ ] **Step 7: Run tests and lint**
 
@@ -173,7 +173,7 @@ git commit -m "feat: accept Claude credentials without a refresh token"
 
 **Interfaces:**
 - Consumes: `isTokenOnly` from Task 1.
-- Produces: `export function expireTokenOnlyAccount(account: Account, now?: number): boolean` — returns true when it flipped the account to `authExpired`.
+- Produces: `export function expireTokenOnlyAccount(account: Account, now?: number): boolean` (returns true when it flipped the account to `authExpired`).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -222,7 +222,7 @@ describe("token-only accounts", () => {
 - [ ] **Step 2: Run to verify failure**
 
 Run: `pnpm vitest run src/__tests__/token-refresher.test.ts -t "token-only"`
-Expected: FAIL — `needsRefresh` returns true; expiry never flips.
+Expected: FAIL (`needsRefresh` returns true; expiry never flips).
 
 - [ ] **Step 3: Implement**
 
@@ -267,7 +267,7 @@ In `refreshAccountsOnce`, before `if (!needsRefresh(account)) continue;`:
     }
 ```
 
-In `_doRefresh`, the body construction: `refresh_token: account.tokens.refreshToken ?? ""` is wrong — guard instead at the top of `refreshAccountToken`: `if (isTokenOnly(account.tokens)) return false;`, and keep `_doRefresh` typed with a local `const refreshToken = account.tokens.refreshToken; if (!refreshToken) return false;`. Remove any `!` you added in Task 1.
+In `_doRefresh`, the body construction: `refresh_token: account.tokens.refreshToken ?? ""` is wrong. Guard instead at the top of `refreshAccountToken`: `if (isTokenOnly(account.tokens)) return false;`, and keep `_doRefresh` typed with a local `const refreshToken = account.tokens.refreshToken; if (!refreshToken) return false;`. Remove any `!` you added in Task 1.
 
 - [ ] **Step 4: Run tests and lint**
 
@@ -346,7 +346,7 @@ describe("validateAccountPostBody", () => {
 - [ ] **Step 2: Run to verify failure**
 
 Run: `pnpm vitest run src/__tests__/account-post-validation.test.ts`
-Expected: FAIL — module not found.
+Expected: FAIL (module not found).
 
 - [ ] **Step 3: Implement the validator**
 
@@ -463,7 +463,7 @@ describe("AccountInfoCache scopes", () => {
 - [ ] **Step 2: Run to verify failure**
 
 Run: `pnpm vitest run src/__tests__/anthropic-usage-refresher.test.ts src/__tests__/account-info-cache.test.ts`
-Expected: FAIL — fetch called for both.
+Expected: FAIL (fetch called for both).
 
 - [ ] **Step 3: Implement**
 
@@ -552,7 +552,7 @@ describe("openInBrowser", () => {
 
 - [ ] **Step 2: Run to verify failure**
 
-Run: `pnpm vitest run src/__tests__/browser.test.ts` — Expected: FAIL, module not found.
+Run: `pnpm vitest run src/__tests__/browser.test.ts`. Expected: FAIL, module not found.
 
 - [ ] **Step 3: Implement**
 
@@ -587,7 +587,7 @@ export function openInBrowser(
 }
 ```
 
-- [ ] **Step 4: Run tests** — `pnpm vitest run src/__tests__/browser.test.ts` — Expected: PASS.
+- [ ] **Step 4: Run tests**: `pnpm vitest run src/__tests__/browser.test.ts`. Expected: PASS.
 
 - [ ] **Step 5: Commit**
 
@@ -649,7 +649,7 @@ describe("loginOpenAIWithDeviceCode browser opening", () => {
 
 Adjust the token-exchange stub to whatever path `exchangeOpenAIDeviceCodeForTokens` posts to (read the function; match on its URL suffix).
 
-- [ ] **Step 2: Run to verify failure** — `pnpm vitest run src/__tests__/openai-device-oauth.test.ts` — Expected: FAIL.
+- [ ] **Step 2: Run to verify failure**: `pnpm vitest run src/__tests__/openai-device-oauth.test.ts`. Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
@@ -673,7 +673,7 @@ Mirror the `openBrowser` option in `loginXaiWithDeviceCode` (`src/providers/xai/
 
 Run `pnpm dev accounts login openai --email you@example.com` after Task 9 lands, or temporarily via `node -e` against `buildOpenAIDeviceVerificationUrl`, and open the resulting URL in a browser. Note whether the code field and the email field are prefilled. If a parameter is ignored, remove it from `buildOpenAIDeviceVerificationUrl`, update the test expectation, and say so in the commit body. This check may be deferred until Task 9 makes the command runnable; do not skip it.
 
-- [ ] **Step 5: Run tests and lint** — `pnpm vitest run src/__tests__/openai-device-oauth.test.ts && pnpm lint` — Expected: PASS.
+- [ ] **Step 5: Run tests and lint**: `pnpm vitest run src/__tests__/openai-device-oauth.test.ts && pnpm lint`. Expected: PASS.
 
 - [ ] **Step 6: Commit**
 
@@ -818,7 +818,7 @@ function okExecFile() {
 
 Check how `SetupDiagnosticError` exposes its classification (`diagnostic` property or similar) in `src/telemetry/setup-diagnostics.ts` and adjust the `toMatchObject` paths.
 
-- [ ] **Step 3: Run to verify failure** — `pnpm vitest run src/__tests__/claude-cli.test.ts` — Expected: FAIL, module not found.
+- [ ] **Step 3: Run to verify failure**: `pnpm vitest run src/__tests__/claude-cli.test.ts`. Expected: FAIL, module not found.
 
 - [ ] **Step 4: Implement**
 
@@ -937,7 +937,7 @@ Match `SetupDiagnosticError`'s constructor signature to what `src/telemetry/setu
 
 Run `pnpm tsx -e "import('./src/providers/anthropic/claude-cli.ts').then(m => m.createLongLivedTokenWithClaudeCli().then(r => console.log(r ? 'captured' : 'null')))"` on this machine, complete the browser flow, and confirm `captured` prints and the Ink UI rendered normally. If the token is not captured, inspect what `claude setup-token` printed and adjust `TOKEN_PATTERN` / ANSI stripping; state the result in the commit body. Do not paste the token anywhere.
 
-- [ ] **Step 6: Run tests and lint** — `pnpm vitest run src/__tests__/claude-cli.test.ts && pnpm lint` — Expected: PASS.
+- [ ] **Step 6: Run tests and lint**: `pnpm vitest run src/__tests__/claude-cli.test.ts && pnpm lint`. Expected: PASS.
 
 - [ ] **Step 7: Commit**
 
@@ -992,7 +992,7 @@ export function accountToRecord(account: Account): AccountRecord;
 
 - [ ] **Step 1: Write the failing tests**
 
-`src/__tests__/account-flows.test.ts` — mock prompts and the CLI module, test the Claude flow's method handling and the re-auth record collection:
+`src/__tests__/account-flows.test.ts`: mock prompts and the CLI module, test the Claude flow's method handling and the re-auth record collection:
 
 ```ts
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -1059,7 +1059,7 @@ describe("collectReauthRecord", () => {
 });
 ```
 
-- [ ] **Step 2: Run to verify failure** — `pnpm vitest run src/__tests__/account-flows.test.ts` — Expected: FAIL, module not found.
+- [ ] **Step 2: Run to verify failure**: `pnpm vitest run src/__tests__/account-flows.test.ts`. Expected: FAIL, module not found.
 
 - [ ] **Step 3: Create `src/cli/account-flows.ts`**
 
@@ -1078,8 +1078,8 @@ const CLAUDE_METHOD_TELEMETRY: Record<ClaudeMethod, SetupMethod> = {
 
 function claudeMethodChoices(offer: "login" | "import" | "all"): Array<{ name: string; value: ClaudeMethod }> {
   const login: Array<{ name: string; value: ClaudeMethod }> = [
-    { name: "Sign in with the browser  (claude auth login — recommended)", value: "cli_login" },
-    { name: "Create a long-lived token (claude setup-token — does not change Claude Code's login)", value: "setup_token" },
+    { name: "Sign in with the browser  (claude auth login, recommended)", value: "cli_login" },
+    { name: "Create a long-lived token (claude setup-token, does not change Claude Code's login)", value: "setup_token" },
   ];
   const imports: Array<{ name: string; value: ClaudeMethod }> = [
     ...(isMacos() ? [{ name: "Extract automatically from macOS Keychain", value: "keychain" as const }] : []),
@@ -1114,7 +1114,7 @@ In `collectAnthropicAccount` (now taking `options: ClaudeFlowOptions` instead of
   if (method === "cli_login") {
     console.log(chalk.gray("\n  Handing the terminal to Claude Code. Sign in with the account you want to add.\n"));
     tokens = await loginWithClaudeCli({ email: options.email }, undefined);
-    console.log(chalk.green(`  ✓ Signed in — token ${redactToken(tokens.accessToken)}, expires ${formatExpiry(tokens.expiresAt)}`));
+    console.log(chalk.green(`  ✓ Signed in: token ${redactToken(tokens.accessToken)}, expires ${formatExpiry(tokens.expiresAt)}`));
     console.log(chalk.gray("  Note: Claude Code on this machine is now logged in as this account."));
   }
 
@@ -1174,7 +1174,7 @@ export async function collectReauthRecord(
   options: { longLived?: boolean } = {},
 ): Promise<{ record: AccountRecord; attempt: SetupAttempt } | null> {
   console.log(chalk.cyan(`\nRe-authenticating "${target.id}" (${target.provider === "openai_subscription" ? "openai" : "claude"})`
-    + (target.email ? ` — sign in as ${chalk.bold(target.email)}` : "") + "\n"));
+    + (target.email ? `: sign in as ${chalk.bold(target.email)}` : "") + "\n"));
   if (target.provider === "openai_subscription") {
     const { record, attempt } = await loginOpenAIAccount({ accountId: target.id, email: target.email });
     return { record, attempt };
@@ -1199,7 +1199,7 @@ export function accountToRecord(account: Account): AccountRecord {
 - `cmd-setup.ts`: delete the moved functions; `runSetupWizard` calls `collectClaudeAccount({ index: i + 1 + existingCount })`. Keep `printDone`, the banner, and the client-mode wizard.
 - `cmd-status.ts` `runAddAccountFlow`: `const { collectClaudeAccount } = await import("./account-flows.js"); const setup = await collectClaudeAccount({ index: 1 });` and post `accountToRecord(account)` spread with the existing fields (drop the hand-built body).
 - `cmd-accounts.ts` `add` action: `const { collectClaudeAccount } = await import("./account-flows.js");` in place of the `cmd-setup` import. Leave the command shape alone; Task 9 restructures it.
-- `src/__tests__/cmd-accounts-add-replace.test.ts`: change `vi.mock("../cli/cmd-setup.js", ...)` to `vi.mock("../cli/account-flows.js", () => ({ collectClaudeAccount: async () => ({ account: reauthed, attempt: {...} }), accountToRecord: (a) => ({ id: a.id, provider: "anthropic_subscription", accessToken: a.tokens.accessToken, refreshToken: a.tokens.refreshToken, expiresAt: a.tokens.expiresAt, scopes: a.tokens.scopes }) }))` — keep the rest of that test unchanged.
+- `src/__tests__/cmd-accounts-add-replace.test.ts`: change `vi.mock("../cli/cmd-setup.js", ...)` to `vi.mock("../cli/account-flows.js", () => ({ collectClaudeAccount: async () => ({ account: reauthed, attempt: {...} }), accountToRecord: (a) => ({ id: a.id, provider: "anthropic_subscription", accessToken: a.tokens.accessToken, refreshToken: a.tokens.refreshToken, expiresAt: a.tokens.expiresAt, scopes: a.tokens.scopes }) }))`. Keep the rest of that test unchanged.
 
 - [ ] **Step 5: Run tests and lint**
 
@@ -1314,7 +1314,7 @@ describe("resolveReauthTarget", () => {
 
 Update `src/__tests__/cmd-accounts-reauth.test.ts` expectations from `cc-router accounts add` / `login-openai` hints to `cc-router accounts reauth <id>`. Update `cmd-accounts-json.test.ts` to expect `tokenOnly: true` for a stored Anthropic account without a refresh token (add one fixture).
 
-- [ ] **Step 2: Run to verify failure** — `pnpm vitest run src/__tests__/cmd-accounts-verbs.test.ts src/__tests__/cmd-accounts-reauth.test.ts src/__tests__/cmd-accounts-json.test.ts` — Expected: FAIL.
+- [ ] **Step 2: Run to verify failure**: `pnpm vitest run src/__tests__/cmd-accounts-verbs.test.ts src/__tests__/cmd-accounts-reauth.test.ts src/__tests__/cmd-accounts-json.test.ts`. Expected: FAIL.
 
 - [ ] **Step 3: Implement the verbs**
 
@@ -1326,7 +1326,7 @@ export type ProviderArg = "claude" | "openai" | "grok";
 export function parseProviderArg(value: string | undefined): ProviderArg | undefined {
   if (value === undefined) return undefined;
   if (value === "claude" || value === "openai" || value === "grok") return value;
-  throw new Error(`Unknown provider "${value}" — use claude, openai or grok`);
+  throw new Error(`Unknown provider "${value}": use claude, openai or grok`);
 }
 
 async function chooseProvider(given: string | undefined): Promise<ProviderArg> {
@@ -1494,7 +1494,7 @@ Expected: PASS. `cmd-accounts-add-replace.test.ts` drives `accounts add`; it now
 
 - [ ] **Step 5: Manual check**
 
-`pnpm dev accounts login openai --email <your email>` — confirm the browser opens and note prefill results (closes Task 6 Step 4). `pnpm dev accounts reauth <a real id>` against the running proxy — confirm the email is printed and the replacement lands (`accounts list` shows healthy).
+`pnpm dev accounts login openai --email <your email>`: confirm the browser opens and note prefill results (closes Task 6 Step 4). `pnpm dev accounts reauth <a real id>` against the running proxy: confirm the email is printed and the replacement lands (`accounts list` shows healthy).
 
 - [ ] **Step 6: Commit**
 
@@ -1616,7 +1616,7 @@ For `accountsApi`, add to the existing accounts-api test file (or create one):
   });
 ```
 
-- [ ] **Step 2: Run to verify failure** — `pnpm vitest run src/__tests__/account-refresh.test.ts src/__tests__/accounts-api.test.ts` — Expected: FAIL.
+- [ ] **Step 2: Run to verify failure**: `pnpm vitest run src/__tests__/account-refresh.test.ts src/__tests__/accounts-api.test.ts`. Expected: FAIL.
 
 - [ ] **Step 3: Implement the runner**
 
@@ -1632,7 +1632,7 @@ export interface AccountRefreshHooks { /* as in Interfaces above */ }
 
 /**
  * One account's worth of `POST /cc-router/refresh`: token if due, usage, then
- * identity. Step failures are reported, never thrown — only an unexpected
+ * identity. Step failures are reported, never thrown. Only an unexpected
  * throw escapes so the route can answer 500. Single-flighted per id so a
  * second press joins the running pass instead of stacking a second fetch.
  */
@@ -1698,7 +1698,7 @@ In `src/proxy/server.ts`, next to the `/:id/reset-usage` route:
     if (!result) { res.status(404).json({ error: `Account "${id}" not found` }); return; }
     stats.addLog({
       ts: Date.now(), accountId: id, model: "-", type: "refresh",
-      details: `manual refresh ${id} — ${result.usageRefreshed ? "usage fresh" : "usage fetch failed"}${result.tokenRefreshed === false ? ", token refresh failed" : ""}`,
+      details: `manual refresh ${id}: ${result.usageRefreshed ? "usage fresh" : "usage fetch failed"}${result.tokenRefreshed === false ? ", token refresh failed" : ""}`,
     });
     res.json({ refresh: result });
   });
@@ -1760,7 +1760,7 @@ git commit -m "feat: add a per-account refresh endpoint and client"
 
 ---
 
-### Task 11: Dashboard — `l` re-auth intent, per-account `R`, token-only marker
+### Task 11: Dashboard · `l` re-auth intent, per-account `R`, token-only marker
 
 **Files:**
 - Modify: `src/ui/Dashboard.tsx`
@@ -1846,7 +1846,7 @@ Add to `dashboard-reload-key.test.ts`:
 
 Also add a rendering assertion in `dashboard-rendering.test.ts` (or the new file) that a health row with `tokenOnly: true` renders `token-only` in the accounts panel when selected.
 
-- [ ] **Step 2: Run to verify failure** — `pnpm vitest run src/__tests__/dashboard-reauth-key.test.ts src/__tests__/dashboard-reload-key.test.ts` — Expected: FAIL.
+- [ ] **Step 2: Run to verify failure**: `pnpm vitest run src/__tests__/dashboard-reauth-key.test.ts src/__tests__/dashboard-reload-key.test.ts`. Expected: FAIL.
 
 - [ ] **Step 3: Implement in `Dashboard.tsx`**
 
@@ -1873,7 +1873,7 @@ Per-account refresh callback (next to `doRefreshAll`):
         result.tokenRefreshed === false ? "token refresh failed" : "",
       ].filter(Boolean);
       showBanner(
-        `Refreshed ${result.id} — ${problems.length ? problems.join(", ") : "usage fresh"}`,
+        `Refreshed ${result.id}: ${problems.length ? problems.join(", ") : "usage fresh"}`,
         problems.length ? "yellow" : "green",
       );
     } catch (err) {
@@ -1900,7 +1900,7 @@ Inside the `focus === "accounts"` block, with the other account actions:
       if (input === "l") {
         if (!selectedAccount) return;
         if (isXaiAccount(selectedAccount)) {
-          showBanner("Grok credentials live in ~/.grok — run grok login, then cc-router accounts add grok", "yellow");
+          showBanner("Grok credentials live in ~/.grok. Run grok login, then cc-router accounts add grok", "yellow");
           return;
         }
         if (!onIntent) return;
@@ -2029,7 +2029,7 @@ cc-router accounts remove <id>  Remove a Claude, OpenAI or Grok account
 
 - [ ] **Step 2: Dashboard keybindings**
 
-In `docs/dashboard.md`: change the `R` row to "Reload usage and credentials for the selected account when ACCOUNTS is focused; otherwise reload every account, metadata and models"; add `| \`l\` | Re-authenticate the selected account (Claude or ChatGPT) — the dashboard hands over to the sign-in flow and returns afterwards |` to the ACCOUNTS table; add to the Grok paragraph that `l` explains `grok login` instead.
+In `docs/dashboard.md`: change the `R` row to "Reload usage and credentials for the selected account when ACCOUNTS is focused; otherwise reload every account, metadata and models"; add `| \`l\` | Re-authenticate the selected account (Claude or ChatGPT): the dashboard hands over to the sign-in flow and returns afterwards |` to the ACCOUNTS table; add to the Grok paragraph that `l` explains `grok login` instead.
 
 - [ ] **Step 3: OAuth tokens page**
 
@@ -2047,7 +2047,7 @@ login, so nothing breaks, but `claude` run directly will act as that account.
 The resulting token is valid for one year, has no refresh token and carries the
 `user:inference` scope only. Such an account routes normally, shows as
 `token-only`, gets no usage snapshot or identity metadata (rate limiting falls
-back to response headers), and needs a new sign-in when it expires — cc-router
+back to response headers), and needs a new sign-in when it expires. cc-router
 marks it `re-auth required` at that point.
 
 `cc-router accounts reauth <id>` looks up the account's provider and cached

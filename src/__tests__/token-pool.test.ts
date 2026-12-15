@@ -62,7 +62,7 @@ function addModelLimit(
   };
 }
 
-describe("TokenPool — round-robin", () => {
+describe("TokenPool: round-robin", () => {
   it("cycles through all healthy accounts in order", () => {
     const pool = new TokenPool([makeAccount("a"), makeAccount("b"), makeAccount("c")]);
     const ids = Array.from({ length: 4 }, () => pool.getNext().id);
@@ -92,7 +92,7 @@ describe("TokenPool — round-robin", () => {
   });
 });
 
-describe("TokenPool — request leases", () => {
+describe("TokenPool: request leases", () => {
   it("tracks a request until its lease is released exactly once", () => {
     const pool = new TokenPool([makeAccount("a")]);
     const lease = pool.acquireBest(new Map());
@@ -226,7 +226,7 @@ describe("TokenPool — request leases", () => {
   });
 });
 
-describe("TokenPool — timestamp cooldown", () => {
+describe("TokenPool: timestamp cooldown", () => {
   it("keeps an account unavailable until its timestamp cooldown expires", () => {
     let now = 1_000;
     const pool = new TokenPool(
@@ -480,7 +480,7 @@ describe("TokenPool: model overload holds", () => {
   });
 });
 
-describe("TokenPool — unhealthy accounts", () => {
+describe("TokenPool: unhealthy accounts", () => {
   it("skips unhealthy accounts", () => {
     const pool = new TokenPool([
       makeAccount("a", false),
@@ -502,7 +502,7 @@ describe("TokenPool — unhealthy accounts", () => {
   });
 });
 
-describe("TokenPool — busy accounts", () => {
+describe("TokenPool: busy accounts", () => {
   it("does not use legacy busy state as an eligibility signal", () => {
     const pool = new TokenPool([makeAccount("a", true, true), makeAccount("b")]);
     expect(pool.getNext().id).toBe("a");
@@ -525,7 +525,7 @@ describe("TokenPool — busy accounts", () => {
   });
 });
 
-describe("TokenPool — model-aware hard eligibility", () => {
+describe("TokenPool: model-aware hard eligibility", () => {
   const nowMs = 1_000_000;
   const futureReset = 1_100;
 
@@ -764,7 +764,7 @@ describe("TokenPool — model-aware hard eligibility", () => {
   });
 });
 
-describe("TokenPool — hard versus soft fallback", () => {
+describe("TokenPool: hard versus soft fallback", () => {
   const nowMs = 1_000_000;
 
   it("may bypass only user caps when hard capacity remains", () => {
@@ -907,7 +907,7 @@ describe("TokenPool — hard versus soft fallback", () => {
   });
 });
 
-describe("TokenPool — requested-model headroom ranking", () => {
+describe("TokenPool: requested-model headroom ranking", () => {
   const nowMs = 1_000_000;
 
   it("ranks by the worst applicable requested-model or global utilization", () => {
@@ -954,7 +954,7 @@ describe("TokenPool — requested-model headroom ranking", () => {
   });
 });
 
-describe("TokenPool — stats", () => {
+describe("TokenPool: stats", () => {
   it("getStats() returns one entry per account", () => {
     const pool = new TokenPool([makeAccount("a"), makeAccount("b")]);
     pool.getNext(); // trigger one request
@@ -1014,11 +1014,11 @@ describe("TokenPool — stats", () => {
   });
 });
 
-describe("TokenPool — mutation API", () => {
+describe("TokenPool: mutation API", () => {
   it("removeAccount mutates the original array in place (no reference desync)", () => {
     const accounts = [makeAccount("a"), makeAccount("b"), makeAccount("c")];
     const pool = new TokenPool(accounts);
-    // The refresh loop captures `accounts` by reference — the array must
+    // The refresh loop captures `accounts` by reference, so the array must
     // be mutated in place so the loop sees the removal.
     pool.removeAccount("b");
     expect(accounts).toHaveLength(2);
@@ -1080,7 +1080,7 @@ describe("TokenPool — mutation API", () => {
   });
 });
 
-describe("TokenPool — rate limit cooldown expiry", () => {
+describe("TokenPool: rate limit cooldown expiry", () => {
   it("auto-clears rate_limited status when the claimed reset window has passed", () => {
     const a = makeAccount("a");
     const pastSec = Math.floor(Date.now() / 1000) - 60;
@@ -1194,7 +1194,7 @@ describe("TokenPool — rate limit cooldown expiry", () => {
   });
 });
 
-describe("TokenPool — user cap window rollover", () => {
+describe("TokenPool: user cap window rollover", () => {
   it("returns a capped account to rotation when its window resets", () => {
     const a = makeAccount("a");
     a.sessionLimitPercent = 80;
@@ -1246,7 +1246,7 @@ describe("TokenPool — user cap window rollover", () => {
   });
 });
 
-describe("TokenPool — user caps", () => {
+describe("TokenPool: user caps", () => {
   it("skips disabled accounts", () => {
     const a = makeAccount("a");
     a.enabled = false;

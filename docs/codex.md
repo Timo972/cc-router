@@ -6,7 +6,7 @@ the same local router Claude Code uses for Claude subscriptions.
 
 Sticky sessions pin each Codex conversation to one account for prompt-cache
 locality, and load- and headroom-aware selection spreads new sessions across
-available capacity — the same model as the Claude route, described in
+available capacity, the same model as the Claude route, described in
 [Session routing](session-routing.md). Usage is tracked from response headers:
 account-level 5-hour and 7-day windows, dynamically discovered model-scoped
 metered buckets, credits and plan. The user caps `sessionLimitPercent` and
@@ -23,7 +23,7 @@ a one-time code, you approve the login in your browser, and CC-Router saves the
 resulting account record.
 
 Device-code login is the supported path. Manual entry is also available for
-debugging — it prompts for the access token, refresh token, expiry timestamp and
+debugging: it prompts for the access token, refresh token, expiry timestamp and
 scopes, validates the record shape, and saves it without touching Claude
 accounts:
 
@@ -120,9 +120,9 @@ A model's provider prefix decides its upstream:
 | anything else with no prefix | Claude subscription route |
 
 The unprefixed `gpt-*` rule exists for clients that do not speak this convention.
-Codex CLI writes the bare slug from its own registry — either
+Codex CLI writes the bare slug from its own registry (either
 `model = "gpt-5.6-sol"` in `~/.codex/config.toml` or whatever its `/model` picker
-selects — so those names arrive without a prefix and would otherwise be routed to
+selects), so those names arrive without a prefix and would otherwise be routed to
 Claude, where `/v1/responses` answers `501`. Configured `openAIAliases` apply to
 the bare form too.
 

@@ -336,7 +336,7 @@ describe("runtime-aware account add", () => {
 
   it("re-authenticates an existing account through the running proxy instead of losing the token", async () => {
     // The live add used to reject a known id, and the CLI rethrew before it
-    // wrote anything — discarding the refresh token the OAuth login had just
+    // wrote anything, discarding the refresh token the OAuth login had just
     // minted. Replacement has to be requested for that to be recoverable.
     const tryAddLive = vi.fn(async () => true);
     const addStored = vi.fn();
@@ -518,7 +518,7 @@ describe("tryRenameAccountOnRunningProxy", () => {
 
   it("throws when the proxy answers 200 but silently kept the old id", async () => {
     // A daemon from before rename support validates unknown fields away and
-    // reports success without doing anything — that must not be reported as
+    // reports success without doing anything. That must not be reported as
     // a completed rename.
     await expect(tryRenameAccountOnRunningProxy("a", "b", {
       fetch: vi.fn(async () => new Response(

@@ -63,7 +63,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     context?: RouteContext,
   ): AccountLease<OpenAIAccount> {
     if (this.accounts.length === 0) {
-      throw new EmptyPoolError("OpenAI token pool is empty — add an account first");
+      throw new EmptyPoolError("OpenAI token pool is empty. Add an account first");
     }
 
     this.sweepExpiredCooldowns();
@@ -168,7 +168,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
    * `x-codex-active-limit` value an upstream 429 reports creates an entry that
    * can live for up to the trust horizon, so without a cap a buggy (or
    * hostile) upstream cycling fresh ids would grow this map with request
-   * volume — the bucket snapshots and model mappings are already capped, this
+   * volume. The bucket snapshots and model mappings are already capped, this
    * was the one unbounded piece of per-account state.
    *
    * Expired entries go first since they no longer block anything. If that is
@@ -235,7 +235,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
   }
 
   /**
-   * The account-wide (global-scope) cooldown expiry only — never a
+   * The account-wide (global-scope) cooldown expiry only, never a
    * bucket-scoped one. A niche model bucket's cooldown must not make the
    * whole account appear busy, and a long global cooldown must not be
    * reported as "recovering soon" just because some unrelated bucket
@@ -254,7 +254,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     const now = this.now();
     for (const account of this.accounts) {
       // Read cooldown retention before clearExpiredCooldownState (below)
-      // deletes any bucketUntil entry that just expired — a bucket must stay
+      // deletes any bucketUntil entry that just expired: a bucket must stay
       // retained through this exact sweep for as long as its cooldown is
       // still live at `now`, not react to the expiry the same call is about
       // to perform.
@@ -285,7 +285,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
 
   /**
    * Change an account's id in place. The in-flight counter is keyed by id and
-   * must move with it — an open lease's release() re-reads `account.id`, so
+   * must move with it: an open lease's release() re-reads `account.id`, so
    * after a rename it decrements the NEW key, which would otherwise never
    * have been incremented. Cooldowns are keyed by the account object and
    * follow the rename untouched. Returns the renamed account, or null if the
@@ -337,7 +337,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     let hasIndefiniteBlocker = false;
     // Two separate questions. `blocked` decides whether this account can take
     // the request at all; `rateLimited` decides what a caller is told when no
-    // account can. Every blocker answers the first — only a spent quota
+    // account can. Every blocker answers the first. Only a spent quota
     // answers the second, because only that is something the caller can wait
     // out, and only that carries a `Retry-After` worth honouring.
     let blocked = false;

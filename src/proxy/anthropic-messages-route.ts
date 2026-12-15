@@ -53,8 +53,8 @@ const OAUTH_BETA = "oauth-2025-04-20";
 /**
  * CRITICAL: api.anthropic.com requires the "oauth-2025-04-20" beta flag to
  * accept OAuth tokens (sk-ant-oat01-*). Without it the request is rejected
- * with "OAuth authentication is currently not supported." APPEND — do NOT
- * replace — so existing betas (tools, computer-use, etc.) are preserved.
+ * with "OAuth authentication is currently not supported." APPEND (do NOT
+ * replace), so existing betas (tools, computer-use, etc.) are preserved.
  */
 export function withOAuthBeta(existing: unknown): string {
   const betas = existing === undefined || existing === null || existing === ""
@@ -66,10 +66,10 @@ export function withOAuthBeta(existing: unknown): string {
 
 export interface AnthropicMessagesRouteOptions {
   usageRuntime?: UsageRuntime;
-  /** Upstream base URL — https://api.anthropic.com or a LiteLLM endpoint. */
+  /** Upstream base URL: https://api.anthropic.com or a LiteLLM endpoint. */
   target: string;
   /** Applies only until upstream response headers arrive, exactly like the
-   *  generic /v1 proxy's `proxyTimeout` — a started stream is never cut. */
+   *  generic /v1 proxy's `proxyTimeout`. A started stream is never cut. */
   timeoutMs: number;
   pool: TokenPool;
   sessionRouter: SessionRouter;
@@ -79,7 +79,7 @@ export interface AnthropicMessagesRouteOptions {
   onRefreshFailure(account: Account): void;
   onEmptyPool?: AnthropicRoutingMiddlewareOptions["onEmptyPool"];
   onNoEligibleAccount?: AnthropicRoutingMiddlewareOptions["onNoEligibleAccount"];
-  /** A relayed upstream 401 means the token is stale — lets the caller kick
+  /** A relayed upstream 401 means the token is stale. This lets the caller kick
    *  off a background refresh so the NEXT request succeeds. */
   onUpstream401?: (account: Account) => void;
   /** After a 429's cooldown bookkeeping: lets the caller refresh usage in the
@@ -87,7 +87,7 @@ export interface AnthropicMessagesRouteOptions {
   onRateLimited?: (route: RoutedAccountLease, ambiguousCooldownToken: number | undefined) => void;
   recordActivity?: (entry: LogEntry) => void;
   /** Upstream attempts per client request (default 3). `1` disables
-   *  router-side failover/retry entirely — the `autoFailover: false`
+   *  router-side failover/retry entirely. The `autoFailover: false`
    *  config opt-out is wired through here. */
   maxAttempts?: number;
   /** Delay before re-sending to the SAME account (test override). */
@@ -141,7 +141,7 @@ interface ForwardedAttempt {
 
 /**
  * URL.hostname keeps the brackets on an IPv6 literal ("[::1]"), but
- * node:http's host option expects them stripped — a bracketed value is
+ * node:http's host option expects them stripped: a bracketed value is
  * treated as a DNS name and fails with ENOTFOUND. The Host *header* is
  * unaffected: it is built from URL.host, where the brackets belong.
  */
@@ -178,7 +178,7 @@ function forwardAttempt(opts: {
       // The pre-response timeout must never cut a stream that has started.
       upstreamRequest.setTimeout(0);
       // The response may be HELD unconsumed while a retry decision resolves
-      // (re-acquire, token refresh) — a socket error in that window must not
+      // (re-acquire, token refresh). A socket error in that window must not
       // become an unhandled 'error' crash. The relay adds its own handler on
       // top of this guard when the response is actually sent to the client.
       upstream.on("error", () => {});
@@ -223,8 +223,8 @@ function relayUpstreamResponse(
   for (const [key, value] of Object.entries(upstream.headers)) {
     if (value !== undefined) res.setHeader(key, value);
   }
-  // A mid-body upstream failure cannot be recovered into a valid response —
-  // tear the client connection down rather than ending it cleanly, so the
+  // A mid-body upstream failure cannot be recovered into a valid response.
+  // Tear the client connection down rather than ending it cleanly, so the
   // client sees a broken transfer instead of a silently truncated body.
   upstream.once("error", () => {
     // Recorded before the downstream teardown, which would otherwise look
@@ -241,7 +241,7 @@ function relayUpstreamResponse(
  * the pool would hand a brand-new request (a different one after a 429's
  * cooldown, the same one after a plain 5xx), bounded by the shared attempt
  * budget. When nothing is eligible the failed upstream response is relayed
- * unchanged — the pass-through contract this route inherits is the fallback,
+ * unchanged. The pass-through contract this route inherits is the fallback,
  * not the default. Streaming stays byte-transparent; the route never
  * synthesizes or transforms response bytes.
  */
@@ -257,7 +257,7 @@ export function mountAnthropicMessagesRoute(
   const retryRefreshTimeoutMs = opts.retryRefreshTimeoutMs ?? RETRY_REFRESH_TIMEOUT_MS;
 
   // Only requests whose raw body was buffered by the cross-provider dispatch
-  // can be retried (and re-sent at all) — anything else falls through to the
+  // can be retried (and re-sent at all). Anything else falls through to the
   // generic /v1 proxy exactly as before this route existed.
   const requireBufferedBody: RequestHandler = (req, _res, next) => {
     if (!req._ccRawBody) {
@@ -372,7 +372,7 @@ export function mountAnthropicMessagesRoute(
         finishUsageAttempt(entry, false);
         release();
         // A hung-up client rejects this await through the abort above. That
-        // is a cancellation, not an upstream failure — there is no client
+        // is a cancellation, not an upstream failure: there is no client
         // left to receive a 502, and the generic proxy does not log client
         // resets either.
         if (clientGone.signal.aborted || res.writableEnded) {
@@ -404,7 +404,7 @@ export function mountAnthropicMessagesRoute(
         });
         if (!res.headersSent) {
           // Match Anthropic's error response format so Claude Code handles it
-          // gracefully — same shape the generic proxy's error handler sends.
+          // gracefully (same shape the generic proxy's error handler sends).
           res.status(502).json({
             type: "error",
             error: { type: "proxy_error", message },
@@ -423,8 +423,8 @@ export function mountAnthropicMessagesRoute(
           durationMs: now() - attemptStartedAt,
         });
       }
-      // Routing state changes implied by the failure — cooldowns and sticky
-      // binding invalidation — run before any retry decision, so the
+      // Routing state changes implied by the failure (cooldowns and sticky
+      // binding invalidation) run before any retry decision, so the
       // re-acquisition below already sees the failed account excluded.
       const failureRouting = applyUpstreamFailureRoutingDetailed(
         status,
@@ -456,14 +456,14 @@ export function mountAnthropicMessagesRoute(
         account.errorCount++;
         entry.type = "error";
         entry.details = routeFailureDetails(route, "token-invalid");
-        logError(account.id, 401, "Token invalid — scheduling background refresh");
+        logError(account.id, 401, "Token invalid, scheduling background refresh");
         opts.onUpstream401?.(account);
       } else if (status === 429) {
         stats.totalErrors++;
         account.errorCount++;
         entry.type = "error";
         entry.details = routeFailureDetails(route, "rate-limited", failureRouting.limitingScope);
-        logError(account.id, 429, `Rate limited — cooldown ${failureRouting.cooldownSeconds ?? 60}s`);
+        logError(account.id, 429, `Rate limited, cooldown ${failureRouting.cooldownSeconds ?? 60}s`);
         // Lets the caller refresh usage in the background and narrow only
         // ambiguity-owned global state when fresh usage proves a
         // requested-model exhaustion.
@@ -475,7 +475,7 @@ export function mountAnthropicMessagesRoute(
         account.errorCount++;
         entry.type = "error";
         entry.details = routeFailureDetails(route, "service-overloaded");
-        logError(account.id, 529, "Service overloaded — cooldown 30s");
+        logError(account.id, 529, "Service overloaded, cooldown 30s");
       } else if (status >= 500) {
         // A plain 5xx takes no cooldown: it says nothing about the account's
         // capacity and can even be request-specific, so cooling the account
@@ -487,7 +487,7 @@ export function mountAnthropicMessagesRoute(
         logError(account.id, status, "Upstream server error");
       }
 
-      // Capture rate limit utilization from response headers — failed
+      // Capture rate limit utilization from response headers. Failed
       // attempts carry them too.
       applyRateLimitHeaders(account, upstream.headers);
 
@@ -505,7 +505,7 @@ export function mountAnthropicMessagesRoute(
           next = acquireRequestRoute(sessionHeader, res, opts.sessionRouter, context);
           entryFor(next.route);
         } catch (error) {
-          // Nothing eligible to fail over to — pass the failure through.
+          // Nothing eligible to fail over to. Pass the failure through.
           // Only routing-level rejections are expected here; anything else is
           // a bug worth a log line, though pass-through stays the safe outcome.
           if (!(error instanceof NoEligibleAccountError) && !(error instanceof EmptyPoolError)) {
@@ -620,14 +620,14 @@ export function mountAnthropicMessagesRoute(
       }
 
       // The client may have left while the response headers (or the retry
-      // decision) were in flight — the abort listener has already torn the
+      // decision) were in flight: the abort listener has already torn the
       // upstream request down, so there is nothing to relay and no reader to
       // relay it to. The attempt's bookkeeping above still stands; only a
       // response that upstream itself answered cleanly gets the cancellation
       // marker, mirroring the OpenAI ingress.
       // The final attempt's entry describes the whole client request: it
       // starts at the request and spans every attempt (and retry delay),
-      // exactly like the OpenAI ingress — so ts + durationMs always equals
+      // exactly like the OpenAI ingress, so ts + durationMs always equals
       // the moment the entry was finalized. Failed :will-retry entries keep
       // their own per-attempt window.
       entry.ts = startedAt;
@@ -645,7 +645,7 @@ export function mountAnthropicMessagesRoute(
         return;
       }
 
-      // The held response can die while a retry decision is pending — its
+      // The held response can die while a retry decision is pending: its
       // socket erroring during the failover account's token refresh is the
       // concrete case. The forward-time error guard keeps that from crashing
       // the daemon, but a destroyed body can no longer be relayed: piping it
@@ -675,8 +675,8 @@ export function mountAnthropicMessagesRoute(
 
       // ── Final: relay this response byte-transparently ─────────────────────
       // The entry is recorded now (headers time) and mutated in place by the
-      // usage capture; the dashboard picks the values up on its next poll —
-      // same contract as the generic proxy path.
+      // usage capture; the dashboard picks the values up on its next poll
+      // (same contract as the generic proxy path).
       recordActivity(entry);
       const outcome: Outcome = status === 429 ? "rate_limited"
         : status >= 400 ? "upstream_error"

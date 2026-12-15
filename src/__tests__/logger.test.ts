@@ -27,7 +27,7 @@ describe("ts() timestamp prefix", () => {
 
     expect(spy).toHaveBeenCalledOnce();
     const line = String(spy.mock.calls[0][0]);
-    // e.g. "[2026-08-24 12:03:56]" — date + time, space-separated, no "T".
+    // e.g. "[2026-08-24 12:03:56]": date + time, space-separated, no "T".
     expect(line).toMatch(/^\[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\]/);
   });
 });

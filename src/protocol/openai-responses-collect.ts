@@ -20,8 +20,8 @@ function upstreamError(message: string): CollectedCodexResponse {
  *
  * `response.completed` is the ordinary success terminal event.
  * `response.incomplete` is also terminal: Codex/OpenAI emit it when
- * generation stops without completing — most commonly hitting
- * `max_output_tokens`, or a content filter — but the event still carries a
+ * generation stops without completing (most commonly hitting
+ * `max_output_tokens`, or a content filter), but the event still carries a
  * full response object with `usage` and `incomplete_details.reason`. It is a
  * *result* to relay, not an error, so it belongs here rather than alongside
  * `response.failed`.
@@ -38,14 +38,14 @@ const TERMINAL_RESPONSE_EVENT_TYPES: ReadonlySet<string> = new Set([
 /**
  * Returns the `.response` payload carried by a terminal Responses SSE event
  * (`response.completed` or `response.incomplete`), or `undefined` for any
- * other event — including `response.failed`/`error`, which are failures and
+ * other event, including `response.failed`/`error`, which are failures and
  * carry no usable response to return. Shared by every ingress that needs to
  * recognize "the stream produced a result", so that notion cannot drift
  * apart between the `/v1/responses` and `/v1/messages` paths.
  *
  * The event type alone does not make a result: it has to carry an actual
  * response object. Upstream can emit `{"type":"response.incomplete",
- * "response":null}` — or a string, a number, an array — and every consumer
+ * "response":null}` (or a string, a number, an array), and every consumer
  * here asks whether the payload is `undefined`, so anything else would count
  * as a terminal success. That would hand a `200` with a `null` body to a
  * non-streaming caller and mark an observed stream complete, which is exactly
@@ -55,8 +55,8 @@ const TERMINAL_RESPONSE_EVENT_TYPES: ReadonlySet<string> = new Set([
  * `{}` is the same problem wearing an object's clothes: it satisfies a bare
  * typeof check and then produces a `200` whose body is `{}`, or an empty
  * assistant turn on the Messages path. `id` is the field that separates a
- * Responses object from an empty husk — upstream stamps it from
- * `response.created` onward — so requiring it is what makes "is this an
+ * Responses object from an empty husk (upstream stamps it from
+ * `response.created` onward), so requiring it is what makes "is this an
  * object" mean "is this a response".
  */
 export function terminalResponsePayload(event: unknown): unknown {
@@ -76,14 +76,14 @@ export function terminalResponsePayload(event: unknown): unknown {
  * Collapse the Codex backend's forced SSE stream into a single Responses
  * object for callers that did not ask to stream. The backend's terminal
  * `response.completed` or `response.incomplete` payload is returned
- * verbatim, preserving tool calls, reasoning, and usage — including for a
+ * verbatim, preserving tool calls, reasoning, and usage, including for a
  * response that stopped early (e.g. hitting the output-token ceiling), which
  * is a usable partial answer, not a transport failure.
  */
 export async function collectCodexResponseStream(
   upstream: globalThis.Response,
   /** Invoked the moment upstream announces a failure, so the caller keeps that
-   *  verdict even when the read is later cut short — the catch below turns any
+   *  verdict even when the read is later cut short: the catch below turns any
    *  such interruption into a generic "malformed stream" and would otherwise
    *  bury it. */
   onUpstreamFailure?: () => void,
@@ -166,7 +166,7 @@ function usageNumber(value: unknown): number {
 
 /**
  * Extract usage totals from a response-shaped object (i.e. something with a
- * `.usage` field directly — the Responses `response.completed`/
+ * `.usage` field directly: the Responses `response.completed`/
  * `response.incomplete` payload, or an object wrapping one). Shared by every
  * ingress that needs to report Codex token usage from a fully-materialized
  * body.
@@ -183,9 +183,9 @@ export function usageFromResponseBody(body: unknown): CodexUsageTotals | undefin
 }
 
 /**
- * Extract usage totals from a terminal Responses SSE event —
- * `response.completed` or `response.incomplete`, see
- * `TERMINAL_RESPONSE_EVENT_TYPES` above — or `undefined` for any other
+ * Extract usage totals from a terminal Responses SSE event
+ * (`response.completed` or `response.incomplete`, see
+ * `TERMINAL_RESPONSE_EVENT_TYPES` above), or `undefined` for any other
  * event. Single definition shared by every streaming ingress so
  * `/v1/responses` and `/v1/messages` can never report different token totals
  * for the same stream.
@@ -197,9 +197,9 @@ export function usageFromTerminalEvent(event: unknown): CodexUsageTotals | undef
 /**
  * Passive usage reader for the byte-transparent streaming path: it only
  * observes chunks that are already being piped downstream unchanged. It also
- * watches for a `response.failed`/`error` event — the same terminal-failure
+ * watches for a `response.failed`/`error` event (the same terminal-failure
  * signal `collectCodexResponseStream` above already detects for the
- * non-streaming path — so a stream that upstream answered with `200` but
+ * non-streaming path), so a stream that upstream answered with `200` but
  * ended in failure can still be reported (for stats/activity only) as the
  * failure it was, without altering a single byte written to the client.
  */
@@ -209,7 +209,7 @@ export function createCodexUsageObserver(onResponse?: (body: unknown) => void, c
   /** The failure message observed via `response.failed`/`error`, or a
    *  synthetic one if the stream ended without ever observing a valid
    *  terminal response event (`response.completed`/`response.incomplete`).
-   *  Only meaningful after `finish()` has been called — earlier chunks may
+   *  Only meaningful after `finish()` has been called. Earlier chunks may
    *  not yet have carried the terminal event. */
   failure(): string | undefined;
   /** Only the failure upstream stated outright (`response.failed`/`error`),
@@ -246,7 +246,7 @@ export function createCodexUsageObserver(onResponse?: (body: unknown) => void, c
     push(chunk: Uint8Array): void {
       // Best-effort: a malformed SSE frame from upstream must never throw
       // here. This observer only watches bytes that are already being
-      // relayed to the client verbatim — a parse failure just means that one
+      // relayed to the client verbatim: a parse failure just means that one
       // frame goes uncaptured, never that the response breaks. Tolerant
       // parsing keeps the rest of the chunk's valid events.
       try {
@@ -259,7 +259,7 @@ export function createCodexUsageObserver(onResponse?: (body: unknown) => void, c
         remainder = parsed.remainder;
         parsed.events.forEach(applyEvent);
       } catch {
-        // swallow — passive observer, see comment above
+        // swallow: passive observer, see comment above
       }
     },
     finish(): CodexUsageTotals | undefined {
@@ -273,7 +273,7 @@ export function createCodexUsageObserver(onResponse?: (body: unknown) => void, c
           parseSseLines(remainder + tail + "\n", { tolerant: true }).events.forEach(applyEvent);
         }
       } catch {
-        // swallow — passive observer, see comment above
+        // swallow: passive observer, see comment above
       }
       remainder = "";
       return totals;
@@ -283,7 +283,7 @@ export function createCodexUsageObserver(onResponse?: (body: unknown) => void, c
       // also means a malformed *terminal* response event (`response.completed`
       // or `response.incomplete`) frame vanishes silently. Without an
       // observed terminal event the stream never actually produced a result,
-      // so — mirroring collectCodexResponseStream's non-streaming check —
+      // so, mirroring collectCodexResponseStream's non-streaming check,
       // that is reported as a failure too, unless an explicit
       // response.failed/error already said more about what went wrong.
       return failure ?? (completed ? undefined : "Upstream stream ended before any terminal response event");

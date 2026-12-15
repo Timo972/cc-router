@@ -161,7 +161,7 @@ export function registerClient(program: Command): void {
         console.error(chalk.gray("  Make sure the server is running and accessible.\n"));
         process.exit(1);
       }
-      console.log(chalk.green(`✓ Connected — ${test.data?.accounts?.length ?? "?"} accounts on server\n`));
+      console.log(chalk.green(`✓ Connected: ${test.data?.accounts?.length ?? "?"} accounts on server\n`));
 
       // 4. Save client config
       const clientCfg: ClientConfig = { remoteUrl: url };
@@ -325,7 +325,7 @@ export function registerClient(program: Command): void {
       console.log(`  Claude:   ${claude.baseUrl ? chalk.green(claude.baseUrl) : chalk.red("not configured")}`);
 
       if (!test.ok) {
-        console.log(`  Server:   ${chalk.red("unreachable")} — ${test.error}`);
+        console.log(`  Server:   ${chalk.red("unreachable")} (${test.error})`);
         console.log(chalk.gray("\n  The remote proxy isn't responding. Your requests may be failing."));
         console.log();
         return;
@@ -399,17 +399,17 @@ export function registerClient(program: Command): void {
         if (isMacos()) {
           const extStatus = await getNetworkExtensionStatus();
           if (extStatus === "waiting") {
-            console.log(chalk.red("    ⚠  Network Extension NOT approved — interceptor won't capture traffic!"));
+            console.log(chalk.red("    ⚠  Network Extension NOT approved: interceptor won't capture traffic!"));
             console.log(chalk.gray("    Fix: System Settings → General → Login Items & Extensions → Network Extensions"));
           } else if (extStatus === "not_installed") {
-            console.log(chalk.yellow("    ⚠  Network Extension not installed — will be triggered on first start"));
+            console.log(chalk.yellow("    ⚠  Network Extension not installed (will be triggered on first start)"));
           } else if (extStatus === "enabled") {
             console.log(`    ${chalk.green("✓")} ${chalk.gray("Network Extension: enabled")}`);
           }
         }
         console.log(chalk.gray("    Scope: /v1/messages + /v1/models  (normal chat NOT routed)"));
       } else {
-        console.log(`    ${chalk.gray("not configured — enable with: cc-router client connect --desktop")}`);
+        console.log(`    ${chalk.gray("not configured (enable with: cc-router client connect --desktop)")}`);
       }
 
       console.log();
@@ -543,19 +543,19 @@ function printCodexTokenReminder(hasSecret: boolean): void {
 
 /**
  * Printed before asking the user whether to enable Desktop interception.
- * The copy is deliberately explicit about WHAT works and WHAT doesn't — users
+ * The copy is deliberately explicit about WHAT works and WHAT doesn't. Users
  * who expect the normal chat to go through CC-Router will hit confusion fast,
  * and we can head it off here by framing this as a "Cowork / Agent mode" feature.
  */
 export function printDesktopSupportExplainer(): void {
-  console.log(chalk.bold.cyan("\n  🖥  Claude Desktop — what CC-Router can route\n"));
+  console.log(chalk.bold.cyan("\n  🖥  Claude Desktop: what CC-Router can route\n"));
   console.log(
     "  Claude Desktop does NOT expose ANTHROPIC_BASE_URL, so CC-Router uses\n" +
     "  mitmproxy to selectively intercept only the traffic it can handle:\n"
   );
-  console.log(chalk.green("  ✓ Cowork / Agent mode       ") + chalk.gray("— /v1/messages (this is what gets routed)"));
-  console.log(chalk.green("  ✓ Claude Code inside Desktop") + chalk.gray("— /v1/messages (same as CLI)"));
-  console.log(chalk.red("  ✗ Normal chat               ") + chalk.gray("— goes to claude.ai webview, NOT redirectable"));
+  console.log(chalk.green("  ✓ Cowork / Agent mode:        ") + chalk.gray("/v1/messages (this is what gets routed)"));
+  console.log(chalk.green("  ✓ Claude Code inside Desktop: ") + chalk.gray("/v1/messages (same as CLI)"));
+  console.log(chalk.red("  ✗ Normal chat:                ") + chalk.gray("goes to claude.ai webview, NOT redirectable"));
   console.log();
   console.log(chalk.gray(
     "  TL;DR: Your LLM-heavy workflows (Cowork, agent tasks, in-Desktop\n" +
@@ -567,12 +567,12 @@ export function printDesktopSupportExplainer(): void {
 
 /**
  * Prints the macOS Network Extension approval walkthrough.
- * This is the #1 gotcha — mitmdump starts silently but captures nothing
+ * This is the #1 gotcha: mitmdump starts silently but captures nothing
  * until the user flips the toggle in System Settings.
  */
 export function printNetworkExtensionInstructions(): void {
   if (!isMacos()) return;
-  console.log(chalk.bold.yellow("\n  ⚠  IMPORTANT — macOS Network Extension approval\n"));
+  console.log(chalk.bold.yellow("\n  ⚠  IMPORTANT: macOS Network Extension approval\n"));
   console.log("  The first time mitmproxy runs in local mode, macOS installs a");
   console.log("  Network Extension (" + chalk.cyan("Mitmproxy Redirector") + ") that must be approved");
   console.log("  manually. " + chalk.red("Without this step, mitmproxy captures ZERO traffic.") + "\n");
@@ -653,7 +653,7 @@ async function setupDesktopInterception(target: string, secret?: string): Promis
   writeAddonScript(target, secret);
   console.log(chalk.green("✓ Redirect addon configured"));
 
-  // 5. macOS Network Extension — THIS is the step people miss
+  // 5. macOS Network Extension (THIS is the step people miss)
   if (isMacos()) {
     printNetworkExtensionInstructions();
 
@@ -662,9 +662,9 @@ async function setupDesktopInterception(target: string, secret?: string): Promis
 
     if (status === "not_installed") {
       console.log(chalk.gray(
-        "  The Network Extension hasn't been installed yet — it'll be triggered\n" +
+        "  The Network Extension hasn't been installed yet. It'll be triggered\n" +
         "  automatically the first time you run `cc-router client start-desktop`.\n" +
-        "  macOS will show a popup — approve it and follow the steps above.\n"
+        "  macOS will show a popup. Approve it and follow the steps above.\n"
       ));
     } else if (status === "waiting") {
       console.log(chalk.red("  ⚠  Network Extension is installed but NOT yet approved.\n"));
@@ -686,7 +686,7 @@ async function setupDesktopInterception(target: string, secret?: string): Promis
         }
       }
     } else if (status === "enabled") {
-      console.log(chalk.green("  ✓ Network Extension is already enabled — you're all set"));
+      console.log(chalk.green("  ✓ Network Extension is already enabled. You're all set"));
     }
   }
 

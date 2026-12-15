@@ -135,7 +135,7 @@ export function registerConfigure(program: Command): void {
         const { baseUrl } = readClaudeProxySettings();
         writeClaudeSettings(parseInt(opts.port, 10), baseUrl);
         console.log(chalk.green("✓ Proxy password set."));
-        console.log("  " + chalk.bold.yellow("Save this — it will not be shown again:"));
+        console.log("  " + chalk.bold.yellow("Save this. It will not be shown again:"));
         console.log("  " + chalk.bold(secret));
         console.log(chalk.gray("  Restart cc-router for the change to take effect."));
         return;

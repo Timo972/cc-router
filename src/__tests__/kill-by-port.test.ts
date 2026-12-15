@@ -104,7 +104,7 @@ describe("listListeningPids", () => {
       const { listListeningPids } = await import("../daemon/launcher.js");
 
       // A child process owns the listener; this test process connects to it
-      // as a client — exactly the shape of `cc-router stop` after its own
+      // as a client, exactly the shape of `cc-router stop` after its own
       // health-check fetch left a keep-alive socket open. Killing by port
       // must target the daemon, not the CLI (or any other connected client,
       // e.g. a live Claude Code / Codex session).

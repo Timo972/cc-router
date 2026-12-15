@@ -19,8 +19,8 @@ describe("parseModelRef", () => {
   });
 
   it("routes unprefixed gpt-* models to OpenAI without a prefix", () => {
-    // Codex writes the bare slug from its own registry — `model = "gpt-5.6-sol"`
-    // in config.toml, or whatever its /model picker selects. Sending that to
+    // Codex writes the bare slug from its own registry (`model = "gpt-5.6-sol"`
+    // in config.toml, or whatever its /model picker selects). Sending that to
     // the Anthropic path produced a 501 from the Responses ingress, and no
     // configuration could redirect it: `openAIAliases` is only consulted for
     // already-prefixed names.

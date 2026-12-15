@@ -27,15 +27,15 @@ const POLL_INTERVAL_MS = 2_000;
 const REFRESH_ALL_BANNER_MS = 120_000;
 /** Grok's plan/code-access rarely change; refresh far slower than the 2s poll. */
 const GROK_SUBSCRIPTION_INTERVAL_MS = 60_000;
-/** Most activity rows the dashboard will show — the list shrinks below this
+/** Most activity rows the dashboard will show. The list shrinks below this
  *  (down to MIN_LOG_VISIBLE) when the terminal is too short for the full
  *  frame. Ink can only erase as many lines as the viewport holds, so a frame
- *  taller than the terminal makes every poll re-append it — scrolling the
+ *  taller than the terminal makes every poll re-append it, scrolling the
  *  header and OPERATIONS panel permanently out of view. */
 const LOG_VISIBLE = 20;
 const MIN_LOG_VISIBLE = 3;
 /** The model window may shrink to a single row: it follows its selection, so
- *  one visible row IS the selected row — while a larger minimum rendered
+ *  one visible row IS the selected row, while a larger minimum rendered
  *  rows below the clip that the selection could land on invisibly. */
 const MIN_MODELS_VISIBLE = 1;
 const MODEL_VISIBLE_ROWS = 16;
@@ -119,7 +119,7 @@ interface AccountStat {
   modelCooldowns?: Array<{ modelFamily: string; untilMs: number }>;
   codexRateLimits?: CodexRateLimitsView;
   credentialsPendingWrite?: boolean;
-  /** No refresh token on disk — the session ends when this token expires. */
+  /** No refresh token on disk: the session ends when this token expires. */
   tokenOnly?: boolean;
   xai?: { tier?: number; subscriptionTier?: string; hasCodeAccess?: boolean };
 }
@@ -245,7 +245,7 @@ type CodexWindow = { utilization: number; resetAt: number; windowMinutes: number
  *
  * Codex sends absent windows as all-zero placeholders rather than omitting the
  * field, so a truthiness check treats "no such window" as a window with no
- * duration — which then renders under a guessed label.
+ * duration, which then renders under a guessed label.
  */
 function hasWindow(window: CodexWindow | undefined): window is CodexWindow {
   return window !== undefined && window.windowMinutes > 0;
@@ -262,7 +262,7 @@ export interface CodexDefaultWindow {
 /**
  * The default (`codex`) bucket's windows, each labelled from its own duration.
  *
- * These used to be read positionally — `primary` as the 5h window, `secondary`
+ * These used to be read positionally: `primary` as the 5h window, `secondary`
  * as the weekly one. Codex reports the weekly window in `primary` and leaves
  * `secondary` empty, so an account at 100% of its weekly quota displayed as
  * "5h 100%" beside a "weekly 0%" bar that was really the empty slot. The reset
@@ -302,7 +302,7 @@ export function getCodexCapacityRows(
     const cooling = bucket.cooldownUntilMs > now;
     const windows: Array<{ label: string; utilization: number; resetAt: number }> = [];
     // A zero-width window is Codex's placeholder for "this bucket has no such
-    // window", not a real one — it arrives as an all-zero object rather than
+    // window", not a real one: it arrives as an all-zero object rather than
     // being omitted. Rendering it duplicated the bucket, and both rows carried
     // the same label because codexWindowLabel(0) falls through to its fallback.
     if (hasWindow(bucket.primary)) {
@@ -314,8 +314,8 @@ export function getCodexCapacityRows(
 
     for (const window of windows) {
       const exhausted = window.utilization >= 1;
-      // While cooling, the countdown that matters is the cooldown's own expiry
-      // — it can come from Retry-After and outlast (or replace) the window
+      // While cooling, the countdown that matters is the cooldown's own expiry:
+      // it can come from Retry-After and outlast (or replace) the window
       // reset, and a row labeled "bucket cooldown" showing the window's reset
       // instant, or no time at all when that reset is unknown, tells the
       // operator the wrong thing about when routing resumes.
@@ -349,7 +349,7 @@ export function getCodexCapacityRows(
  * True when an OpenAI/Codex account is hard-blocked from routing: the
  * account-wide status reports `rate_limited`, or the default bucket
  * (`limitId === "codex"`) has a fully exhausted primary or secondary window.
- * Named model-scoped buckets exhausting on their own does not count — the
+ * Named model-scoped buckets exhausting on their own does not count: the
  * account can still serve other models via those buckets' fallback.
  */
 export function isCodexLimited(codex: CodexRateLimitsView | undefined): boolean {
@@ -373,14 +373,14 @@ export function isClaudeAccount(account: Pick<AccountStat, "provider">): boolean
 }
 
 /** Compact `rst` column: banked usage-limit resets. Grok and unknown or
- *  ineligible Claude status are an em dash. */
+ *  ineligible Claude status are `-`. */
 export function resetCreditsColumnLabel(
   account: Pick<AccountStat, "provider" | "codexRateLimits" | "rateLimits">,
 ): string {
   if (isOpenAIAccount(account)) return String(account.codexRateLimits?.resetCredits?.available ?? 0);
-  if (!isClaudeAccount(account)) return "—";
+  if (!isClaudeAccount(account)) return "-";
   const resets = account.rateLimits?.usage?.limitResets;
-  return resets?.eligible ? String(resets.available) : "—";
+  return resets?.eligible ? String(resets.available) : "-";
 }
 
 // Every window a grant can clear (LimitResetWindow): the operator must see
@@ -397,18 +397,18 @@ const RESET_WINDOW_LABELS: Record<string, string> = {
 export function claudeResetBlocker(account: Pick<AccountStat, "rateLimits">): string | undefined {
   const usage = account.rateLimits?.usage;
   const resets = usage?.limitResets;
-  if (!resets) return "Reset status unknown — reload with R";
+  if (!resets) return "Reset status unknown. Reload with R";
   // A failed poll keeps the last grant data but marks it stale; a new
   // redemption must not be chosen from it.
-  if (usage.fetchStatus !== "fresh") return "Reset status is out of date — reload with R";
+  if (usage.fetchStatus !== "fresh") return "Reset status is out of date. Reload with R";
   if (!resets.eligible) {
     return resets.ineligibleReason === "cli_version"
-      ? "Claude Code version too old for resets — update cc-router"
+      ? "Claude Code version too old for resets. Update cc-router"
       : `Resets unavailable for this account (${resets.ineligibleReason ?? "unknown"})`;
   }
   if (resets.available <= 0) return "No resets available";
   // Never spend a reset whose effect cannot be shown in the confirmation.
-  if (resets.clears.length === 0) return "Reset refill scope unknown — update cc-router";
+  if (resets.clears.length === 0) return "Reset refill scope unknown. Update cc-router";
   if (!resets.usableNow) return resets.requiresLimit ? "Reset only usable at a limit" : "Reset not usable right now";
   return undefined;
 }
@@ -552,7 +552,7 @@ export function earliestWeeklyReset(accounts: AccountStat[]): number | undefined
  * First visible row of a scrolling list window that follows its selection.
  *
  * The window stays where it is while the selection moves inside it, and
- * shifts just far enough to contain the selection when it crosses an edge —
+ * shifts just far enough to contain the selection when it crosses an edge:
  * one row per one-row step, but any distance when the selection jumps (it is
  * timestamp-anchored, so a burst of new entries can move it many rows at
  * once). A stale `scrollTop` from a longer list clamps back into range.
@@ -582,11 +582,11 @@ export interface FitList {
   min: number;
   max: number;
   /** MEASURED average lines per rendered row (≥ 1). Every amount the planner
-   *  computes is converted through this — treating a row as one line is
+   *  computes is converted through this. Treating a row as one line is
    *  exactly the assumption that made each list oscillate in turn (tall
    *  accounts, wrapped activity details, wrapped model ids). */
   avgRow: number;
-  /** Grow one row per step instead of filling the slack — for lists whose
+  /** Grow one row per step instead of filling the slack, for lists whose
    *  row heights vary so wildly that even the average misleads. */
   growOne?: boolean;
 }
@@ -606,7 +606,7 @@ export interface FitMemory {
  * updates the reset key cannot enumerate (an account gaining or losing
  * capacity rows, a scrolled window showing different entries). Expiry is the
  * general cure: a stale denial costs at most one clipped grow/shrink pair
- * per TTL — invisible under the frame bound — instead of a list that stays
+ * per TTL (invisible under the frame bound) instead of a list that stays
  * collapsed until an unrelated resize.
  */
 export const FIT_DENIAL_TTL_MS = 2_500;
@@ -614,8 +614,8 @@ export const FIT_DENIAL_TTL_MS = 2_500;
 /**
  * One reallocation step for the height-fitting controller. `excess` is the
  * measured content height minus the viewport budget: positive shrinks lists
- * in array order until covered; negative (slack) grows exactly ONE list —
- * the last eligible in the array — so a single mispredicted growth can be
+ * in array order until covered; negative (slack) grows exactly ONE list
+ * (the last eligible in the array), so a single mispredicted growth can be
  * attributed, denied, and refined rather than compounding.
  *
  * Denial rule: a growth whose commit overflows is remembered with the slack
@@ -649,7 +649,7 @@ export function planViewportFit(
         // Re-denials escalate the TTL (capped at a minute): a hidden row that
         // stays tall would otherwise be probed every TTL forever, while one
         // that changed shape is picked up on the next expiry. The count
-        // continues from ANY prior denial of this list — including a lapsed
+        // continues from ANY prior denial of this list, including a lapsed
         // one, and regardless of the target (the frontier is monotone while
         // active, so a different target means a lapse happened in between).
         const count = (memory.denials[list.key]?.count ?? 0) + 1;
@@ -677,7 +677,7 @@ export function planViewportFit(
   for (const list of lists) {
     // A standing attempt in the fitting branch means last commit's growth
     // fit. That disproves a denial only when the growth reached the denied
-    // target — a smaller growth fitting says nothing about the larger one,
+    // target: a smaller growth fitting says nothing about the larger one,
     // and resetting on it would let the denied target be retried in a loop.
     const attempt = memory.attempts[list.key];
     const denied = memory.denials[list.key];
@@ -691,16 +691,16 @@ export function planViewportFit(
     // The slack alone may not cover this list's growth gate after a
     // lower-priority list absorbed it (e.g. logs grew while an account
     // growth was denied). A higher-priority growth may RECLAIM budget by
-    // shrinking lower-priority lists in the same step — without this, an
+    // shrinking lower-priority lists in the same step. Without this, an
     // expired denial finds no slack left and the list stays collapsed.
     const unitCost = Math.max(1, Math.ceil(list.avgRow));
     const gate = list.growOne ? unitCost + 1 : 2;
     let usable = slack;
     const funding: Array<{ key: string; to: number }> = [];
     if (usable < gate) {
-      if (i === 0) continue; // no lower-priority lists to fund from — the gate stands
+      if (i === 0) continue; // no lower-priority lists to fund from. The gate stands
       // Fund one row's ACTUAL cost, not the gate: the +1 hysteresis margin
-      // applies only to free-slack growth — a funded growth is protected
+      // applies only to free-slack growth: a funded growth is protected
       // from flapping by the denial memory, and demanding the margin here
       // made a growth permanently unfundable when lower-priority lists
       // could yield exactly the row's height and nothing more.
@@ -713,7 +713,7 @@ export function planViewportFit(
         funding.push({ key: funder.key, to: funder.current - drop });
         deficit -= drop * funder.avgRow;
       }
-      if (deficit > 0) continue; // cannot fund this growth — try lower priority
+      if (deficit > 0) continue; // cannot fund this growth: try lower priority
       usable = Math.max(usable, unitCost);
     }
     let target = list.growOne
@@ -721,7 +721,7 @@ export function planViewportFit(
       : Math.min(list.max, list.current + Math.max(1, Math.floor((usable - 1) / list.avgRow)));
     const denied = activeDenial(list.key);
     if (denied && usable < denied.slack) target = Math.min(target, denied.to - 1);
-    if (target <= list.current) continue; // denied or no room — funding is discarded
+    if (target <= list.current) continue; // denied or no room: funding is discarded
     for (const fund of funding) targets[fund.key] = fund.to;
     memory.attempts[list.key] = { to: target, slack: usable };
     targets[list.key] = target;
@@ -737,7 +737,7 @@ export function planViewportFit(
  * re-wraps text and changes the RENDERED height without changing the row
  * count, and the fitting effect only runs on a React commit. Bailing out
  * when rows is unchanged would leave the freshly wrapped, taller frame
- * unmeasured until the next poll — reintroducing the scroll jump this hook
+ * unmeasured until the next poll, reintroducing the scroll jump this hook
  * exists to prevent.
  */
 function useTerminalViewport(): { rows: number; columns: number } {
@@ -763,7 +763,7 @@ function useTerminalViewport(): { rows: number; columns: number } {
 interface HealthData {
   status: "ok" | "degraded";
   /** Version of the code the daemon is running. Absent on daemons built
-   *  before the field existed — which itself proves they are outdated. */
+   *  before the field existed, which itself proves they are outdated. */
   version?: string;
   mode: string;
   target: string;
@@ -875,7 +875,7 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
   });
 
   // Live Grok plan name / code-access, refreshed on a slow cadence and merged
-  // synchronously into each 2s health poll — so the plan shows without a
+  // synchronously into each 2s health poll, so the plan shows without a
   // /v1/user round-trip every tick. Undefined until the first fetch lands, at
   // which point `mergeGrokIntoHealth` falls back to its access-token tier.
   const grokSnapshotsRef = useRef<GrokAccountSnapshot[] | undefined>(undefined);
@@ -1090,7 +1090,7 @@ function LiveDashboard({
   // and what is sent, however polls move the live grant meanwhile.
   const [resetOffer, setResetOffer] = useState<LimitResetsView | null>(null);
   // Compact ("zen") view: hides TOTALS + RECENT ACTIVITY so the account list
-  // gets the whole vertical budget — the fix for a short terminal starving a
+  // gets the whole vertical budget: the fix for a short terminal starving a
   // long fleet (e.g. showing 1 of 11 accounts). Toggled with [z], view-only,
   // never touches the default layout's carefully-tuned fit.
   const [compact, setCompact] = useState(false);
@@ -1106,7 +1106,7 @@ function LiveDashboard({
   // LOG_VISIBLE above). Two mechanisms cooperate:
   //
   // 1. A HARD bound applied synchronously from the terminal height on the
-  //    outer box — every commit is clipped at the bottom, so no settling
+  //    outer box: every commit is clipped at the bottom, so no settling
   //    step, resize, or content growth can ever emit an oversized frame.
   //    (One row of slack: a frame of exactly `rows` lines still scrolls by
   //    one when the cursor advances past the last line.)
@@ -1128,7 +1128,7 @@ function LiveDashboard({
   const modelRowsRef = useRef<DOMElement>(null);
   // Growing the accounts window estimates the NEXT (hidden, unmeasurable)
   // row's height from the average of the visible ones. When that account is
-  // much taller than average, the growth overflows and is removed again —
+  // much taller than average, the growth overflows and is removed again,
   // and without memory the same growth is retried every commit, forever
   // (hundreds of repaints per second). A denied growth is remembered with
   // the slack it would actually need (the slack it had plus the overflow it
@@ -1142,7 +1142,7 @@ function LiveDashboard({
     // count, or the newest activity entry (new rows wrap differently).
     // Deliberately NOT part of the key: the window offsets. They derive from
     // the visible counts, so with a selection at the end of a list a
-    // controller-driven grow/shrink shifts them — keying on them wiped the
+    // controller-driven grow/shrink shifts them. Keying on them wiped the
     // pending attempt on the very commit that should have recorded the
     // denial, re-enabling the grow/shrink oscillation. Geometry drift from
     // scrolling (like every other content mutation the key cannot see) is
@@ -1174,11 +1174,11 @@ function LiveDashboard({
     // Shrink priority order; growth walks it in reverse, so the models panel
     // (the active surface while open) regrows first and the activity list
     // last. Every list goes through the same measured-average + denial
-    // mechanics — each list got its own oscillation bug while the paths were
+    // mechanics: each list got its own oscillation bug while the paths were
     // separate (tall accounts, wrapped activity details, wrapped model ids).
     const lists: FitList[] = [
       // In compact view the activity list is not rendered, so it must not
-      // compete for rows — dropping it here hands the whole budget to accounts.
+      // compete for rows. Dropping it here hands the whole budget to accounts.
       ...(compact ? [] : [{
         key: "logs", current: logVisible, min: MIN_LOG_VISIBLE, max: LOG_VISIBLE,
         avgRow: shownLogs > 0 ? Math.max(1, logsH / shownLogs) : 1,
@@ -1200,7 +1200,7 @@ function LiveDashboard({
 
   // First visible activity row. The stored position only moves on navigation;
   // the derived value re-clamps every render because the selection is
-  // timestamp-anchored — new entries arriving between keypresses can push the
+  // timestamp-anchored: new entries arriving between keypresses can push the
   // selected row out of the stored window, and it must stay visible anyway.
   const [logScrollTop, setLogScrollTop] = useState(0);
   const logWindowTop = followScrollWindow(logScrollTop, selectedLogIndex, logs.length, logVisible);
@@ -1234,7 +1234,7 @@ function LiveDashboard({
 
   // Same follow-scroll for the accounts window: when the fitting controller
   // shrinks the list below the fleet size, the selected account must stay on
-  // screen — account actions (caps, toggle, delete confirmation) target the
+  // screen: account actions (caps, toggle, delete confirmation) target the
   // selection, and acting on an invisible account is how a wrong one dies.
   const [accountScrollTop, setAccountScrollTop] = useState(0);
   const accountWindowTop = followScrollWindow(accountScrollTop, selectedAccountIndex, orderedAccounts.length, shownAccounts);
@@ -1252,7 +1252,7 @@ function LiveDashboard({
 
   // Transient banner (error or success, cleared after 4s).
   // The timer handle is stored in a ref so new banners cancel the previous
-  // timeout and component unmount also clears it — otherwise a deferred
+  // timeout and component unmount also clears it. Otherwise a deferred
   // setBanner can fire on an unmounted component after `n` exits Ink.
   const [banner, setBanner] = useState<{ text: string; color: string } | null>(null);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1268,7 +1268,7 @@ function LiveDashboard({
     if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
   }, []);
 
-  // Normalize any thrown value to a displayable string — rejections from
+  // Normalize any thrown value to a displayable string: rejections from
   // fetch/AbortSignal can be DOMException without .message, strings, or
   // even undefined.
   const errMsg = (err: unknown): string => {
@@ -1287,7 +1287,7 @@ function LiveDashboard({
   // selection can move between the keypress and the request settling.
   const doToggleEnabled = useCallback(async (account: AccountStat) => {
     if (isXaiAccount(account)) {
-      showBanner("Grok is read-only here — use grok login / grok logout", "yellow");
+      showBanner("Grok is read-only here. Use grok login / grok logout", "yellow");
       return;
     }
     const id = account.id;
@@ -1400,7 +1400,7 @@ function LiveDashboard({
         result.tokenRefreshFailed > 0 ? `${result.tokenRefreshFailed} token refresh failed` : "",
       ].filter(Boolean);
       showBanner(
-        `Reloaded ${result.accounts} accounts — usage fresh for ${result.usageRefreshed}${problems.length ? `, ${problems.join(", ")}` : ""}`,
+        `Reloaded ${result.accounts} accounts: usage fresh for ${result.usageRefreshed}${problems.length ? `, ${problems.join(", ")}` : ""}`,
         problems.length ? "yellow" : "green",
       );
     } catch (err) {
@@ -1421,7 +1421,7 @@ function LiveDashboard({
     refreshOneInFlightRef.current = true;
     showBanner(`Refreshing ${selectedAccount.id}…`, "cyan", REFRESH_ALL_BANNER_MS);
     try {
-      // Grok has no server-side account record to refresh — its snapshot is
+      // Grok has no server-side account record to refresh: its snapshot is
       // read locally from ~/.grok, so re-read that instead of POSTing.
       if (isXaiAccount(selectedAccount)) {
         await onRefreshAll?.();
@@ -1434,7 +1434,7 @@ function LiveDashboard({
         result.tokenRefreshed === false ? "token refresh failed" : "",
       ].filter(Boolean);
       showBanner(
-        `Refreshed ${result.id} — ${problems.length ? problems.join(", ") : "usage fresh"}`,
+        `Refreshed ${result.id}: ${problems.length ? problems.join(", ") : "usage fresh"}`,
         problems.length ? "yellow" : "green",
       );
     } catch (err) {
@@ -1511,13 +1511,13 @@ function LiveDashboard({
               ? `Reset already used for ${id} · nothing more spent`
               : `Reset already used elsewhere for ${id} · nothing spent now`,
             not_limited: result.replay
-              ? `${id} is not at a limit · an earlier attempt may have used a reset — check rst`
+              ? `${id} is not at a limit · an earlier attempt may have used a reset. Check rst`
               : `${id} is not at a limit · nothing used`,
             cooldown: result.replay
-              ? `Resets are cooling down for ${id} · an earlier attempt may have used a reset — check rst`
+              ? `Resets are cooling down for ${id} · an earlier attempt may have used a reset. Check rst`
               : `Resets are cooling down for ${id} · try later`,
             ineligible: result.replay
-              ? `Reset unavailable for ${id} · an earlier attempt may have used a reset — check rst`
+              ? `Reset unavailable for ${id} · an earlier attempt may have used a reset. Check rst`
               : `Reset unavailable for ${id} · nothing used`,
           })[result.code]
         : ({
@@ -1528,7 +1528,7 @@ function LiveDashboard({
           })[result.code];
       const confirmed = result.code === "reset" || result.code === "already_redeemed"
         || (result.code === "already_used" && result.replay);
-      showBanner(text + (result.usageRefreshed ? "" : " — usage refresh failed; reload with R"),
+      showBanner(text + (result.usageRefreshed ? "" : " (usage refresh failed; reload with R)"),
         result.usageRefreshed && confirmed ? "green" : "yellow");
       // Failure to poll the dashboard must not turn a confirmed spend into an
       // unknown outcome or encourage another redemption.
@@ -1597,7 +1597,7 @@ function LiveDashboard({
         // earlier spend may well have moved the next grant.
         const retrying = resetSession.pendingIds.get(resetTarget)?.maybeSubmitted === true;
         if (resetOffer && !retrying && (!resetTargetClaudeResets || !sameResetOffer(resetOffer, resetTargetClaudeResets))) {
-          showBanner("Reset offer changed while you were confirming — press Ctrl+R to review it; nothing sent", "yellow");
+          showBanner("Reset offer changed while you were confirming. Press Ctrl+R to review it; nothing sent", "yellow");
         } else {
           void doResetUsage(resetTarget, resetOffer ?? undefined);
         }
@@ -1737,7 +1737,7 @@ function LiveDashboard({
       if (input === "d") {
         if (!selectedAccount) return;
         if (isXaiAccount(selectedAccount)) {
-          showBanner("Grok accounts live in ~/.grok — run grok logout", "yellow");
+          showBanner("Grok accounts live in ~/.grok. Run grok logout", "yellow");
           return;
         }
         setActionTarget(selectedAccount.id); setMode("confirmDelete"); return;
@@ -1747,7 +1747,7 @@ function LiveDashboard({
       if (input === "l") {
         if (!selectedAccount) return;
         if (isXaiAccount(selectedAccount)) {
-          showBanner("Grok credentials live in ~/.grok — run grok login, then cc-router accounts add grok", "yellow");
+          showBanner("Grok credentials live in ~/.grok. Run grok login, then cc-router accounts add grok", "yellow");
           return;
         }
         if (!onIntent) return;
@@ -1777,7 +1777,7 @@ function LiveDashboard({
       if (input === "o") { void doSetSelectedModel("openai"); return; }
     }
 
-    // CLI routing toggles — [c] is model-default only while MODELS is focused.
+    // CLI routing toggles: [c] is model-default only while MODELS is focused.
     if (input === "c" && focus !== "models") { doToggleCli("claude"); return; }
     if (input === "x") { doToggleCli("codex"); return; }
 
@@ -1786,18 +1786,18 @@ function LiveDashboard({
       return;
     }
 
-    // z = compact view — hide TOTALS + RECENT ACTIVITY so the account list
+    // z = compact view: hide TOTALS + RECENT ACTIVITY so the account list
     // gets the freed rows. On small terminals this is the difference between
     // "showing 1–1" and the full fleet. Move focus off the (now hidden) logs.
     if (input === "z") {
       const next = !compact;
       setCompact(next);
       if (next && focus === "logs") setFocus("accounts");
-      showBanner(next ? "Compact on — activity & totals hidden" : "Compact off", "cyan");
+      showBanner(next ? "Compact on: activity & totals hidden" : "Compact off", "cyan");
       return;
     }
 
-    // n = add account — works regardless of focus.
+    // n = add account (works regardless of focus).
     // Requires an onIntent handler because the outer loop runs the OAuth
     // flow after Ink unmounts; if none is wired, this key is a no-op.
     if (input === "n") {
@@ -1837,7 +1837,7 @@ function LiveDashboard({
       {/* ── Inline prompt (edit / confirm) ──
           Directly under the header bar, above EVERYTHING else: these prompts
           arm keyboard input (`y` deletes), and any placement further down
-          can end up below the viewport clip in a short pane — an armed,
+          can end up below the viewport clip in a short pane: an armed,
           invisible destructive confirmation. Here they are visible in any
           pane of three rows or more. */}
       {mode === "editWeekly" && actionTarget && (
@@ -1887,7 +1887,7 @@ function LiveDashboard({
       )}
 
       {/* A daemon left running by a service manager can be a different build
-          than the CLI rendering this dashboard — launchd keeps the old
+          than the CLI rendering this dashboard: launchd keeps the old
           versioned install path alive across package upgrades. Every log row
           and account view below comes from THAT build, so any "still broken"
           reading of this screen is wrong until the daemon is restarted.
@@ -1905,13 +1905,13 @@ function LiveDashboard({
           </Text>
           {LOCAL_TARGET_RE.test(baseUrl) ? (
             <>
-              <Text color="gray">  —  restart: </Text>
+              <Text color="gray">  |  restart: </Text>
               <Text color="cyan">cc-router stop --keep-config && cc-router start</Text>
             </>
           ) : (
             // A remote router can only be restarted where it runs; printing a
             // local restart command here would never clear the banner.
-            <Text color="gray">  —  update and restart the daemon on {baseUrl}</Text>
+            <Text color="gray">  |  update and restart the daemon on {baseUrl}</Text>
           )}
         </Box>
       )}
@@ -2120,7 +2120,7 @@ function ModelsPanel({
   status: ModelsStatus | null;
   selectedIndex: number;
   focused: boolean;
-  /** Height-aware row budget from the fitting controller — the fixed
+  /** Height-aware row budget from the fitting controller. The fixed
    *  MODEL_VISIBLE_ROWS window could extend below the viewport clip while
    *  [c]/[o] still applied the invisible selection. */
   visibleRows?: number;
@@ -2269,7 +2269,7 @@ function AccountGroups({
       />
     ));
 
-  // Render a group whenever its provider has ANY account — even when the scroll
+  // Render a group whenever its provider has ANY account, even when the scroll
   // window currently shows none of its rows. A fully-clipped group still emits
   // its header + count so a tail provider (e.g. a single Grok account behind
   // many Claude/ChatGPT ones on a short terminal) never vanishes without a
@@ -2309,7 +2309,7 @@ function GroupHeader({ label, accounts }: { label: string; accounts: AccountStat
   const nextWeeklyReset = earliestWeeklyReset(weeklyFull);
   const color = healthy === accounts.length && weeklyFull.length === 0 ? "green" : "yellow";
   const fableHint = label === "CLAUDE" ? exhaustedModelHint(accounts) : undefined;
-  // Grok has no usage windows, so surface its plan ("GrokPro") in the header —
+  // Grok has no usage windows, so surface its plan ("GrokPro") in the header:
   // this is the one signal a clipped-out Grok row would otherwise hide.
   const grokPlan = label === "GROK" && accounts[0] ? grokQuotaNote(accounts[0]) : undefined;
 
@@ -2474,7 +2474,7 @@ function AccountRow({ account: a, selected, narrow = false }: { account: Account
 
 function QuotaCell({ util }: { util?: number }) {
   if (util === undefined) {
-    return <Text color="gray">{"—".padStart(COL.pct)}</Text>;
+    return <Text color="gray">{"-".padStart(COL.pct)}</Text>;
   }
   const pct = Math.round(util * 100);
   const color = pct >= 90 ? "red" : pct >= 70 ? "yellow" : "green";
@@ -2483,7 +2483,7 @@ function QuotaCell({ util }: { util?: number }) {
 
 function ResetCell({ resetTs, color = "gray" }: { resetTs?: number; color?: "gray" | "yellow" }) {
   if (!resetTs || resetTs <= 0) {
-    return <Text color="gray">{"—".padEnd(COL.reset)}</Text>;
+    return <Text color="gray">{"-".padEnd(COL.reset)}</Text>;
   }
   return <Text color={color}>{`↻${formatResetIn(resetTs)}`.padEnd(COL.reset)}</Text>;
 }
@@ -2672,7 +2672,7 @@ function sourceFullLabel(source: LogEntry["source"]): string {
   if (source === "desktop") return "Claude Desktop";
   if (source === "codex") return "Codex CLI";
   if (source === "api") return "API";
-  return "—";
+  return "-";
 }
 
 // ─── Formatters ───────────────────────────────────────────────────────────────

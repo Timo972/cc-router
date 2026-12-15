@@ -17,7 +17,7 @@ export interface DashboardHarness {
   /** Change the fake terminal's dimensions and emit a `resize` event, exactly
    *  as a real TTY would on a pane resize. */
   resize(viewport: { columns?: number; rows?: number }): void;
-  /** Push a key `times` times, waiting for a render commit between presses —
+  /** Push a key `times` times, waiting for a render commit between presses:
    *  `useInput` captures state per render, so two keys in one tick would both
    *  run against the same closure. */
   press(sequence: string, times?: number): Promise<void>;
@@ -33,7 +33,7 @@ export interface DashboardHarness {
  * Render the Dashboard against a stubbed health endpoint.
  *
  * The fetch stub builds a fresh Response per call: a body is single-use, and
- * the dashboard polls — a shared Response would flip the second poll into the
+ * the dashboard polls, so a shared Response would flip the second poll into the
  * error screen. Pass an `Error` as `health` for a router that cannot be
  * reached at all.
  */

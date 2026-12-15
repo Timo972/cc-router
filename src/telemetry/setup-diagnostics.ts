@@ -271,7 +271,7 @@ export async function withSetupTelemetryFlush<T>(operation: () => Promise<T>): P
 export function isPromptCancellation(error: unknown): boolean {
   const name = ownStringProperty(error, "name");
   // ExitPromptError: Ctrl-C or the process leaving. AbortPromptError: the
-  // prompt's AbortSignal fired — the dashboard's Escape key.
+  // prompt's AbortSignal fired (the dashboard's Escape key).
   return name === "ExitPromptError" || name === "AbortPromptError";
 }
 

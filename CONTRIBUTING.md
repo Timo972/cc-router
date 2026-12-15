@@ -7,7 +7,7 @@ Include the output of `cc-router status --json` and your OS/Node version.
 
 ## Proposing features
 
-Open an issue using the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md) before writing code — this avoids duplicate work.
+Open an issue using the [feature request template](.github/ISSUE_TEMPLATE/feature_request.md) before writing code. This avoids duplicate work.
 
 ## Development setup
 
@@ -37,11 +37,11 @@ pnpm test
 
 ## Code conventions
 
-- **TypeScript strict mode** — no `any` except where unavoidable, no `@ts-ignore`
-- **ESM throughout** — imports use `.js` extension on relative paths
-- **No shell injection** — use `execFile` with argument arrays, never `exec` with string interpolation
-- **Atomic file writes** — use `writeFileSync(.tmp)` + `renameSync` for anything that stores credentials
-- **No global side effects on import** — only `startServer()` and similar explicit calls should do I/O
+- **TypeScript strict mode**: no `any` except where unavoidable, no `@ts-ignore`
+- **ESM throughout**: imports use `.js` extension on relative paths
+- **No shell injection**: use `execFile` with argument arrays, never `exec` with string interpolation
+- **Atomic file writes**: use `writeFileSync(.tmp)` + `renameSync` for anything that stores credentials
+- **No global side effects on import**: only `startServer()` and similar explicit calls should do I/O
 
 ## Pull request process
 

@@ -110,7 +110,7 @@ describe("OpenAITokenPool cooldowns", () => {
       expect.unreachable("acquireBest should throw");
     } catch (error) {
       const typed = error as NoEligibleAccountError;
-      // Still blocked — it just isn't a quota the caller can wait out, so it
+      // Still blocked. It just isn't a quota the caller can wait out, so it
       // must not come back as 429 with a Retry-After.
       expect(typed.reason).toBe("unavailable");
       expect(typed.retryAtMs).toBeUndefined();
@@ -159,7 +159,7 @@ describe("OpenAITokenPool cooldowns", () => {
     expect(reasonNow()).toBe("rate_limited");
 
     // The quota has cleared; the overload has not. Folding both into one
-    // horizon kept answering 429 — with a Retry-After 90s out — for a quota
+    // horizon kept answering 429 (with a Retry-After 90s out) for a quota
     // that was already free.
     now += 31_000;
     expect(reasonNow()).toBe("unavailable");
@@ -197,7 +197,7 @@ describe("OpenAITokenPool cooldowns", () => {
     expect(pool.acquireBest(new Map(), { requestedModel: "gpt-5.6-sol" }).account.id).toBe("a");
 
     // Upstream moves the model to a new limit id and says so with a 429 that
-    // carries no rate-limit snapshot — only the active limit and Retry-After.
+    // carries no rate-limit snapshot, only the active limit and Retry-After.
     now += 1000;
     learnModelBucket(a, "gpt-5.6-sol", "codex_newfox", now);
     pool.setBucketCooldownForAccount(a, "codex_newfox", 60_000);
@@ -237,7 +237,7 @@ describe("OpenAITokenPool cooldowns", () => {
     const pool = new OpenAITokenPool([a], { now: () => NOW_MS });
 
     // The 429 named codex_newfox active, so that is the bucket holding the
-    // cooldown — resolving the model to its tied sibling would lose it.
+    // cooldown. Resolving the model to its tied sibling would lose it.
     learnModelBucket(a, "gpt-5.6-sol", "codex_newfox", NOW_MS);
     pool.setBucketCooldownForAccount(a, "codex_newfox", 60_000);
 
@@ -263,7 +263,7 @@ describe("OpenAITokenPool cooldowns", () => {
       .toThrow(NoEligibleAccountError);
 
     // The cooldown lapses, and upstream has since moved the model to a
-    // different limit id — reported by a header-only 429, so the new bucket
+    // different limit id, reported by a header-only 429, so the new bucket
     // has a cooldown and a mapping but no snapshot of its own.
     now += 9 * 60_000;
     learnModelBucket(a, "gpt-5.6-sol", "codex_newfox", now);
@@ -288,7 +288,7 @@ describe("OpenAITokenPool cooldowns", () => {
     const pool = new OpenAITokenPool([a], { now: () => now });
 
     // One short cooldown that lapses, then fill the cap with long ones. The
-    // lapsed entry is what should make room for the 17th — a live cooldown
+    // lapsed entry is what should make room for the 17th. A live cooldown
     // must not be sacrificed while an expired one is still sitting there.
     pool.setBucketCooldownForAccount(a, "codex_expired", 1_000);
     for (let i = 0; i < 15; i++) {
@@ -351,7 +351,7 @@ describe("OpenAITokenPool cooldowns", () => {
     // Advance past the window's own 60s reset. A bare sweep would clear the
     // window, but the pool-level cooldown on this limitId is still active for
     // several more minutes, so the sweep must retain both the snapshot and
-    // the model mapping — and the model must stay blocked via the cooldown.
+    // the model mapping, and the model must stay blocked via the cooldown.
     now = NOW_MS + 61_000;
     expect(() => pool.acquireBest(new Map(), { requestedModel: "gpt-5.6-sol" }))
       .toThrow(NoEligibleAccountError);

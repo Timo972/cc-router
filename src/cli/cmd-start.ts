@@ -119,7 +119,7 @@ export function registerStart(program: Command): void {
       let prefs = cfg.runPreferences;
 
       if (!prefs) {
-        // First time — ask the user
+        // First time: ask the user
         prefs = await askRunPreferences();
         cfg.runPreferences = prefs;
         writeConfig(cfg);
@@ -158,7 +158,7 @@ export function registerStart(program: Command): void {
           console.log(chalk.green(`✓ CC-Router running on port ${port}`));
         } else {
           console.log(chalk.yellow(`\n⚠ Service configured, but nothing answered on port ${port} within ${Math.round(SERVICE_HEALTH_TIMEOUT_MS / 1000)}s.`));
-          console.log(chalk.gray(`  It may still come up — check: cc-router status`));
+          console.log(chalk.gray(`  It may still come up. Check: cc-router status`));
           console.log(chalk.gray(`  If it does not: cc-router logs, then try again: cc-router start`));
           process.exitCode = 1;
           return;
@@ -193,7 +193,7 @@ async function askRunPreferences(): Promise<RunPreferences> {
   const mode = await select({
     message: "How do you want to run CC-Router?",
     choices: [
-      { name: "In the background  (recommended — runs silently, auto-restarts)", value: "background" as const },
+      { name: "In the background  (recommended, runs silently, auto-restarts)", value: "background" as const },
       { name: "In the foreground  (stays in this terminal, Ctrl+C to stop)", value: "foreground" as const },
     ],
   });
@@ -235,7 +235,7 @@ async function askRunPreferences(): Promise<RunPreferences> {
 
 async function maybeSetupPassword(cfg: ReturnType<typeof readConfig>): Promise<void> {
   console.log(chalk.yellow(
-    "\n  Server mode binds the proxy to the network. A password is REQUIRED —" +
+    "\n  Server mode binds the proxy to the network. A password is REQUIRED:" +
     "\n  without it, anyone who can reach the port could use your accounts.\n",
   ));
 
@@ -261,7 +261,7 @@ async function maybeSetupPassword(cfg: ReturnType<typeof readConfig>): Promise<v
   const secret = generateProxySecret();
   cfg.proxySecret = secret;
   writeConfig(cfg);
-  console.log(chalk.yellow("\n  *** Save this password — you cannot recover it later ***"));
+  console.log(chalk.yellow("\n  *** Save this password. You cannot recover it later ***"));
   console.log("      " + chalk.bold(secret));
   console.log(chalk.gray("  Clients will need this to connect.\n"));
 }
@@ -270,7 +270,7 @@ async function ensureClaudeCodeConfigured(
   prefs: RunPreferences,
   cfg: ReturnType<typeof readConfig>,
 ): Promise<void> {
-  // Skip if user opted out (server mode always skips — clients configure themselves)
+  // Skip if user opted out (server mode always skips: clients configure themselves)
   if (prefs.configureClaudeCode === false || prefs.serverMode) return;
 
   try {
@@ -364,7 +364,7 @@ function printServerModeInstructions(port: number, secret?: string): void {
   const ip = ips[0] ?? "<your-ip>";
 
   console.log(chalk.bold.cyan(`\n  ┌${"─".repeat(56)}┐`));
-  console.log(chalk.bold.cyan(`  │  Server mode active — clients can connect with:      │`));
+  console.log(chalk.bold.cyan(`  │  Server mode active. Clients can connect with:       │`));
   console.log(chalk.bold.cyan(`  ├${"─".repeat(56)}┤`));
   console.log(chalk.cyan(`  │                                                        │`));
   console.log(chalk.cyan(`  │  ${chalk.white(`cc-router client connect http://${ip}:${port}`)}${" ".repeat(Math.max(0, 38 - ip.length - String(port).length))}│`));
@@ -387,7 +387,7 @@ function printServerModeInstructions(port: number, secret?: string): void {
 
   // Plaintext-HTTP warning: the proxy speaks HTTP only. Over a non-loopback
   // link the proxy secret and every prompt/response travel in the clear.
-  console.log(chalk.yellow.bold("  ⚠ This link is plain HTTP — not encrypted."));
+  console.log(chalk.yellow.bold("  ⚠ This link is plain HTTP, not encrypted."));
   console.log(chalk.yellow(
     `    The password above and all prompts/responses are sent in cleartext and\n` +
     `    can be read by anyone on the network path. For anything beyond a trusted\n` +

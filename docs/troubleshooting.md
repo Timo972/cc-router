@@ -144,7 +144,7 @@ cc-router status --json | python3 -m json.tool
 # Look at accounts[].expiresInMs
 ```
 
-**Force a refresh:** restart the proxy — it refreshes all tokens on startup:
+**Force a refresh:** restart the proxy. It refreshes all tokens on startup:
 ```bash
 cc-router stop && cc-router start
 ```
@@ -222,7 +222,7 @@ If you're running cc-router behind another proxy (e.g. nginx), make sure:
 - `proxy_buffering off` is set in nginx
 - `X-Accel-Buffering: no` header is forwarded
 
-cc-router itself does not buffer SSE — `selfHandleResponse` is always `false`.
+cc-router itself does not buffer SSE: `selfHandleResponse` is always `false`.
 
 ---
 

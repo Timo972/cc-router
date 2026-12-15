@@ -1,7 +1,7 @@
 /**
  * Validate an OAuth access token against the Anthropic API.
  *
- * Uses GET /v1/models — lightweight call that doesn't create any resources.
+ * Uses GET /v1/models (lightweight call that doesn't create any resources).
  * Required header: anthropic-version (per API spec).
  * Auth: Authorization: Bearer <token> (OAuth tokens use Bearer, not x-api-key).
  */
@@ -36,7 +36,7 @@ export async function validateToken(accessToken: string): Promise<ValidationResu
     const reason = res.status === 401
       ? "Token invalid or expired (401)"
       : res.status === 403
-        ? "Token lacks required scopes (403) — needs user:inference"
+        ? "Token lacks required scopes (403), needs user:inference"
         // Any other non-ok status is unexpected but the token may still work
         : `Unexpected HTTP ${res.status}`;
     return {

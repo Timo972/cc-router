@@ -132,8 +132,8 @@ interface CooldownClassification {
   readonly modelFamily?: string;
   readonly usageResetAtMs?: number;
   /** The usage window this cooldown's limit belongs to, when the usage endpoint
-   *  reports one for it. Absent for limits no snapshot describes — the
-   *  OAuth-apps quota, and any claim we could not attribute — so those stay
+   *  reports one for it. Absent for limits no snapshot describes (the
+   *  OAuth-apps quota, and any claim we could not attribute), so those stay
    *  purely time-based. */
   readonly usageWindow?: UsageWindowScope;
 }

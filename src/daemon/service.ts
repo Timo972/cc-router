@@ -211,7 +211,7 @@ const TEARDOWN_TIMEOUT_MS = 10_000;
  *
  * `launchctl bootout` returns as soon as launchd accepts the request, not once
  * the job is gone. Bootstrapping the same label during that window fails with
- * "Bootstrap failed: 5: Input/output error" — and the legacy `load` fallback
+ * "Bootstrap failed: 5: Input/output error", and the legacy `load` fallback
  * fails the same way, so retrying through it does not help. That is what made
  * `cc-router start` need a second invocation after a restart: the first one
  * raced launchd's teardown, warned, and left nothing running.
@@ -226,7 +226,7 @@ export async function bootstrapAfterTeardown(
   const { uid, label, plistPath, run, sleep, now } = opts;
   const deadline = now() + (opts.timeoutMs ?? TEARDOWN_TIMEOUT_MS);
 
-  // Phase 1 — wait for launchd to forget the old job.
+  // Phase 1: wait for launchd to forget the old job.
   for (;;) {
     let stillLoaded: boolean;
     try {
@@ -240,7 +240,7 @@ export async function bootstrapAfterTeardown(
     await sleep(TEARDOWN_POLL_MS);
   }
 
-  // Phase 2 — bootstrap, retrying while launchd finishes releasing the label.
+  // Phase 2: bootstrap, retrying while launchd finishes releasing the label.
   for (;;) {
     try {
       await run(["bootstrap", `gui/${uid}`, plistPath]);
@@ -299,7 +299,7 @@ async function uninstallMacOS(): Promise<void> {
   await launchctlUnload(defaultServiceDeps());
   try { unlinkSync(LAUNCHD_PLIST); } catch { /* ok */ }
   if (isServiceInstalled()) {
-    console.log(chalk.yellow("  ⚠ Service may still be installed — check manually"));
+    console.log(chalk.yellow("  ⚠ Service may still be installed. Check manually"));
   } else {
     console.log(chalk.green("  ✓ Auto-start removed"));
   }
@@ -374,7 +374,7 @@ async function uninstallLinux(): Promise<void> {
   try { unlinkSync(SYSTEMD_SERVICE); } catch { /* ok */ }
   try { await execFileAsync("systemctl", ["--user", "daemon-reload"]); } catch { /* ok */ }
   if (isServiceInstalled()) {
-    console.log(chalk.yellow("  ⚠ Service may still be installed — check manually"));
+    console.log(chalk.yellow("  ⚠ Service may still be installed. Check manually"));
   } else {
     console.log(chalk.green("  ✓ Auto-start removed"));
   }
@@ -437,7 +437,7 @@ async function uninstallWindows(): Promise<void> {
     ]);
   } catch { /* not installed */ }
   if (isServiceInstalled()) {
-    console.log(chalk.yellow("  ⚠ Service may still be installed — check manually"));
+    console.log(chalk.yellow("  ⚠ Service may still be installed. Check manually"));
   } else {
     console.log(chalk.green("  ✓ Auto-start removed"));
   }

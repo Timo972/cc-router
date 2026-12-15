@@ -119,7 +119,7 @@ export async function runSetupWizard({ addMode }: { addMode: boolean }): Promise
 
   let numAccounts = 1;
   if (!addMode) {
-    console.log(chalk.gray("  Tip: each account can be signed in directly with the browser method — no logging Claude Code out between them.\n"));
+    console.log(chalk.gray("  Tip: each account can be signed in directly with the browser method, no logging Claude Code out between them.\n"));
     const { number } = await import("@inquirer/prompts");
     numAccounts = await number({
       message: "How many accounts do you want to configure now?",
@@ -175,7 +175,7 @@ export async function runSetupWizard({ addMode }: { addMode: boolean }): Promise
   }
   console.log(chalk.green(`  ✓ ${merged.length} account(s) saved to ~/.cc-router/accounts.json`));
   if (persistenceMode === "live") {
-    console.log(chalk.gray("  Loaded into the running proxy — available now, no restart needed."));
+    console.log(chalk.gray("  Loaded into the running proxy. Available now, no restart needed."));
   }
 
   for (const attempt of savedAttempts) {
@@ -277,7 +277,7 @@ async function runPostSetupFlow(accountCount: number): Promise<void> {
         choices: [
           { name: "Generate automatically  (recommended)", value: "generate" },
           { name: "Enter my own password",                 value: "manual" },
-          { name: "Skip — no password protection",         value: "skip" },
+          { name: "Skip (no password protection)",         value: "skip" },
         ],
       });
 
@@ -298,7 +298,7 @@ async function runPostSetupFlow(accountCount: number): Promise<void> {
       writeClaudeSettings(port, proxyHost);
 
       if (chosenSecret) {
-        console.log(chalk.yellow("\n  *** Save this password — you cannot recover it later ***"));
+        console.log(chalk.yellow("\n  *** Save this password. You cannot recover it later ***"));
         console.log("      " + chalk.bold(chosenSecret));
         console.log(chalk.gray("  Claude Code has been configured to use it automatically."));
         console.log(chalk.gray("  Other machines: cc-router configure --set-password <value>"));
@@ -330,7 +330,7 @@ async function runPostSetupFlow(accountCount: number): Promise<void> {
 // ─── Done banner ──────────────────────────────────────────────────────────────
 
 function printDone(accountCount: number): void {
-  console.log(chalk.bold(`\n${"━".repeat(40)}\n  All done — ${accountCount} account(s) ready\n${"━".repeat(40)}\n`));
+  console.log(chalk.bold(`\n${"━".repeat(40)}\n  All done: ${accountCount} account(s) ready\n${"━".repeat(40)}\n`));
   console.log(`  Start the proxy:   ${chalk.cyan("cc-router start")}`);
   console.log(`  Add more accounts: ${chalk.cyan("cc-router accounts login")} or ${chalk.cyan("cc-router setup --add")}`);
   console.log(`  Dashboard:         ${chalk.cyan("cc-router status")}\n`);
@@ -339,7 +339,7 @@ function printDone(accountCount: number): void {
 // ─── Client-mode setup (from wizard) ─────────────────────────────────────────
 
 async function runClientSetupFromWizard(): Promise<void> {
-  console.log(chalk.bold("\n🔗 Client Mode — Connect to a CC-Router server\n"));
+  console.log(chalk.bold("\n🔗 Client Mode: Connect to a CC-Router server\n"));
 
   const rawUrl = await input({
     message: "CC-Router server URL (e.g. 192.168.1.50:3456):",
@@ -366,7 +366,7 @@ async function runClientSetupFromWizard(): Promise<void> {
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = (await res.json()) as { status?: string; accounts?: unknown[] };
     accounts = data.accounts?.length;
-    console.log(chalk.green(`✓ Connected — ${accounts ?? "?"} accounts on server\n`));
+    console.log(chalk.green(`✓ Connected: ${accounts ?? "?"} accounts on server\n`));
   } catch (e) {
     console.error(chalk.red(`\n✗ Cannot reach CC-Router at ${url}`));
     console.error(chalk.yellow(`  Error: ${(e as Error).message}`));
@@ -412,7 +412,7 @@ async function runClientSetupFromWizard(): Promise<void> {
 }
 
 async function setupDesktopFromWizard(target: string, secret?: string): Promise<void> {
-  console.log(chalk.bold("\n🖥  Claude Desktop — Cowork / Agent Setup\n"));
+  console.log(chalk.bold("\n🖥  Claude Desktop: Cowork / Agent Setup\n"));
 
   // 1. Check mitmproxy
   if (!(await checkMitmproxyInstalled())) {
@@ -469,7 +469,7 @@ async function setupDesktopFromWizard(target: string, secret?: string): Promise<
     if (status === "not_installed") {
       console.log(chalk.gray(
         "  The extension will be installed on first `cc-router client start-desktop`.\n" +
-        "  macOS will show a popup — follow the steps above to approve it.\n"
+        "  macOS will show a popup. Follow the steps above to approve it.\n"
       ));
     } else if (status === "waiting") {
       console.log(chalk.red("  ⚠  Extension is installed but NOT approved.\n"));
@@ -481,11 +481,11 @@ async function setupDesktopFromWizard(target: string, secret?: string): Promise<
         const newStatus = await getNetworkExtensionStatus();
         console.log(newStatus === "enabled"
           ? chalk.green("  ✓ Network Extension enabled")
-          : chalk.yellow(`  Still not enabled (status: ${newStatus}) — you can fix later`)
+          : chalk.yellow(`  Still not enabled (status: ${newStatus}). You can fix later`)
         );
       }
     } else if (status === "enabled") {
-      console.log(chalk.green("  ✓ Network Extension already enabled — you're all set\n"));
+      console.log(chalk.green("  ✓ Network Extension already enabled. You're all set\n"));
     }
 
     // Remind to restart Claude Desktop
@@ -498,7 +498,7 @@ async function setupDesktopFromWizard(target: string, secret?: string): Promise<
 function printBanner(): void {
   console.log(chalk.cyan(
     "\n╔══════════════════════════════════════════╗\n" +
-    "║  CC-Router — Setup                       ║\n" +
+    "║  CC-Router · Setup                       ║\n" +
     "╚══════════════════════════════════════════╝\n"
   ));
 }

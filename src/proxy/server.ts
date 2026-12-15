@@ -155,13 +155,13 @@ export interface HealthAccountView {
   codexRateLimits?: PublicCodexRateLimits;
   /** True while an OpenAI account's rotated credentials are live in memory but
    *  not yet on disk, because a save failed and is still being retried. The
-   *  account keeps serving traffic — the token works — but a restart before
+   *  account keeps serving traffic (the token works), but a restart before
    *  the write lands would fall back to the old refresh token, which the
    *  provider already invalidated, and require re-authentication. */
   credentialsPendingWrite?: boolean;
   /** True when this account's refresh token was terminally rejected by the
    *  provider (Anthropic `invalid_grant`). The account can never recover on
-   *  its own — the refresh loop deliberately stops retrying it — so this is
+   *  its own (the refresh loop deliberately stops retrying it), so this is
    *  what separates "needs the operator to re-authenticate" from an ordinary
    *  expired access token that the next refresh tick will replace. */
   authExpired?: boolean;
@@ -552,8 +552,8 @@ function publicCodexRateLimits(a: OpenAIAccount, cooldowns: OpenAICooldownView):
   // A bucket cooldown can exist without any snapshot for that bucket: a
   // header-only 429 (an `x-codex-active-limit` with no accompanying
   // rate-limit headers) sets a cooldown the pool enforces in `hardBlock`.
-  // Synthesizing a window-less entry for those keeps the health view honest —
-  // otherwise the account renders fully available while it is actually being
+  // Synthesizing a window-less entry for those keeps the health view honest.
+  // Otherwise the account renders fully available while it is actually being
   // skipped for that model.
   const cooldownOnly: CodexLimitBucket[] = cooldowns.bucketCooldowns
     .filter(cooldown => !rl.buckets.has(cooldown.limitId))
@@ -635,7 +635,7 @@ export { applyRateLimitHeaders } from "../providers/anthropic/rate-limit-headers
  *
  * Two things have to be true of every such write, so they live together here
  * rather than at each call site. It must land in the file the process was
- * started against — a custom `--accounts <path>` must never silently fall back
+ * started against: a custom `--accounts <path>` must never silently fall back
  * to the default accounts.json. And it must report its own durability: an add,
  * patch, or delete rewrites the same file from the same live array, so it puts
  * a rotation that failed to persist earlier on disk even though no refresh was
@@ -646,7 +646,7 @@ export { applyRateLimitHeaders } from "../providers/anthropic/rate-limit-headers
  * with. Every Anthropic write has to go through it: a server running on
  * `--accounts <path>` that writes to the default file loses each rotated
  * refresh token on restart and clobbers a file describing a different pool.
- * The OpenAI side has always done this — see `createOpenAIPersister`.
+ * The OpenAI side has always done this (see `createOpenAIPersister`).
  */
 export function createAnthropicPersister(
   accountsPath: string | undefined,
@@ -766,7 +766,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   // pool reports each account once per stretch past its cap, not per request,
   // so a capped pool does not flush the activity log with these rows.
   pool.onCapBypass = (a) => {
-    const msg = `all accounts capped — routing to ${a.id} (5h: ${Math.round(a.rateLimits.fiveHourUtil * 100)}%, 7d: ${Math.round(a.rateLimits.sevenDayUtil * 100)}%)`;
+    const msg = `all accounts capped, routing to ${a.id} (5h: ${Math.round(a.rateLimits.fiveHourUtil * 100)}%, 7d: ${Math.round(a.rateLimits.sevenDayUtil * 100)}%)`;
     logError(a.id, 0, msg);
     stats.addLog({ ts: Date.now(), accountId: a.id, model: "-", type: "error", details: msg });
   };
@@ -774,16 +774,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   // Surface rate-limit recovery in the dashboard so users see the account
   // rejoin the rotation instead of wondering why it stayed red.
   pool.onCooldownExpired = (a) => {
-    const msg = `${a.id} cooldown expired — rate limit cleared`;
+    const msg = `${a.id} cooldown expired, rate limit cleared`;
     stats.addLog({ ts: Date.now(), accountId: a.id, model: "-", type: "route", details: msg });
   };
 
   openAIPool.onCapBypass = (a) => {
-    const msg = `all OpenAI accounts capped — routing to ${a.id}`;
+    const msg = `all OpenAI accounts capped, routing to ${a.id}`;
     stats.addLog({ ts: Date.now(), accountId: a.id, model: "-", type: "error", details: msg });
   };
   openAIPool.onCooldownExpired = (a) => {
-    stats.addLog({ ts: Date.now(), accountId: a.id, model: "-", type: "route", details: `${a.id} cooldown expired — rate limit cleared` });
+    stats.addLog({ ts: Date.now(), accountId: a.id, model: "-", type: "route", details: `${a.id} cooldown expired, rate limit cleared` });
   };
 
   // The loop rotates refresh tokens, so it is the write that matters most for
@@ -796,7 +796,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   // Codex usage otherwise arrives only on response headers, so a freshly
   // restarted daemon showed empty OpenAI bars until the first request
   // happened to route there. Poll the usage endpoint the Codex CLI itself
-  // uses, so `cc-router status` is populated immediately — mirroring the
+  // uses, so `cc-router status` is populated immediately, mirroring the
   // Anthropic refresher above.
   const openAIUsageRefresher = new OpenAIUsageRefresher(openAIPool, {
     prepare: (account) => prepareOpenAIAccountForRequest(account, openAIAccounts, persistOpenAIAccounts),
@@ -848,7 +848,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     return bearerToken || apiKey;
   };
   // Constant-time comparison with the configured secret (length pre-check is
-  // required — timingSafeEqual throws on length mismatch).
+  // required: timingSafeEqual throws on length mismatch).
   const secretMatches = (presented: string): boolean => {
     if (!secretBuf) return false;
     const presentedBuf = Buffer.from(presented, "utf-8");
@@ -883,7 +883,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
 
   // ─── Health endpoint (cc-router internal, NOT proxied) ────────────────────
   // Always reachable without auth so PM2/monitoring liveness checks keep
-  // working — but the DETAILED payload (account IDs, plan tier, usage, recent
+  // working, but the DETAILED payload (account IDs, plan tier, usage, recent
   // request paths) is disclosure-sensitive. Return it only to an authenticated
   // caller. When no secret is configured the server is loopback-only (enforced
   // before app.listen), so returning full detail to localhost is acceptable.
@@ -909,7 +909,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
 
     res.json({
       status,
-      // The version of the code this daemon actually runs — not what is
+      // The version of the code this daemon actually runs, not what is
       // installed on disk. A service manager can keep an old build alive
       // long after an upgrade (launchd pins the versioned pnpm store path
       // in its plist), and without this field no client can tell.
@@ -938,8 +938,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
 
   // ─── Allowance endpoint (cc-router internal, NOT proxied) ─────────────────
   // Operational-status sibling of /cc-router/health, not an account
-  // operation — hence a top-level route rather than living under
-  // accountsRouter. Read-only allowance signal (anthropic + openai only) —
+  // operation, hence a top-level route rather than living under
+  // accountsRouter. Read-only allowance signal (anthropic + openai only):
   // createAllowanceView is a PURE function over the already-in-memory account
   // views, so polling it can never itself rate-limit an account. See
   // ./allowance.ts for the 7d-primary logic. Behind the same secret gate as
@@ -963,8 +963,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
 
   // ─── Manual reload (authenticated) ────────────────────────────────────────
   // The dashboard's "reload everything" key. Gives the operator what a
-  // restart would — swept cooldowns, due/quarantined tokens re-tried, every
-  // account's usage re-fetched — without dropping in-flight requests or
+  // restart would (swept cooldowns, due/quarantined tokens re-tried, every
+  // account's usage re-fetched) without dropping in-flight requests or
   // sticky sessions. Each provider contributes its own hooks; the route
   // itself knows nothing about OAuth or usage formats.
   const runRefreshAll = createRefreshAllRunner(async () => {
@@ -1016,7 +1016,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       res.status(500).json({ error: `Refresh failed: ${message}` });
       return;
     }
-    const details = `manual refresh — ${describeRefreshAll(summary)}`;
+    const details = `manual refresh: ${describeRefreshAll(summary)}`;
     stats.addLog({ ts: Date.now(), accountId: "proxy", model: "-", type: "refresh", details });
     res.json({ refresh: summary });
   });
@@ -1089,7 +1089,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     findOpenAI: id => openAIAccounts.find(account => account.id === id),
     // A long-lived `claude setup-token` credential has nothing to POST, so
     // `needsRefresh` excludes it. Past its expiry it still needs the flip to
-    // `authExpired`, which is what the refresh step below does for it — and
+    // `authExpired`, which is what the refresh step below does for it, and
     // it stays "due" afterwards so every press reports the same unrefreshable
     // token rather than a first `false` and a silent `null` after that.
     // An unhealthy account counts as due, and a press is not held back by the
@@ -1098,7 +1098,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       || (isTokenOnly(account.tokens) && account.tokens.expiresAt <= Date.now()),
     refreshAnthropicToken: async account => {
       if (isTokenOnly(account.tokens)) {
-        // Nothing to refresh — mark it re-auth required once and persist, so
+        // Nothing to refresh: mark it re-auth required once and persist, so
         // the dashboard sees the same terminal state a restart would derive.
         if (expireTokenOnlyAccount(account)) persistAnthropicAccounts(pool.getAll());
         return false;
@@ -1114,7 +1114,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     // share a single pass, and a per-request write would record it twice.
     onComplete: result => stats.addLog({
       ts: Date.now(), accountId: result.id, model: "-", type: "refresh",
-      details: `manual refresh ${result.id} — ${result.usageRefreshed ? "usage fresh" : "usage fetch failed"}${result.tokenRefreshed === false ? ", token refresh failed" : ""}`,
+      details: `manual refresh ${result.id}: ${result.usageRefreshed ? "usage fresh" : "usage fetch failed"}${result.tokenRefreshed === false ? ", token refresh failed" : ""}`,
     }),
   });
   accountsRouter.post("/:id/refresh", async (req, res) => {
@@ -1132,7 +1132,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     res.json({ refresh: result });
   });
 
-  // Shape returned to clients — NEVER includes access/refresh tokens.
+  // Shape returned to clients: NEVER includes access/refresh tokens.
   accountsRouter.get("/", (_req, res) => {
     const resolveRoutingMetrics = createRoutingMetricsResolver();
     // Never wait on an upstream metadata request while listing accounts.
@@ -1228,7 +1228,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
         // rewriting whatever is on disk. A refresh may have rotated
         // credentials that never reached a file, and re-serializing that
         // stale record would report this PATCH a success while the only
-        // valid refresh token stayed in memory — one crash from forcing a
+        // valid refresh token stayed in memory, one crash from forcing a
         // re-login. Going through the live persister saves it and clears the
         // pending marker. Anthropic has no such in-memory rotation to lose.
         persist: () => {
@@ -1254,7 +1254,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   /**
    * Persist the pool to disk, returning a structured result instead of
    * throwing. Callers hold a rollback closure for in-memory state in case
-   * the disk write fails — so a ENOSPC / EACCES doesn't leave the server
+   * the disk write fails, so a ENOSPC / EACCES doesn't leave the server
    * silently out of sync with accounts.json.
    */
   const tryPersist = (rollback: () => void): { ok: true } | { ok: false; message: string } => {
@@ -1285,7 +1285,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     const patch = validation.patch;
 
     // A rename is a transaction over pool + session router + disk, not a
-    // field write (see account-rename.ts) — validation already guarantees it
+    // field write (see account-rename.ts). Validation already guarantees it
     // arrives alone. The two pools share one id namespace, so uniqueness is
     // checked across both regardless of which provider owns the account.
     if (patch.id !== undefined) {
@@ -1365,7 +1365,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       return;
     }
 
-    // Not a Claude account — try the OpenAI pool. `OpenAITokenPool` has no
+    // Not a Claude account. Try the OpenAI pool. `OpenAITokenPool` has no
     // `updateAccount` of its own, so the runtime `OpenAIAccount` is patched
     // and persisted directly via the same transaction contract used to add
     // and delete OpenAI accounts.
@@ -1649,7 +1649,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     // Preserve the existing Anthropic invariant: a running Anthropic pool
     // always retains at least one account.
     if (pool.getAll().length <= 1) {
-      res.status(409).json({ error: "Cannot remove the last account — at least one must remain" });
+      res.status(409).json({ error: "Cannot remove the last account: at least one must remain" });
       return;
     }
     try {
@@ -1691,7 +1691,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     prepareOpenAIAccount: (account) => prepareOpenAIAccountForRequest(account, openAIAccounts, persistOpenAIAccounts),
   });
 
-  // A relayed upstream 401 means the subscription token is stale — kick off a
+  // A relayed upstream 401 means the subscription token is stale. Kick off a
   // refresh in the background so the *next* request succeeds without making
   // this client wait on it. Best-effort: failures are swallowed here since
   // the ingress lifecycle has already recorded the 401 for this request.
@@ -1796,21 +1796,21 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
         // We replace it with the real OAuth token for this account.
         proxyReq.setHeader("authorization", `Bearer ${account.tokens.accessToken}`);
 
-        // Remove x-api-key if present — OAuth authentication uses Authorization Bearer,
+        // Remove x-api-key if present: OAuth authentication uses Authorization Bearer,
         // not x-api-key. Having both set can cause conflicts at Anthropic's side.
         proxyReq.removeHeader("x-api-key");
 
         // CRITICAL: api.anthropic.com requires the "oauth-2025-04-20" beta flag to
         // accept OAuth tokens (sk-ant-oat01-*). Without it the request is rejected
         // with "OAuth authentication is currently not supported."
-        // APPEND — do NOT replace — so existing betas (tools, computer-use, etc.)
+        // APPEND (do NOT replace), so existing betas (tools, computer-use, etc.)
         // are preserved. Shared with the retrying /v1/messages transport.
         proxyReq.setHeader("anthropic-beta", withOAuthBeta(proxyReq.getHeader("anthropic-beta")));
 
         // All other headers are forwarded automatically by http-proxy-middleware:
-        //   anthropic-version         — required by Anthropic API
-        //   X-Claude-Code-Session-Id  — session aggregation header sent by Claude Code
-        //   content-type              — always application/json
+        //   anthropic-version:        required by Anthropic API
+        //   X-Claude-Code-Session-Id: session aggregation header sent by Claude Code
+        //   content-type:             always application/json
         if ((req as Request)._ccRawBody) {
           proxyReq.setHeader("content-length", Buffer.byteLength((req as Request)._ccRawBody!));
           proxyReq.write((req as Request)._ccRawBody);
@@ -1863,12 +1863,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
           pendingLog.details = route
             ? routeFailureDetails(route, "token-invalid")
             : "token-invalid";
-          logError(account.id, 401, "Token invalid — scheduling background refresh");
+          logError(account.id, 401, "Token invalid, scheduling background refresh");
 
           // Skipped within a minute of the last successful refresh.
           void refreshAfterUpstream401(account, pool, { persist: persistAnthropicAccounts }).catch(console.error);
         } else if (status === 429) {
-          // Rate limited — put account on cooldown for Retry-After seconds.
+          // Rate limited: put account on cooldown for Retry-After seconds.
           stats.totalErrors++;
           account.errorCount++;
           const retryAfter = cooldownSeconds ?? 60;
@@ -1876,7 +1876,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
           pendingLog.details = route
             ? routeFailureDetails(route, "rate-limited", failureRouting?.limitingScope)
             : "rate-limited";
-          logError(account.id, 429, `Rate limited — cooldown ${retryAfter}s`);
+          logError(account.id, 429, `Rate limited, cooldown ${retryAfter}s`);
           // Refresh in the background to narrow only ambiguity-owned global
           // state when fresh usage proves a requested-model exhaustion. The
           // current upstream response remains on the native proxy stream.
@@ -1892,16 +1892,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
             });
           });
         } else if (status === 529) {
-          // Anthropic service overloaded — short cooldown on this account.
+          // Anthropic service overloaded: short cooldown on this account.
           stats.totalErrors++;
           account.errorCount++;
           pendingLog.type = "error";
           pendingLog.details = route
             ? routeFailureDetails(route, "service-overloaded")
             : "service-overloaded";
-          logError(account.id, 529, "Service overloaded — cooldown 30s");
+          logError(account.id, 529, "Service overloaded, cooldown 30s");
         } else if (status >= 500) {
-          // Any other upstream 5xx passes through byte-transparent — but it
+          // Any other upstream 5xx passes through byte-transparent, but it
           // must not pass through the DIAGNOSTICS silently: an overnight
           // Anthropic 500 stopped an unattended Claude session while this
           // log showed nothing and the stats reported a clean night. The
@@ -1958,7 +1958,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
           stats.addLog(pendingLog as LogEntry);
         }
 
-        // res may be a Socket (WebSocket upgrade) — only respond on HTTP ServerResponse
+        // res may be a Socket (WebSocket upgrade). Only respond on HTTP ServerResponse
         if (res instanceof ServerResponse && !res.headersSent) {
           // Match Anthropic's error response format so Claude Code handles it gracefully
           res.writeHead(502, { "Content-Type": "application/json" });
@@ -1971,8 +1971,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     },
   });
 
-  // ─── /v1/* — select account, refresh if needed, then proxy ───────────────
-  // CRITICAL: Do NOT use express.json() here — it consumes the body stream
+  // ─── /v1/*: select account, refresh if needed, then proxy ────────────────
+  // CRITICAL: Do NOT use express.json() here. It consumes the body stream
   // and breaks SSE streaming passthrough.
   app.use("/v1", createAnthropicRoutingMiddleware({
     usageRuntime,
@@ -2133,7 +2133,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     setInterval(runAutoUpdate, AUTO_UPDATE_INTERVAL).unref();
   } else {
     // Notify-only: a single background check shortly after startup. Never
-    // installs — just prints the banner telling the user how to update.
+    // installs, just prints the banner telling the user how to update.
     setTimeout(() => {
       void checkForUpdate()
         .then(printUpdateBanner)
@@ -2166,7 +2166,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   // Default loopback must answer on BOTH IPv4 and IPv6 loopback. On Windows
   // (and anywhere getaddrinfo lists ::1 before 127.0.0.1) a client resolving
   // "localhost" reaches ::1 first; if we listen only on 127.0.0.1 that
-  // connection is never accepted and the client hangs until it times out —
+  // connection is never accepted and the client hangs until it times out,
   // which is exactly why every Claude request "times out" once the proxy is
   // running. Binding both loopback addresses keeps us localhost-only (unlike
   // :: / 0.0.0.0) while accepting whichever family the client picks. An
@@ -2267,10 +2267,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     });
     console.log(autoUpdate
       ? chalk.gray("  Auto-update: enabled (patch/minor)")
-      : chalk.gray("  Auto-update: off (notify-only) — run 'cc-router update' to install"));
+      : chalk.gray("  Auto-update: off (notify-only). Run 'cc-router update' to install"));
     console.log(autoFailover
-      ? chalk.gray("  Auto-failover: on — 429/5xx retried across accounts before the first relayed byte")
-      : chalk.gray("  Auto-failover: off — upstream failures pass through; clients own retries"));
+      ? chalk.gray("  Auto-failover: on (429/5xx retried across accounts before the first relayed byte)")
+      : chalk.gray("  Auto-failover: off (upstream failures pass through; clients own retries)"));
 
     recordProxyStarted(totalAccountCount);
     startProxyHeartbeat(() => pool.getAll().length + openAIPool.getAll().length);

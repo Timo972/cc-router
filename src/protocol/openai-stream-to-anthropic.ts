@@ -256,7 +256,7 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
       // event type alone: a terminal frame carrying no response object
       // (`"response":null`, an array, a string) is not a result, and those two
       // already treat it as a failed stream. Closing the message here anyway
-      // would emit `stop_reason: end_turn` — telling the client a truncated
+      // would emit `stop_reason: end_turn`, telling the client a truncated
       // turn ended normally, the one outcome worse than a truncated stream.
       // Emitting nothing ends the body without `message_stop`, which is what
       // a stream that never reached a terminal event looks like, and what

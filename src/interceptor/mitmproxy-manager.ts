@@ -92,10 +92,10 @@ export async function checkMitmproxyInstalled(): Promise<boolean> {
 
 /**
  * Status of mitmproxy's macOS Network Extension.
- *   "enabled"       — ready to use
- *   "waiting"       — installed but not approved by the user yet
- *   "not_installed" — mitmdump has never been run, or the extension was removed
- *   "unknown"       — we couldn't query systemextensionsctl
+ *   "enabled":       ready to use
+ *   "waiting":       installed but not approved by the user yet
+ *   "not_installed": mitmdump has never been run, or the extension was removed
+ *   "unknown":       we couldn't query systemextensionsctl
  */
 export type NetworkExtensionStatus = "enabled" | "waiting" | "not_installed" | "unknown";
 
@@ -120,7 +120,7 @@ export async function getNetworkExtensionStatus(): Promise<NetworkExtensionStatu
     if (!mitmLine) return "not_installed";
 
     // systemextensionsctl flags are the first two columns; "*" means set.
-    // Order is "enabled active" — both must be "*" for the extension to work.
+    // Order is "enabled active". Both must be "*" for the extension to work.
     // Example strings seen in the wild:
     //   "*\t*\tS8XHQB96PW\torg.mitmproxy.macos-redirector..." → enabled
     //   "\t*\tS8XHQB96PW\torg.mitmproxy.macos-redirector..."  → waiting
@@ -216,7 +216,7 @@ export async function installCaCert(): Promise<boolean> {
 
   try {
     if (isMacos()) {
-      // Uses `security` CLI — requires password via sudo
+      // Uses `security` CLI (requires password via sudo)
       await execFileP("sudo", [
         "security", "add-trusted-cert",
         "-d", "-r", "trustRoot",
@@ -466,7 +466,7 @@ async function resolveMitmdumpPath(): Promise<string> {
     // `where` lists every match, CRLF-terminated: keep the first, without \r.
     return stdout.trim().split(/\r?\n/)[0]!.trim();
   } catch {
-    return "mitmdump"; // fallback — hope it's on PATH at boot time
+    return "mitmdump"; // fallback: hope it's on PATH at boot time
   }
 }
 
@@ -547,13 +547,13 @@ WantedBy=default.target
 
 /**
  * Install the mitmproxy interceptor as an OS service so it starts on boot.
- * Stops any existing detached mitmdump process first — the OS service takes over.
+ * Stops any existing detached mitmdump process first. The OS service takes over.
  */
 export async function installInterceptorService(target: string, secret?: string): Promise<boolean> {
   // Ensure the addon script is up-to-date with the target URL and secret
   writeAddonScript(target, secret);
 
-  // Stop any manually-spawned mitmdump — OS service will manage it now
+  // Stop any manually-spawned mitmdump (OS service will manage it now)
   await stopInterceptor();
 
   const mitmdumpPath = await resolveMitmdumpPath();
@@ -597,7 +597,7 @@ async function installInterceptorMacOS(mitmdumpPath: string, target: string): Pr
 
   writeFileSync(LAUNCHD_PLIST, buildInterceptorPlist(mitmdumpPath, target), "utf-8");
 
-  // Load — try modern `bootstrap` first, fallback to legacy `load`
+  // Load: try modern `bootstrap` first, fallback to legacy `load`
   const uid = String(process.getuid?.() ?? 501);
   try {
     await execFileP("launchctl", ["bootstrap", `gui/${uid}`, LAUNCHD_PLIST]);

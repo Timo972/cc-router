@@ -125,7 +125,7 @@ async function stopProxy(opts: { keepConfig?: boolean; full?: boolean }): Promis
 
 function printDone(anythingDone: boolean): void {
   if (!anythingDone) {
-    console.log(chalk.gray("\nNothing to do — proxy was not running and config was not set."));
+    console.log(chalk.gray("\nNothing to do: proxy was not running and config was not set."));
   } else {
     console.log(chalk.green("\n✓ Done."));
     console.log(chalk.gray("  To re-enable: cc-router start"));

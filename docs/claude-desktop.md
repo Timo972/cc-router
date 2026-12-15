@@ -1,17 +1,17 @@
 # Claude Desktop support
 
 Claude Desktop (chat + Cowork) **can** be routed through CC-Router, but unlike
-Claude Code it does not respect `ANTHROPIC_BASE_URL` — it talks directly to
+Claude Code it does not respect `ANTHROPIC_BASE_URL`. It talks directly to
 `api.anthropic.com` through an embedded Anthropic SDK. To redirect that traffic,
 CC-Router uses [mitmproxy](https://mitmproxy.org/) in *local redirect mode*: a
 process-scoped interceptor that captures only Claude Desktop's network traffic
 and forwards it to the proxy.
 
-This is **opt-in** — the setup wizard asks whether you want it.
+This is **opt-in**: the setup wizard asks whether you want it.
 
 ## Requirements
 
-- **mitmproxy ≥ 10.1.5** (macOS, Windows) or **≥ 11.1** (Linux — requires kernel ≥ 6.8)
+- **mitmproxy ≥ 10.1.5** (macOS, Windows) or **≥ 11.1** (Linux, requires kernel ≥ 6.8)
 - Permission to trust the mitmproxy CA certificate: an admin password on macOS and Linux, a confirmation dialog on Windows (the CA goes into the current user's store there)
 - On macOS: one-time manual approval of mitmproxy's Network Extension in System Settings
 
@@ -46,14 +46,14 @@ Then start the interceptor:
 cc-router client start-desktop
 ```
 
-Open Claude Desktop and send a message — the request is intercepted and
+Open Claude Desktop and send a message. The request is intercepted and
 redirected to CC-Router.
 
 > **Claude Desktop traffic is normally unscoped.** Requests carrying exactly one
 > valid `X-Claude-Code-Session-Id` get cache-aware sticky affinity; requests
 > without one use load-aware unscoped routing and get no affinity. Claude Desktop
 > doesn't send the header, so it takes the unscoped path. That is expected, not a
-> misconfiguration — see [Session routing](session-routing.md).
+> misconfiguration (see [Session routing](session-routing.md)).
 
 ## Stopping / removing interception
 
@@ -75,7 +75,7 @@ mitmproxy (local mode)
 CC-Router :3456 ──► api.anthropic.com  (with OAuth Bearer token)
 ```
 
-mitmproxy's local mode is *process-scoped* — it only intercepts traffic from the
+mitmproxy's local mode is *process-scoped*: it only intercepts traffic from the
 Claude process, not your browser, curl, or any other app. The OS-level
 interception uses:
 
@@ -87,7 +87,7 @@ interception uses:
 
 ## Troubleshooting
 
-- **macOS: "provider rejected new flow"** — re-enable Mitmproxy Redirector in System Settings → General → Login Items & Extensions → Network Extensions, then restart mitmproxy.
-- **Windows: UAC prompt every start** — expected; mitmproxy's redirector needs admin at runtime.
-- **Linux: "eBPF program failed to load"** — check your kernel version with `uname -r`. You need ≥ 6.8.
-- **Chat shows "failed to connect"** — make sure CC-Router is reachable from the mitmproxy process. Run `curl http://localhost:3456/cc-router/health` to verify the proxy is up.
+- **macOS: "provider rejected new flow"**: re-enable Mitmproxy Redirector in System Settings → General → Login Items & Extensions → Network Extensions, then restart mitmproxy.
+- **Windows: UAC prompt every start**: expected; mitmproxy's redirector needs admin at runtime.
+- **Linux: "eBPF program failed to load"**: check your kernel version with `uname -r`. You need ≥ 6.8.
+- **Chat shows "failed to connect"**: make sure CC-Router is reachable from the mitmproxy process. Run `curl http://localhost:3456/cc-router/health` to verify the proxy is up.

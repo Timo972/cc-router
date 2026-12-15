@@ -1,4 +1,4 @@
-# OAuth Tokens — How they work
+# OAuth Tokens: How they work
 
 ## API keys vs OAuth tokens
 
@@ -69,8 +69,8 @@ cc-router accounts login claude --id max-2
 cc-router drives the sign-in, reads the resulting credentials out of the
 Keychain (macOS) or `~/.claude/.credentials.json` (Linux/Windows) and stores
 them under the id you gave. Repeat it per account; there is no need to log out
-and back in between them. If you already hold credentials elsewhere — a running
-Claude Code login, or tokens you can paste — `cc-router accounts add claude`
+and back in between them. If you already hold credentials elsewhere (a running
+Claude Code login, or tokens you can paste), `cc-router accounts add claude`
 imports those instead of starting a new sign-in.
 
 ## Signing in from cc-router
@@ -84,7 +84,7 @@ login, so nothing breaks, but `claude` run directly will act as that account.
 The resulting token is valid for one year, has no refresh token and carries the
 `user:inference` scope only. Such an account routes normally, shows as
 `token-only`, gets no usage snapshot or identity metadata (rate limiting falls
-back to response headers), and needs a new sign-in when it expires — cc-router
+back to response headers), and needs a new sign-in when it expires. cc-router
 marks it `re-auth required` at that point.
 
 `cc-router accounts reauth <id>` looks up the account's provider and cached
@@ -94,8 +94,8 @@ select the account and press `l`.
 ## Token scopes
 
 cc-router requires these scopes:
-- `user:inference` — make API requests
-- `user:profile` — identify the account
+- `user:inference`: make API requests
+- `user:profile`: identify the account
 
 If a refresh returns a token without `user:inference`, requests will fail with `403 Forbidden`.
 

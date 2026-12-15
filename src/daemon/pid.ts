@@ -3,7 +3,7 @@ import { PID_PATH, PROXY_PORT } from "../config/paths.js";
 import { ensureConfigDir } from "../config/manager.js";
 
 /**
- * Whether this process owns the PID file — i.e. its lifetime is what `cc-router
+ * Whether this process owns the PID file, i.e. its lifetime is what `cc-router
  * stop` should act on.
  *
  * Both the background daemon (`CC_ROUTER_DAEMON`) and the OS service manager
@@ -90,15 +90,15 @@ export function removePid(): void {
 
 /**
  * Check if a process with the given PID is alive.
- * Uses signal 0 — doesn't actually kill the process, just checks existence.
+ * Uses signal 0: doesn't actually kill the process, just checks existence.
  */
 export function isProcessAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
     return true;
   } catch (err) {
-    // ESRCH = no such process — it's dead
-    // EPERM = exists but no permission — it's alive
+    // ESRCH = no such process (it's dead)
+    // EPERM = exists but no permission (it's alive)
     return (err as NodeJS.ErrnoException).code === "EPERM";
   }
 }
@@ -111,7 +111,7 @@ export function getRunningPid(): number | null {
   const pid = readPid();
   if (pid === null) return null;
   if (isProcessAlive(pid)) return pid;
-  // Stale PID — process died without cleanup
+  // Stale PID: process died without cleanup
   removePid();
   return null;
 }
@@ -124,7 +124,7 @@ export function getRunningPid(): number | null {
 export async function isProxyRunning(port = PROXY_PORT): Promise<boolean> {
   const pid = getRunningPid();
   if (pid !== null) {
-    // PID exists — verify it's actually cc-router via health endpoint
+    // PID exists. Verify it's actually cc-router via health endpoint
     try {
       const res = await fetch(`http://localhost:${port}/cc-router/health`, {
         signal: AbortSignal.timeout(1_000),
@@ -134,7 +134,7 @@ export async function isProxyRunning(port = PROXY_PORT): Promise<boolean> {
       return false;
     }
   }
-  // No PID file — try health endpoint directly (foreground/legacy processes)
+  // No PID file. Try health endpoint directly (foreground/legacy processes)
   try {
     const res = await fetch(`http://localhost:${port}/cc-router/health`, {
       signal: AbortSignal.timeout(1_000),

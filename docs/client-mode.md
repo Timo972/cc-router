@@ -1,4 +1,4 @@
-# Client mode — connecting your own devices
+# Client mode: connecting your own devices
 
 Client mode lets you connect another device you own to your private CC-Router
 over a trusted private network.
@@ -31,7 +31,7 @@ cc-router client disconnect
 
 Client mode writes `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` into
 `~/.claude/settings.json`, so Claude Code talks directly to the remote proxy.
-Nothing runs locally — no accounts, no proxy process, no resources.
+Nothing runs locally: no accounts, no proxy process, no resources.
 
 `cc-router status` on a client machine controls the *remote* router rather than a
 local one.
@@ -57,5 +57,5 @@ cc-router client stop-desktop --keep-autostart  Stop it but keep auto-start on b
 When the server has a password, Codex CLI reads it from `CC_ROUTER_TOKEN`; see
 [Codex CLI & OpenAI](codex.md#when-the-router-has-a-password).
 
-Claude Desktop on a client machine needs the same interceptor as on a host — see
-[Claude Desktop](claude-desktop.md).
+Claude Desktop on a client machine needs the same interceptor as on a host (see
+[Claude Desktop](claude-desktop.md)).

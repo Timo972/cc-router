@@ -476,7 +476,7 @@ describe("mountAnthropicMessagesRoute", () => {
 
     expect(calls).toHaveLength(1);
     expect(refresh).toHaveBeenCalledTimes(2);
-    // A refresh that never settles is not a failed refresh — it may still
+    // A refresh that never settles is not a failed refresh. It may still
     // succeed in the background, so no failure bookkeeping runs.
     expect(onRefreshFailure).not.toHaveBeenCalled();
   }, 10_000);
@@ -507,7 +507,7 @@ describe("mountAnthropicMessagesRoute", () => {
         expect(response.status).toBe(429);
         expect(onRefreshFailure).not.toHaveBeenCalled();
 
-        // The refresh now fails, long after the response went out — the same
+        // The refresh now fails, long after the response went out. The same
         // operational failure an in-deadline settle books must still be
         // booked, once.
         settleLate(false);
@@ -736,14 +736,14 @@ describe("mountAnthropicMessagesRoute", () => {
   it("answers 502 instead of hanging when the held failure body dies during a failed failover refresh", async () => {
     // The 429 arrives with headers but its body never completes; while the
     // failover account's token refresh is pending, the upstream socket dies.
-    // The refresh then fails, so the route falls back to the held response —
+    // The refresh then fails, so the route falls back to the held response,
     // which is now a destroyed stream that can never be piped. The client
     // must get a terminal 502, not an open response that never ends.
     const upstreamSockets: import("node:http").ServerResponse[] = [];
     const { server, calls } = scriptedUpstream((_call, _req, res) => {
       res.writeHead(429, { "content-type": "application/json", "content-length": "64" });
       res.write("{\"type\":\"error\"");
-      upstreamSockets.push(res); // held open — destroyed by the refresh mock below
+      upstreamSockets.push(res); // held open, destroyed by the refresh mock below
     });
     const upstreamPort = await listen(server);
     const refresh = vi.fn(async () => {
@@ -778,7 +778,7 @@ describe("mountAnthropicMessagesRoute", () => {
   it("relays every failure unchanged when maxAttempts is 1 (autoFailover: false)", async () => {
     // The config opt-out is wired through as a single-attempt budget: an idle
     // second account exists, but the 429 must pass through untouched with no
-    // second upstream request — the pre-failover contract.
+    // second upstream request (the pre-failover contract).
     const { server, calls } = scriptedUpstream((_call, _req, res) => {
       res.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
       res.end("{\"type\":\"error\"}");
@@ -806,7 +806,7 @@ describe("mountAnthropicMessagesRoute", () => {
 
   it("retries an unscoped plain 5xx wherever a fresh request would route", async () => {
     // A session-less request has no affinity to preserve, and the failed
-    // attempt's still-held lease counts as load — so the retry lands on the
+    // attempt's still-held lease counts as load, so the retry lands on the
     // idle account, exactly where the client's own retry would have gone
     // before the router absorbed it. (Same-account-after-pause is the
     // sticky/single-account behavior, covered above.)
@@ -903,7 +903,7 @@ describe("mountAnthropicMessagesRoute", () => {
           headers: { "content-type": "text/plain" },
           body: "not json",
         });
-        // No fallback route exists in this test app, so Express 404s — the
+        // No fallback route exists in this test app, so Express 404s. The
         // point is that the retry route neither crashed nor forwarded.
         expect(response.status).toBe(404);
       });

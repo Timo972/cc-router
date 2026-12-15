@@ -1,4 +1,4 @@
-# mitmproxy addon — redirects ONLY /v1/messages traffic to CC-Router and
+# mitmproxy addon: redirects ONLY /v1/messages traffic to CC-Router and
 # injects the proxy secret as an auth header.
 #
 # There are TWO cases to handle:
@@ -40,7 +40,7 @@ if not _target_parsed.scheme or not _target_parsed.netloc:
 _target_host = (_target_parsed.hostname or "").lower()
 _target_port = _target_parsed.port or (443 if _target_parsed.scheme == "https" else 80)
 
-# Optional proxy secret — when set, injected as x-api-key on routed requests
+# Optional proxy secret: when set, injected as x-api-key on routed requests
 _secret = os.environ.get("CC_ROUTER_SECRET", "").strip()
 
 # Paths that CC-Router can handle (it injects its own OAuth token)
@@ -56,7 +56,7 @@ def request(flow: http.HTTPFlow) -> None:
     is_anthropic = host == "api.anthropic.com"
     is_target = host == _target_host and port == _target_port
 
-    # Not a host we care about — pass through untouched
+    # Not a host we care about. Pass through untouched
     if not is_anthropic and not is_target:
         return
 

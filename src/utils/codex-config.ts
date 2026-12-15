@@ -99,7 +99,7 @@ function assignmentPattern(key: string): RegExp {
  * quoted-string bodies are stripped out (never inspected), while a `"""`/
  * `'''` delimiter that is NOT nested inside a single-line `"…"`/`'…'` string
  * is preserved verbatim. This is deliberately char-by-char rather than a
- * full TOML parser, but — unlike a naive quote-state toggle — it correctly
+ * full TOML parser, but, unlike a naive quote-state toggle, it correctly
  * leaves literal `"""`/`'''` text INSIDE an ordinary single-line string
  * (e.g. `hint = 'use """ here'`) out of the output entirely, so callers
  * scanning for multiline-string delimiters never mistake it for one.
@@ -184,7 +184,7 @@ function scanTomlLines(lines: string[]): TomlLineScan {
 /**
  * A line is only a real top-level table-header CANDIDATE when it is not
  * inside a multiline string, bracket depth is 0 at its start (i.e. it is
- * not a continuation line of a still-open multiline array — see F2: a
+ * not a continuation line of a still-open multiline array. See F2: a
  * `[1, 2],` row inside `matrix = [ … ]` must never be mistaken for a table
  * header), and the trimmed line structurally starts with `[`.
  */
@@ -209,7 +209,7 @@ function findFirstTableHeaderLine(lines: string[], scan: TomlLineScan): number |
  * Reverses `SUPERSEDED_PREFIX` commenting, but only on lines with clear
  * provenance: outside a multiline string (per `scanTomlLines`), and whose
  * remainder (after stripping the prefix) parses as an assignment of one of
- * `SUPERSEDABLE_KEYS` — the only keys this module ever supersedes. Any other
+ * `SUPERSEDABLE_KEYS`, the only keys this module ever supersedes. Any other
  * line that happens to start with the same text (e.g. a user's own comment,
  * or the literal marker text sitting inside an unrelated multiline string)
  * is left byte-identical.
@@ -230,12 +230,12 @@ function restoreSupersededLines(text: string): string {
 
 /**
  * Comments out (in place) every top-level `key = ...` assignment among
- * `lines[0, scopeEnd)` — i.e. before the managed block's insertion point —
+ * `lines[0, scopeEnd)` (i.e. before the managed block's insertion point),
  * so the block's own value for that key is the only one TOML sees. Matches
- * `key` bare or quoted (`"key"`/`'key'` — TOML permits both for root keys).
+ * `key` bare or quoted (`"key"`/`'key'`, TOML permits both for root keys).
  * Already `SUPERSEDED_PREFIX`-marked lines are left untouched: re-running
  * this on an already-commented line must not double-comment it. Lines
- * inside a multiline string value (per `scanTomlLines`) are skipped too — a
+ * inside a multiline string value (per `scanTomlLines`) are skipped too: a
  * `key = ` looking line THERE is opaque string content, not a live
  * assignment, and must never be mutated.
  */
@@ -275,7 +275,7 @@ function stripManagedBlock(existing: string): { next: string; removed: boolean }
  * `existing` (after stripping any prior managed block and restoring any
  * superseded lines), so the block's top-level keys (`model`,
  * `model_provider`) always land at the document's top level per TOML
- * semantics — never silently swallowed into a later `[table]`. Falls back to
+ * semantics, never silently swallowed into a later `[table]`. Falls back to
  * EOF when the config has no table header at all. Any pre-existing top-level
  * assignment of a key the block will also emit is commented out
  * (`SUPERSEDED_PREFIX`) rather than deleted, so `stripManagedBlock` can hand
@@ -312,7 +312,7 @@ function quotedTomlValue(block: string, key: string): string | undefined {
  * TOML parser and can have blind spots. Before any write actually touches
  * disk, the candidate content is parsed with a real TOML parser and checked
  * against the invariants the write is supposed to establish. Any violation
- * throws — loudly refusing to write — rather than silently corrupting the
+ * throws (loudly refusing to write) rather than silently corrupting the
  * user's `~/.codex/config.toml`.
  */
 function assertValidManagedWrite(next: string, defaultModel: string | undefined): void {
@@ -342,8 +342,8 @@ function assertValidManagedWrite(next: string, defaultModel: string | undefined)
 /**
  * Safety net (F0) for the remove/strip path: the result of removing the
  * managed block and restoring superseded lines must still be valid TOML.
- * On failure, throw instead of writing — same loud-refusal contract as
- * `assertValidManagedWrite`.
+ * On failure, throw instead of writing (same loud-refusal contract as
+ * `assertValidManagedWrite`).
  */
 function assertParsesAsToml(next: string): void {
   try {
@@ -454,7 +454,7 @@ export function writeCodexRouterConfigFromClient(
 
   // Codex hard-aborts on startup with "Missing environment variable" when
   // env_key names a var that isn't set. Only emit it when a remote secret is
-  // actually configured — otherwise there is nothing for that var to hold,
+  // actually configured. Otherwise there is nothing for that var to hold,
   // and a router-side 401 on first request is a far better failure mode than
   // Codex refusing to launch at all.
   const hasSecret = Boolean(cfg.client.remoteSecret);

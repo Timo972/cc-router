@@ -101,7 +101,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
     normalizer.convert({ type: "response.output_text.delta", delta: "Par" });
 
     // The collector and the usage observer both read this frame as a failed
-    // stream. Closing the message here would emit end_turn — telling the
+    // stream. Closing the message here would emit end_turn, telling the
     // client a truncated turn finished normally. Ending without message_stop
     // is what a truncated stream looks like, and what clients surface as the
     // error it is.

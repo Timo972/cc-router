@@ -120,14 +120,14 @@ cc-router docker restart [service]  Restart a service without rebuilding (defaul
 hands the terminal to `claude auth login --claudeai`, which opens the browser
 itself (`--long-lived` runs `claude setup-token` instead, for a one-year token
 without a refresh token). For OpenAI and Grok it runs the device-code flow and
-opens the verification page — with the one-time code already filled in for
+opens the verification page, with the one-time code already filled in for
 OpenAI, plus the email on a re-auth. `cc-router accounts add` never opens
 anything; it only imports credentials that already exist on the machine or that
 you paste in.
 
 `cc-router accounts reauth <id>` signs an existing account in again under the
 same id, looking up its provider and cached email. The dashboard does the same
-on `l` with an account selected — see [Status dashboard](dashboard.md).
+on `l` with an account selected (see [Status dashboard](dashboard.md)).
 
 ## Proxy password
 
@@ -195,7 +195,7 @@ do not set them yourself.
 ## Toggling a CLI while the proxy stays up
 
 `cc-router start` / `stop` control the proxy process. To send only one CLI back
-to native auth — or point it at the proxy again — without tearing the router
+to native auth (or point it at the proxy again) without tearing the router
 down:
 
 ```bash
@@ -207,7 +207,7 @@ cc-router cli codex stop      # Codex CLI → native OpenAI auth
 ```
 
 `cc-router claude …` and `cc-router codex …` are shortcuts for the same commands.
-`cli` is the grouping — not `provider`, which already means the Anthropic/OpenAI
+`cli` is the grouping, not `provider`, which already means the Anthropic/OpenAI
 account pool. `cc-router client` is remote client mode (connecting this machine
 to another CC-Router), see [Client mode](client-mode.md).
 

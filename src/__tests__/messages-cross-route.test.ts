@@ -365,7 +365,7 @@ describe("mountMessagesCrossProviderRoute", () => {
   it("collapses OpenAI Responses SSE ending in response.incomplete into Anthropic-shaped JSON with its usage, not a 502", async () => {
     // response.incomplete fires when generation stops without completing
     // (e.g. hitting max_output_tokens), but still carries a full response
-    // with usage — a usable partial answer, not a transport failure.
+    // with usage: a usable partial answer, not a transport failure.
     const forward: ForwardOpenAI = async () => new Response(
       new ReadableStream({
         start(controller) {
@@ -404,7 +404,7 @@ describe("mountMessagesCrossProviderRoute", () => {
         model: "gpt-5.4-mini",
         content: [{ type: "text", text: "Par" }],
         // The turn was cut off by the output-token ceiling, so it must not be
-        // reported as a deliberate end_turn — and this reconstructed-response
+        // reported as a deliberate end_turn, and this reconstructed-response
         // path, not the JSON branch, is what a non-streaming client gets since
         // Codex always streams.
         stop_reason: "max_tokens",
@@ -497,7 +497,7 @@ describe("mountMessagesCrossProviderRoute", () => {
   });
 
   it("reports a 502 when a non-stream collect gets a truncated stream", async () => {
-    // Every frame parses, but the stream simply stops before completing —
+    // Every frame parses, but the stream simply stops before completing, so
     // partial text must not be dressed up as a finished answer.
     const forward: ForwardOpenAI = async () => new Response(
       new ReadableStream({
@@ -1140,7 +1140,7 @@ describe("mountMessagesCrossProviderRoute crash safety (F1)", () => {
     const forward: ForwardOpenAI = async opts => {
       forwardStarted.resolve();
       // Hold the response until the ingress has actually registered the
-      // disconnect — waiting on the client's own close event is not enough,
+      // disconnect. Waiting on the client's own close event is not enough,
       // since the server observes it a tick later. That ordering is the whole
       // question here: whether a bodyless stream arriving after the hangup
       // reads as upstream's failure or as ours to ignore.
@@ -1202,8 +1202,8 @@ describe("mountMessagesCrossProviderRoute crash safety (F1)", () => {
           controller.enqueue(encoder.encode("data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n"));
           controller.enqueue(encoder.encode("data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"boom\"}}}\n\n"));
           failedSent.resolve();
-          // Aborting a real fetch errors its body, so the pending read rejects
-          // — which is what loses a verdict carried on the return value.
+          // Aborting a real fetch errors its body, so the pending read rejects,
+          // which is what loses a verdict carried on the return value.
           opts.signal?.addEventListener("abort", () => controller.error(new Error("aborted")));
         },
       }) as BodyInit,
@@ -1276,7 +1276,7 @@ describe("mountMessagesCrossProviderRoute crash safety (F1)", () => {
       const res = await postMessages(baseUrl, { stream: true });
       // Headers are already flushed by the time the missing completion is
       // detected, so the client still gets the real HTTP 200 and whatever
-      // normalized events had already streamed — only message_stop, which is
+      // normalized events had already streamed. Only message_stop, which is
       // only emitted in response to response.completed, is missing.
       expect(res.status).toBe(200);
       const text = await res.text();

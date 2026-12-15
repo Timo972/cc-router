@@ -47,7 +47,7 @@ export function extractCodexSessionKey(request: IncomingMessage, body: unknown):
   return normalizeSessionId(promptCacheKey);
 }
 
-/** Local OpenAI/Responses-shaped rejection — zero upstream requests were made. */
+/** Local OpenAI/Responses-shaped rejection: zero upstream requests were made. */
 export function sendOpenAINoEligibleResponse(
   error: NoEligibleAccountError,
   response: Response,

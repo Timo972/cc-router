@@ -4,7 +4,7 @@
 
 **One local proxy. All of your Claude and ChatGPT subscriptions.**
 
-Route Claude Code, Codex CLI and Claude Desktop across every subscription you own —
+Route Claude Code, Codex CLI and Claude Desktop across every subscription you own,
 cache-aware, with automatic failover, and without changing how you work.
 
 [![npm](https://img.shields.io/npm/v/@timo972/cc-router)](https://www.npmjs.com/package/@timo972/cc-router)
@@ -37,29 +37,29 @@ another account *before a single response byte reaches the client*.
 
 The part that makes it usable day to day: each conversation stays **pinned to one
 account**. A Claude Code turn resends its whole prior context, and Anthropic caches that
-prefix *per account* — scatter the turns and you re-pay for the cache every time. CC-Router
+prefix *per account*. Scatter the turns and you re-pay for the cache every time. CC-Router
 distributes *new* sessions instead of individual requests, so your cache stays warm.
 
 Everything else is unchanged. Same `claude`, same `codex`, same streaming, extended
-thinking, tool use and prompt caching — passed through byte for byte.
+thinking, tool use and prompt caching, passed through byte for byte.
 
 ## Features
 
-- **Cache-aware session routing** — pins each session to one account, spreads new sessions across 2–20 accounts ([details](docs/session-routing.md))
-- **Automatic failover & retry** — a `429` moves to another account, a `5xx` is retried in-router, always before the first response byte
-- **Multi-provider routing** — model prefixes send `claude/*` to Claude subscriptions and `openai/*` / `gpt-*` to ChatGPT/Codex ([details](docs/codex.md))
-- **Model-aware rate limits** — skips accounts whose global or per-model allowance is spent, and respects scoped cooldowns
-- **Automatic token refresh** — OAuth tokens refresh before expiry and are written atomically ([details](docs/oauth-tokens.md))
-- **Live dashboard** — terminal UI for account health, usage windows, live activity, and routing toggles ([details](docs/dashboard.md))
-- **Grok CLI overview** — your Grok/xAI subscription's plan and session state in the same dashboard, alongside the accounts that are routed ([details](docs/grok.md))
-- **Guided setup** — `cc-router setup` pulls tokens from the Keychain or credentials file and wires up your clients
-- **Client mode** — point another device you own at your private router ([details](docs/client-mode.md))
+- **Cache-aware session routing**: pins each session to one account, spreads new sessions across 2–20 accounts ([details](docs/session-routing.md))
+- **Automatic failover & retry**: a `429` moves to another account, a `5xx` is retried in-router, always before the first response byte
+- **Multi-provider routing**: model prefixes send `claude/*` to Claude subscriptions and `openai/*` / `gpt-*` to ChatGPT/Codex ([details](docs/codex.md))
+- **Model-aware rate limits**: skips accounts whose global or per-model allowance is spent, and respects scoped cooldowns
+- **Automatic token refresh**: OAuth tokens refresh before expiry and are written atomically ([details](docs/oauth-tokens.md))
+- **Live dashboard**: terminal UI for account health, usage windows, live activity, and routing toggles ([details](docs/dashboard.md))
+- **Grok CLI overview**: your Grok/xAI subscription's plan and session state in the same dashboard, alongside the accounts that are routed ([details](docs/grok.md))
+- **Guided setup**: `cc-router setup` pulls tokens from the Keychain or credentials file and wires up your clients
+- **Client mode**: point another device you own at your private router ([details](docs/client-mode.md))
 - **Flexible deployment**: background daemon, native auto-start (launchd on macOS, systemd on Linux, a login entry on Windows), foreground, or Docker Compose ([details](docs/installation.md))
-- **Locked down by default** — tokens stay on your machine, proxy auth is required on non-loopback binds ([details](docs/security.md))
+- **Locked down by default**: tokens stay on your machine, proxy auth is required on non-loopback binds ([details](docs/security.md))
 
 ## Supported platforms and harnesses
 
-**Routed** — requests are proxied to these:
+**Routed**: requests are proxied to these:
 
 | Platform | Auth | Route |
 |---|---|---|
@@ -67,7 +67,7 @@ thinking, tool use and prompt caching — passed through byte for byte.
 | OpenAI ChatGPT / Codex subscriptions | OAuth device code | `/v1/responses` |
 | Anything LiteLLM supports (optional) | API keys, via LiteLLM | `/v1/messages` ([setup](docs/litellm-setup.md)) |
 
-**Monitored** — tracked and shown in the dashboard, not proxied:
+**Monitored**: tracked and shown in the dashboard, not proxied:
 
 | Platform | Auth | What you get |
 |---|---|---|
@@ -97,7 +97,7 @@ cc-router setup
 # 3. Start the proxy
 cc-router start
 
-# 4. Use Claude Code as usual — the proxy is transparent
+# 4. Use Claude Code as usual (the proxy is transparent)
 claude
 ```
 
@@ -178,5 +178,5 @@ For development setup, code conventions and the PR process, see [CONTRIBUTING.md
 
 This project began as a fork of [VictorMinemu/CC-Router](https://github.com/VictorMinemu/CC-Router)
 and is now maintained independently as [`@timo972/cc-router`](https://www.npmjs.com/package/@timo972/cc-router).
-It is not affiliated with the upstream project — please file issues here rather than upstream.
+It is not affiliated with the upstream project. Please file issues here rather than upstream.
 The original MIT copyright notice is retained in [LICENSE](LICENSE).

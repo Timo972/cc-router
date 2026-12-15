@@ -114,7 +114,7 @@ describe("replaceAnthropicAccountTransaction", () => {
 
   it("restores the replaced account's in-flight count when persistence fails", async () => {
     // A healthy account, because only a routable one can hold an in-flight
-    // request — and replacing a live account is exactly when losing its
+    // request, and replacing a live account is exactly when losing its
     // in-flight count would let the pool over-commit it.
     const pool = new TokenPool([]);
     pool.addAccount(anthropicRecord("max-inflight", "live"));

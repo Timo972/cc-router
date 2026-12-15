@@ -150,7 +150,7 @@ describe("OpenAI subscription token refresher", () => {
     expect(() => pool.acquireBest(new Map())).toThrow(NoEligibleAccountError);
 
     // Re-authentication replaces the credentials rather than re-trying the
-    // rejected ones, so recovery runs through a fresh account record — which
+    // rejected ones, so recovery runs through a fresh account record, which
     // is what `accounts add` installs. Retrying the same dead refresh token
     // is deliberately no longer attempted.
     const reauthed = createOpenAIAccount({
@@ -455,7 +455,7 @@ describe("OpenAI subscription token refresher", () => {
       enabled: true,
     });
     // Simulate an account that starts out unhealthy (e.g. from some prior,
-    // unrelated failure) — the pool hard-blocks it from selection until it
+    // unrelated failure): the pool hard-blocks it from selection until it
     // recovers. A successful refresh below is what should restore that.
     account.healthy = false;
     account.consecutiveErrors = 2;
@@ -581,7 +581,7 @@ describe("OpenAI subscription token refresher", () => {
 
     // First request: the refresh succeeds, but persisting it (e.g. a
     // transient disk-full) throws. This must not fail the request that
-    // triggered the refresh — the caller already has a usable token in memory.
+    // triggered the refresh: the caller already has a usable token in memory.
     const failingSave = vi.fn(() => {
       throw new Error("disk full");
     });
@@ -594,7 +594,7 @@ describe("OpenAI subscription token refresher", () => {
 
     // Second request: no refresh is due (expiresAt was just rotated far into
     // the future), but the account is still dirty from the first request, so
-    // this otherwise-idle call must retry — and clear — the pending write.
+    // this otherwise-idle call must retry (and clear) the pending write.
     account.expiresAt = Date.now() + 60 * 60 * 1000;
     const workingSave = vi.fn();
     const secondOk = await prepareOpenAIAccountForRequest(account, accounts, workingSave);

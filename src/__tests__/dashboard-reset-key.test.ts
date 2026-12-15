@@ -448,7 +448,7 @@ describe("dashboard Ctrl+R Claude limit reset", () => {
 
   it.each([
     [{ code: "already_used", replay: false }, "Reset already used elsewhere for claude-1 · nothing spent now"],
-    [{ code: "not_limited", replay: true }, "claude-1 is not at a limit · an earlier attempt may have used a reset — check rst"],
+    [{ code: "not_limited", replay: true }, "claude-1 is not at a limit · an earlier attempt may have used a reset. Check rst"],
   ])("words %j by whether the router replayed the request id", async (reset, text) => {
     const dash = renderDashboard(claudeHealth(), {}, { rows: 40, columns: 240 });
     try {

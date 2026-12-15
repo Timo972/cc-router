@@ -107,9 +107,9 @@ attempt's random diagnostic ID.
 
 ### Log records
 
-- `account.setup.diagnostic` — provider, method, stage, optional reason and
+- `account.setup.diagnostic`: provider, method, stage, optional reason and
   outcome, exact HTTP status, duration bucket, diagnostic ID.
-- `runtime.failure` — operation, provider, reason, outcome, exact HTTP status,
+- `runtime.failure`: operation, provider, reason, outcome, exact HTTP status,
   bounded attempt / pool-size / concurrency / duration values, optional
   diagnostic ID.
 
@@ -123,7 +123,7 @@ Operations: `proxy.request`, `provider.inference`, `oauth.refresh`,
 `provider.usage_refresh`, `model.discovery`.
 
 A span may carry only: operation, trace/span/parent IDs, kind, start time,
-duration, status, and these attributes — HTTP method and status code, provider
+duration, status, and these attributes: HTTP method and status code, provider
 (`anthropic`/`openai`/`other`), route (`messages`/`responses`/`other`), model
 family (`fable`/`sonnet`/`opus`/`haiku`/`codex`/`other`), request source
 (`cli`/`desktop`/`api`/`other`), runtime mode, streaming flag, stream outcome,
@@ -194,7 +194,7 @@ response headers, URLs, query strings, peer addresses; account IDs or names,
 Claude session IDs, user IDs, emails, usernames; hostnames, home or working
 directories, absolute paths, command lines, PIDs, environment variables;
 raw exception messages, cause chains, custom error properties, or arbitrary
-attributes — raw, encoded, or hashed.
+attributes (raw, encoded, or hashed).
 
 Telemetry failures are swallowed at the telemetry boundary and never change
 proxy responses, streamed bytes, retry behavior, exit codes, or crash

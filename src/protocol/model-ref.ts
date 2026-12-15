@@ -27,8 +27,8 @@ function cleanModel(model: string | undefined): string | undefined {
  * Unprefixed models that belong to OpenAI anyway.
  *
  * Clients do not all speak this router's `provider/model` convention. The
- * Codex CLI writes the bare slug from its own registry — `model =
- * "gpt-5.6-sol"` in config.toml, or whatever its `/model` picker selects — and
+ * Codex CLI writes the bare slug from its own registry (`model =
+ * "gpt-5.6-sol"` in config.toml, or whatever its `/model` picker selects), and
  * an unprefixed name used to fall through to Anthropic, where the Responses
  * ingress answers `501`. No configuration could redirect it either, since
  * `openAIAliases` is only consulted once a name is already prefixed.

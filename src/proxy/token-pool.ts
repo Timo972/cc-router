@@ -43,15 +43,15 @@ interface CooldownEntry {
 /**
  * Which limit a whole-account cooldown came from. The two usage windows can be
  * superseded by a snapshot reporting on them; `unscoped` covers every limit no
- * snapshot describes — an upstream overload, the OAuth-apps quota, a claim we
- * could not attribute — and is released only by the clock.
+ * snapshot describes (an upstream overload, the OAuth-apps quota, a claim we
+ * could not attribute) and is released only by the clock.
  */
 type GlobalCooldownScope = UsageWindowScope | "unscoped";
 
 /**
  * Operations on one scope's cooldown entries.
  *
- * Both cooldown maps — global scopes and model families — need identical
+ * Both cooldown maps (global scopes and model families) need identical
  * handling, and keeping two copies of it is what let the same merge bug live
  * on in the model path after the global path was fixed. Every mutation goes
  * through these four functions so the invariant has one home.
@@ -63,7 +63,7 @@ const cooldownEntries = {
    * The new event carries the highest sequence, so any entry it also outlasts
    * can neither outlive it nor be released before it. Entries that expire
    * later still say something this one does not, and are kept with their own
-   * sequences — collapsing them onto the newest sequence would let a later,
+   * sequences. Collapsing them onto the newest sequence would let a later,
    * shorter cooldown revive an expiry a refresh had already retired.
    */
   merge(entries: CooldownEntry[] | undefined, until: number, recordedSeq: number): CooldownEntry[] {
@@ -115,7 +115,7 @@ interface AccountCooldowns {
    *
    * Both dimensions carry information that merging destroys. Across scopes: a
    * 529 overload alongside a five-hour 429 must not merge, or a usage snapshot
-   * would clear the overload it cannot speak for — or the brief overload would
+   * would clear the overload it cannot speak for, or the brief overload would
    * make the multi-hour cooldown permanently unsupersedable, depending on
    * arrival order. Within a scope: keeping only the longest expiry but
    * stamping it with the newest event's sequence would let a later, shorter
@@ -170,7 +170,7 @@ function reportsHeadroom(value: unknown): boolean {
  * stamped after the response body is parsed, so a refresh already on the wire
  * when a limit is hit completes afterwards while describing the account as it
  * was before. Comparing that would treat pre-limit data as post-limit
- * evidence. Wall-clock ms cannot substitute either — the 429, its headers, and
+ * evidence. Wall-clock ms cannot substitute either: the 429, its headers, and
  * the refresh the router starts from it all land in one event-loop turn and
  * read the same millisecond. A snapshot with no token never supersedes.
  */
@@ -188,8 +188,8 @@ function supersedingSequence(usage: AccountUsageSnapshot | undefined): number | 
  *
  * `status` is a snapshot of the last response's headers, and the reset
  * timestamps it is cleared against belong to the window that was limiting
- * *then*. Anything that refills that window early — a plan upgrade being the
- * common case — leaves the flag describing a limit that no longer exists,
+ * *then*. Anything that refills that window early (a plan upgrade being the
+ * common case) leaves the flag describing a limit that no longer exists,
  * and a benched account never receives the response that would correct it.
  * The usage endpoint is the provider's own account of the same windows, so a
  * later snapshot showing headroom supersedes the flag. This is the same
@@ -223,7 +223,7 @@ function usageSupersedesRateLimitedStatus(r: AccountRateLimits): boolean {
  * Decided on the event order for the same reason supersession is: a refresh
  * that starts before a response and finishes after it carries the *older*
  * picture despite the later clock reading. Preferring it there would hide a
- * fresher exhaustion signal behind a snapshot that never saw it — and, since
+ * fresher exhaustion signal behind a snapshot that never saw it and, since
  * cooldown release already runs on sequences, would leave the two halves of
  * the same decision disagreeing about which source is current. Snapshots
  * predating the ordering tokens fall back to the timestamp comparison.
@@ -251,13 +251,13 @@ function trustworthyResetMs(resetAtSeconds: unknown, nowMs: number): number | un
 /**
  * Roll over any rate-limit window whose reset timestamp has passed.
  *
- * `rateLimits` is a snapshot of Anthropic's response headers — utilization
+ * `rateLimits` is a snapshot of Anthropic's response headers: utilization
  * values only refresh when a new response arrives. That creates a stuck
  * state in two scenarios:
  *
- *   1. `status: "rate_limited"` — the pool refuses to route to the account,
+ *   1. `status: "rate_limited"`: the pool refuses to route to the account,
  *      so no new response ever updates the status.
- *   2. `fiveHourUtil` / `sevenDayUtil` at or above the user cap — `overUserCap`
+ *   2. `fiveHourUtil` / `sevenDayUtil` at or above the user cap: `overUserCap`
  *      evicts the account from rotation, so the util stays stale at its last
  *      recorded value instead of dropping to ~0 when Anthropic's window resets.
  *
@@ -280,7 +280,7 @@ function clearExpiredRateLimitWindows(a: Account, nowMs: number): void {
   }
 
   // A rolled-over window is no longer *known* to be spent, which is what
-  // unblocks routing — but we have not heard a new figure from the provider
+  // unblocks routing, but we have not heard a new figure from the provider
   // either. Clearing the reading rather than writing a zero keeps that
   // distinction: safeUtilization() reads it as 0 for blocking decisions, while
   // supersession, which releases cooldowns only on reported headroom, still
@@ -331,7 +331,7 @@ export interface TokenPoolOptions {
 /**
  * Build a runtime account from a stored record. Shared by `addAccount` and
  * `replaceAccount` so a replaced account is constructed exactly like a newly
- * added one — including starting healthy, which is what clears a previous
+ * added one, including starting healthy, which is what clears a previous
  * incarnation's terminal auth state.
  */
 function buildAccount(record: AccountRecord): Account {
@@ -377,7 +377,7 @@ export class TokenPool implements AccountPool<Account> {
    * the time the next sweep arrives, so an account left idle across a short
    * cooldown would never be recorded as blocked and its recovery would go
    * unreported. The account-global cooldown setters therefore record it when
-   * the cooldown is created. Model cooldowns deliberately do not — an account
+   * the cooldown is created. Model cooldowns deliberately do not: an account
    * spent on one family is still serving the rest, so it never left rotation.
    *
    * Weak so an account removed while blocked is not retained.
@@ -417,7 +417,7 @@ export class TokenPool implements AccountPool<Account> {
    */
   acquireBest(activeSessions: ReadonlyMap<string, number>, context?: RouteContext): AccountLease {
     if (this.accounts.length === 0) {
-      throw new EmptyPoolError("token pool is empty — add an account first");
+      throw new EmptyPoolError("token pool is empty. Add an account first");
     }
 
     this.sweepExpiredCooldowns();
@@ -504,8 +504,8 @@ export class TokenPool implements AccountPool<Account> {
    * Apply an account-global cooldown to the exact account incarnation routed.
    *
    * `usageWindow` names the window whose limit caused this, when the usage
-   * endpoint reports one for it. Omitting it — an upstream overload, an
-   * OAuth-apps quota, any caller that cannot attribute the limit — makes the
+   * endpoint reports one for it. Omitting it (an upstream overload, an
+   * OAuth-apps quota, any caller that cannot attribute the limit) makes the
    * cooldown purely time-based, since no snapshot describes that limit.
    */
   setGlobalCooldownForAccount(
@@ -899,7 +899,7 @@ export class TokenPool implements AccountPool<Account> {
    *
    * A cooldown expiry is only a cache of "no capacity until T", derived from
    * the reset timestamps attached to a 429. Anything that refills the window
-   * ahead of that timestamp — a plan upgrade being the common case — leaves
+   * ahead of that timestamp (a plan upgrade being the common case) leaves
    * the cached expiry describing a limit that no longer exists, and because
    * the account is benched no new response ever arrives to correct it. That
    * is the same deadlock `clearExpiredRateLimitWindows` resolves for the
@@ -914,7 +914,7 @@ export class TokenPool implements AccountPool<Account> {
    * describes are `unscoped` and stay purely time-based, as do ambiguous ones.
    *
    * Each scope is judged on its own, so releasing one leaves any other still
-   * running — an overload cooldown outlives the quota cooldown beside it.
+   * running: an overload cooldown outlives the quota cooldown beside it.
    *
    * Within scope, releasing opens no hole: `hardBlock` reads the same snapshot
    * for its exhausted-window check, so an account whose capacity is genuinely
@@ -937,7 +937,7 @@ export class TokenPool implements AccountPool<Account> {
 
     // A family the snapshot does not mention is left alone: silence is not
     // evidence of headroom. `active` is deliberately not consulted, matching
-    // matchingModelWindows() — utilization is what gates routing.
+    // matchingModelWindows(): utilization is what gates routing.
     for (const [family, entries] of state.modelUntil) {
       const limit = usage.modelLimits.find(
         candidate => normalizeModelFamily(candidate.modelFamily) === family,
@@ -1132,7 +1132,7 @@ export class TokenPool implements AccountPool<Account> {
   /**
    * Apply a partial update to an account's user-controlled fields.
    * Only `enabled`, `sessionLimitPercent`, and `weeklyLimitPercent` are
-   * touched — token fields are never accepted via this API.
+   * touched. Token fields are never accepted via this API.
    * Returns the updated account, or null if the id was not found.
    */
   updateAccount(id: string, patch: AccountPatch): Account | null {
@@ -1151,7 +1151,7 @@ export class TokenPool implements AccountPool<Account> {
   /**
    * Change an account's id in place. The in-flight counter is keyed by id and
    * must move with it: an open lease's release() re-reads `account.id`, so
-   * after a rename it decrements the NEW key — which would never have been
+   * after a rename it decrements the NEW key, which would never have been
    * incremented, leaving the old key stuck at its count forever. Cooldowns
    * are keyed by the Account object and follow the rename untouched.
    * Returns the renamed account, or null if the id was not found. Callers
@@ -1171,7 +1171,7 @@ export class TokenPool implements AccountPool<Account> {
 
   /**
    * Append a new account built from a persisted AccountRecord.
-   * Rejects duplicates by id — callers should pre-check with findById().
+   * Rejects duplicates by id. Callers should pre-check with findById().
    */
   addAccount(record: AccountRecord): Account {
     if (this.findById(record.id)) {
@@ -1187,7 +1187,7 @@ export class TokenPool implements AccountPool<Account> {
    * replacement and a rollback that undoes the whole swap.
    *
    * `removeAccount` deliberately discards the departing account's in-flight
-   * count and cooldowns — for a real removal that state is garbage. A
+   * count and cooldowns: for a real removal that state is garbage. A
    * replacement whose persistence then fails has to put all of it back, or a
    * rate-limited account returns to the pool looking idle and takes traffic it
    * is still benched for. Capturing that state is only possible in here, which

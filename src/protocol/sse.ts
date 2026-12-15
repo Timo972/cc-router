@@ -9,7 +9,7 @@ export interface ParseSseOptions {
    *
    * Parsing is per line, so one malformed frame never discards the valid
    * events that arrived in the same chunk. Use this wherever parsing is
-   * advisory — passive usage observation, or a relay that must keep streaming
+   * advisory: passive usage observation, or a relay that must keep streaming
    * whatever else it can. Leave it off where a malformed stream must surface
    * as an upstream error (e.g. `collectCodexResponseStream`).
    */
@@ -29,7 +29,7 @@ export function parseSseLines(input: string, options: ParseSseOptions = {}): Par
       try {
         events.push(JSON.parse(payload));
       } catch {
-        // Advisory parse — drop just this frame, keep the rest of the chunk.
+        // Advisory parse: drop just this frame, keep the rest of the chunk.
       }
       continue;
     }

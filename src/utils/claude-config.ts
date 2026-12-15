@@ -82,7 +82,7 @@ function readClaudeSettingsIfPresent(): Record<string, unknown> | undefined {
  *
  * Rules from official Claude Code docs:
  *   - ANTHROPIC_AUTH_TOKEN is sent as "Authorization: Bearer <value>"
- *   - Do NOT append /v1 to ANTHROPIC_BASE_URL — Claude Code adds it automatically
+ *   - Do NOT append /v1 to ANTHROPIC_BASE_URL (Claude Code adds it automatically)
  *   - Merges with existing settings, preserving all other keys
  */
 /**
@@ -106,7 +106,7 @@ export function writeClaudeSettings(port: number, baseUrl?: string, authToken?: 
     config.claudeEnvBackup = captureClaudeEnvBackup(existingEnv);
     writeConfig(config);
   }
-  // ANTHROPIC_BASE_URL: no trailing /v1 — Claude Code appends it automatically
+  // ANTHROPIC_BASE_URL: no trailing /v1 (Claude Code appends it automatically)
   const resolvedUrl = baseUrl ?? `http://localhost:${port}`;
 
   const updated = {

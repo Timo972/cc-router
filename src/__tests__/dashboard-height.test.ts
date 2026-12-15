@@ -107,7 +107,7 @@ function frameHeight(frame: string): number {
   return frame.split("\n").length;
 }
 
-/** An account whose usage carries many model-limit rows — renders much
+/** An account whose usage carries many model-limit rows: it renders much
  *  taller than the fleet's average row. */
 function tallAccount(id: string) {
   const account = makeAccount(id);
@@ -126,7 +126,7 @@ describe("dashboard viewport fitting", () => {
   it("fits the frame into a short terminal and keeps the header visible", async () => {
     // Ink can only erase as many lines as the viewport holds. A frame taller
     // than the terminal makes every poll re-append it, scrolling the header
-    // and OPERATIONS panel permanently out of view — the reported bug.
+    // and OPERATIONS panel permanently out of view (the reported bug).
     const dash = renderDashboard(tallHealth(), {}, { rows: 45, columns: 220 });
     try {
       await dash.waitUntil(() => {
@@ -142,8 +142,8 @@ describe("dashboard viewport fitting", () => {
   });
 
   it("shrinks the activity list before anything else on a mid-size terminal", async () => {
-    // 60 rows: the chrome fits, so the activity list absorbs the deficit —
-    // fewer rows visible, but the newest entries and the header both stay.
+    // 60 rows: the chrome fits, so the activity list absorbs the deficit
+    // (fewer rows visible, but the newest entries and the header both stay).
     const dash = renderDashboard(tallHealth(), {}, { rows: 60, columns: 220 });
     try {
       await dash.waitUntil(() => {
@@ -160,7 +160,7 @@ describe("dashboard viewport fitting", () => {
 
   it("re-fits immediately on a width-only resize that wraps lines taller", async () => {
     // Ink lays out at the new width on its own, but without a rows change the
-    // old hook bailed out of the React commit — so the fitting effect never
+    // old hook bailed out of the React commit, so the fitting effect never
     // remeasured the wrapped (taller) content and the overflow jump returned
     // until the next poll. Any resize must trigger a re-fit.
     const health = tallHealth();
@@ -198,7 +198,7 @@ describe("dashboard viewport fitting", () => {
   it("never emits an unbounded frame while settling after a shrink", async () => {
     // The viewport bound must hold on EVERY React commit, not just the
     // settled one: a shrink that waits for the passive measurement effect
-    // emits the old, now-oversized layout first — and one oversized frame is
+    // emits the old, now-oversized layout first, and one oversized frame is
     // all it takes for the terminal to scroll the header away.
     const dash = renderDashboard(tallHealth(), {}, { rows: 120, columns: 220 });
     try {
@@ -215,7 +215,7 @@ describe("dashboard viewport fitting", () => {
         expect(frameHeight(dash.lastFrame())).toBeLessThanOrEqual(35);
       });
       // Ink itself synchronously repaints the PREVIOUS commit's tree inside
-      // the resize event, before React can deliver the new bound — that one
+      // the resize event, before React can deliver the new bound. That one
       // transient cannot be intercepted, but it is capped by the previous
       // viewport's bound. Everything React emits afterwards must carry the
       // new bound. Without the synchronous bound, the narrower wrapping
@@ -232,7 +232,7 @@ describe("dashboard viewport fitting", () => {
 
   it("keeps the selected account and its delete confirmation visible in a short pane", async () => {
     // Blind whole-frame clipping let keyboard navigation select an account
-    // that was below the clip — and the delete confirmation rendered below
+    // that was below the clip, and the delete confirmation rendered below
     // it too, so a user could confirm a deletion without seeing the target
     // or the prompt. The accounts list must follow its selection like the
     // activity list does.
@@ -264,7 +264,7 @@ describe("dashboard viewport fitting", () => {
   it("does not oscillate when the next hidden account is much taller than average", async () => {
     // The grow step estimated the next account's height from the AVERAGE of
     // the visible rows. Two short accounts followed by one tall account made
-    // grow-add and overflow-remove alternate forever — hundreds of repaints
+    // grow-add and overflow-remove alternate forever: hundreds of repaints
     // per second and React's maximum-update-depth warning.
     const health = tallHealth();
     health.accounts = [makeAccount("short-01"), makeAccount("short-02"), tallAccount("tall-03")];
@@ -292,7 +292,7 @@ describe("dashboard viewport fitting", () => {
   it("keeps the delete confirmation visible when the selected account fills the pane", async () => {
     // A single account with many capacity rows can occupy the whole short
     // pane; the prompt used to render BELOW the account rows, where the clip
-    // swallowed it — while confirmDelete input stayed armed, so an unseen
+    // swallowed it, while confirmDelete input stayed armed, so an unseen
     // `y` deleted the account.
     const health = tallHealth();
     health.accounts = [tallAccount("tall-only")];
@@ -355,7 +355,7 @@ describe("dashboard viewport fitting", () => {
   it("does not oscillate when hidden activity rows wrap to several lines", async () => {
     // The log growth step assumed one line per row. A long details value in
     // a narrow pane wraps to 3-4 lines, so grow-add and overflow-remove
-    // alternated forever — 300+ repaints per 400ms at 56 rows x 80 columns.
+    // alternated forever: 300+ repaints per 400ms at 56 rows x 80 columns.
     const health = tallHealth();
     health.accounts = [makeAccount("only-account")];
     health.recentLogs = health.recentLogs.map(log => ({ ...log, details: "x".repeat(200) }));
@@ -379,7 +379,7 @@ describe("dashboard viewport fitting", () => {
 
   it("keeps the delete confirmation visible even when only the header fits", async () => {
     // With the operations panel present, an 11-12 row pane clipped the
-    // prompt that sat under the ACCOUNTS header — while confirmDelete input
+    // prompt that sat under the ACCOUNTS header, while confirmDelete input
     // stayed armed. An active prompt must outrank everything except the
     // header bar itself.
     const health = tallHealth();
@@ -470,7 +470,7 @@ describe("dashboard viewport fitting", () => {
     // so with the LAST account selected, a controller-driven grow/shrink
     // also shifts the offset. When the offsets were part of the memory
     // reset key, that reset wiped the pending attempt before the overflow
-    // could be denied — grow and shrink alternated forever (200+ repaints
+    // could be denied, so grow and shrink alternated forever (200+ repaints
     // per 400ms across rows 26-32).
     const health = tallHealth();
     health.accounts = [tallAccount("tall-01"), makeAccount("short-02")];

@@ -359,7 +359,7 @@ describe("createHealthAccountViews", () => {
       const ready = await prepareOpenAIAccountForRequest(account, [account], () => {
         throw new Error("disk full");
       });
-      // The token works, so the request proceeds — but the operator needs to
+      // The token works, so the request proceeds, but the operator needs to
       // see that a restart would lose the rotation.
       expect(ready).toBe(true);
     } finally {
@@ -372,7 +372,7 @@ describe("createHealthAccountViews", () => {
     // An account-management write (PATCH/add/delete) rewrites the same file
     // from the same live array, so it puts the rotated credentials on disk
     // even though no refresh was involved. Driven through the server's own
-    // persister — the marker has to clear because that write happened, not
+    // persister: the marker has to clear because that write happened, not
     // because a test called the bookkeeping helper directly.
     const dir = mkdtempSync(join(tmpdir(), "cc-router-persist-"));
     const accountsPath = join(dir, "accounts.json");

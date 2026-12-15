@@ -2,7 +2,7 @@
 
 ## Token storage
 
-OAuth tokens are stored in `~/.cc-router/accounts.json` on your local machine — **never in the repository**.
+OAuth tokens are stored in `~/.cc-router/accounts.json` on your local machine, **never in the repository**.
 
 The file contains:
 ```json
@@ -35,7 +35,7 @@ OpenAI subscription records use the same file but are tagged with a provider:
 ### File permissions
 
 `~/.cc-router/` is created as `0700` and `accounts.json` / `config.json` are
-written `0600` (owner read/write only) on both Linux and macOS — the atomic
+written `0600` (owner read/write only) on both Linux and macOS. The atomic
 temp file is created `0600` and `chmod`ed defensively before the rename. On
 Windows the POSIX mode is not enforced by the filesystem; the files live under
 your user profile and are protected by the profile ACL.
@@ -51,7 +51,7 @@ git status  # accounts.json should not appear
 
 ## Atomic writes
 
-When tokens are refreshed, cc-router writes to a temporary file first and then renames it to `accounts.json`. This prevents file corruption if the process is killed mid-write — a corrupted `accounts.json` would lock you out of all accounts permanently.
+When tokens are refreshed, cc-router writes to a temporary file first and then renames it to `accounts.json`. This prevents file corruption if the process is killed mid-write. A corrupted `accounts.json` would lock you out of all accounts permanently.
 
 ---
 
@@ -62,7 +62,7 @@ When extracting tokens on macOS, cc-router calls:
 security find-generic-password -s "Claude Code-credentials" -w
 ```
 
-This uses `execFile` (not `exec` or `execSync`), passing arguments as a fixed array — **no shell interpolation, no injection risk**. The command only reads from the Keychain; it does not modify anything.
+This uses `execFile` (not `exec` or `execSync`), passing arguments as a fixed array: **no shell interpolation, no injection risk**. The command only reads from the Keychain; it does not modify anything.
 
 ---
 
@@ -91,7 +91,7 @@ in flight cannot be recalled. The endpoint is hardcoded and cannot be
 redirected.
 
 **What is sent:** closed-schema records rebuilt from an allowlist immediately
-before export — sampled proxy spans, setup/runtime diagnostics, a few lifecycle
+before export: sampled proxy spans, setup/runtime diagnostics, a few lifecycle
 events, and sanitized exceptions whose message is a fixed reason code. A random
 installation UUID is the only stable identifier; it is not derived from any
 user, account, host, or machine identity. No PostHog Person profile is created
@@ -113,8 +113,8 @@ is safe for a single machine. It does **not** terminate TLS itself.
 If you serve other devices (server mode / client mode), the proxy secret is sent
 as `Authorization: Bearer <secret>` and **all prompts and responses travel in
 cleartext** on the hop between client and CC-Router (the upstream hop to
-Anthropic/OpenAI is always HTTPS). Anyone on the network path — same LAN, a VPS
-neighbour, or an on-path attacker — can read the secret and the traffic, and
+Anthropic/OpenAI is always HTTPS). Anyone on the network path (same LAN, a VPS
+neighbour, or an on-path attacker) can read the secret and the traffic, and
 replay the secret.
 
 **Requirement for non-loopback use:** put CC-Router behind a TLS-terminating
@@ -127,7 +127,7 @@ proxy.example.com {
 ```
 
 Then bind CC-Router to localhost (default) and let Caddy/nginx/Cloudflare Tunnel
-handle TLS. Server mode also **requires** a proxy secret — CC-Router refuses to
+handle TLS. Server mode also **requires** a proxy secret. CC-Router refuses to
 bind a non-loopback interface without one.
 
 A reverse proxy forwards the public name (`proxy.example.com`) in the `Host`
@@ -215,7 +215,7 @@ store and, for installs made by older versions, the machine store).
 
 In Docker mode, `accounts.json` is mounted from the host into the container. The container runs as the `node` user (non-root). The Dockerfile uses a minimal `node:22-alpine` image.
 
-**Do not push a custom Docker image containing accounts.json** — the `.dockerignore` excludes it, but verify before any custom builds.
+**Do not push a custom Docker image containing accounts.json**: the `.dockerignore` excludes it, but verify before any custom builds.
 
 ---
 

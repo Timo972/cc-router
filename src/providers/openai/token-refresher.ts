@@ -44,7 +44,7 @@ export function hasPendingCredentialWrite(account: OpenAISubscriptionAccount): b
  * Record that every account in `accounts` has reached disk.
  *
  * A whole-pool write makes all of them durable, not just whichever account
- * prompted it — and those writes do not all come from a refresh. Adding,
+ * prompted it, and those writes do not all come from a refresh. Adding,
  * patching, or deleting an account rewrites the same file from the same live
  * array, so a rotation that failed to persist earlier is on disk once any of
  * those succeed. Without this, health keeps reporting `credentialsPendingWrite`
@@ -61,11 +61,11 @@ export function markOpenAICredentialsPersisted(accounts: OpenAISubscriptionAccou
  * Centralizes every write of the account pool to disk so every caller shares
  * the same durability bookkeeping: on success, clears the account's pending
  * flag; on a throw (e.g. disk full, a bad custom `--accounts` path), (re)sets
- * it and logs, but never propagates — the caller's fresh in-memory token
+ * it and logs, but never propagates: the caller's fresh in-memory token
  * remains usable even though it isn't on disk yet.
  *
  * Residual risk: if the process crashes before any retry of a dirty account
- * succeeds, the rotated refresh token is lost from disk — and since OpenAI
+ * succeeds, the rotated refresh token is lost from disk, and since OpenAI
  * already invalidated the old one, that forces re-authentication. The retry
  * cadence (the very next request via `prepareOpenAIAccountForRequest`, or at
  * worst the refresh loop's next ≤5-minute tick) bounds how long that window
@@ -116,7 +116,7 @@ export type OpenAISubscriptionAccount = ProviderAccount & {
 
 /**
  * True when this account's refresh token was terminally rejected. A refresh
- * must never be attempted for it — see `authExpired` above.
+ * must never be attempted for it (see `authExpired` above).
  */
 export function isOpenAIAuthExpired(account: OpenAISubscriptionAccount): boolean {
   return account.authExpired === true;
@@ -180,12 +180,12 @@ export async function prepareOpenAIAccountForRequest(
   const runtime = account as OpenAISubscriptionAccount & OpenAIRuntimeHealthFields;
   // A terminally rejected refresh token can only fail again, and the
   // quarantine branch below would otherwise retry it on every request and
-  // every scheduled tick — thousands of dead POSTs on one client_id. The way
+  // every scheduled tick: thousands of dead POSTs on one client_id. The way
   // back is replacement credentials (re-add the account), not another retry.
   if (isOpenAIAuthExpired(account)) {
     // The flag itself still has to reach disk. If the write that recorded it
     // failed, returning here without retrying would strand `authExpired` in
-    // memory, and the next start would POST the dead token all over again —
+    // memory, and the next start would POST the dead token all over again,
     // exactly what persisting it prevents. Cheap: no request goes out.
     if (hasPendingCredentialWrite(account)) persistCredentials(account, allAccounts, saveAccounts);
     return false;
@@ -201,7 +201,7 @@ export async function prepareOpenAIAccountForRequest(
   }
 
   // The refreshed token is already live in memory, so a persistence failure
-  // must not fail this request — it only means the new token isn't on disk
+  // must not fail this request: it only means the new token isn't on disk
   // yet. `persistCredentials` marks the account dirty so the write is retried
   // (here, or by the refresh loop) instead of silently losing the rotation.
   return refreshAndPersistOpenAIAccount(account, allAccounts, saveAccounts);
@@ -211,7 +211,7 @@ export async function prepareOpenAIAccountForRequest(
  * Refreshes `account`'s token if needed and persists the pool. Used both by
  * `prepareOpenAIAccountForRequest`'s refresh-due branch and by callers that
  * want to force a refresh outside of that gate (e.g. reacting to an upstream
- * 401). Always returns the refresh outcome — a persistence failure never
+ * 401). Always returns the refresh outcome: a persistence failure never
  * turns a successful refresh into a `false` result.
  */
 export async function refreshAndPersistOpenAIAccount(
@@ -224,7 +224,7 @@ export async function refreshAndPersistOpenAIAccount(
   // Persist on a rotated credential, and also on a newly terminal rejection:
   // an `authExpired` that never reaches disk is re-tried from scratch after
   // every restart, which is how a dead token keeps generating OAuth traffic
-  // for days. A failed write here is best-effort — the flag is still live in
+  // for days. A failed write here is best-effort: the flag is still live in
   // memory for this process, and the next start re-derives it from one POST.
   if (ok || (!wasAuthExpired && isOpenAIAuthExpired(account))) {
     persistCredentials(account, allAccounts, saveAccounts);
@@ -240,7 +240,7 @@ export interface RefreshOpenAIAccountsOnceOptions {
  * One scheduled refresh pass over every OpenAI account: due tokens are
  * refreshed, quarantined ones re-tried. Shared by the background loop and
  * the manual reload endpoint so both isolate failures per account the same
- * way. Returns how many accounts did not come out with usable credentials —
+ * way. Returns how many accounts did not come out with usable credentials:
  * an expected refresh rejection counts, not only a thrown error.
  */
 export async function refreshOpenAIAccountsOnce(
@@ -251,7 +251,7 @@ export async function refreshOpenAIAccountsOnce(
   let failed = 0;
   for (const account of [...accounts]) {
     // One account's refresh throwing must not skip every account after it
-    // in this tick — isolate failures per-account.
+    // in this tick. Isolate failures per-account.
     try {
       if (!await prepareOpenAIAccountForRequest(account, accounts, saveAccounts)) failed++;
     } catch (error) {
@@ -364,7 +364,7 @@ async function doRefresh(account: OpenAISubscriptionAccount, span: ActiveTelemet
     data = await res.json() as OpenAIRefreshResponse;
   } catch (error) {
     // Network failure (or malformed response body) must resolve to `false`,
-    // exactly like a non-ok HTTP response — never propagate as a rejection.
+    // exactly like a non-ok HTTP response, never propagate as a rejection.
     markRefreshFailure(account, false);
     recordRuntimeError(error, { operation: "oauth.refresh", provider: "openai" });
     span.fail({ outcome: classifyExpectedRuntimeFailure(error) === "timeout" ? "timeout" : "upstream_error" });
@@ -389,7 +389,7 @@ async function doRefresh(account: OpenAISubscriptionAccount, span: ActiveTelemet
   // once converted. A zero or negative `expires_in` would report success on a
   // token that is already due for another refresh, so every request re-enters
   // the refresh path; a value big enough to overflow the multiplication would
-  // set `expiresAt` to Infinity, which `needsOpenAIRefresh` can never reach —
+  // set `expiresAt` to Infinity, which `needsOpenAIRefresh` can never reach:
   // the same permanent strand as NaN, from the opposite direction.
   if (typeof data.expires_in !== "number" || !Number.isFinite(data.expires_in)) {
     markRefreshFailure(account, false);
@@ -414,8 +414,8 @@ async function doRefresh(account: OpenAISubscriptionAccount, span: ActiveTelemet
 
   // A successful refresh recovers an account the pool previously excluded for
   // being unhealthy (e.g. after a prior failed refresh). Without this, the pool's
-  // hard `!healthy` block means the account never gets acquired again — and thus
-  // never gets another chance to refresh — so it stays excluded until restart.
+  // hard `!healthy` block means the account never gets acquired again (and thus
+  // never gets another chance to refresh), so it stays excluded until restart.
   const runtime = account as OpenAISubscriptionAccount & OpenAIRuntimeHealthFields;
   if (runtime.healthy !== undefined) runtime.healthy = true;
   if (runtime.consecutiveErrors !== undefined) runtime.consecutiveErrors = 0;
@@ -429,8 +429,8 @@ async function doRefresh(account: OpenAISubscriptionAccount, span: ActiveTelemet
 
   // The rotated access token can carry a different plan than the one decoded
   // at account creation (e.g. a Plus->Pro upgrade). Mirrors createOpenAIAccount's
-  // semantics: only overwrite when the new token actually decodes a plan claim —
-  // an undecodable token leaves the previously known plan in place rather than
+  // semantics: only overwrite when the new token actually decodes a plan claim.
+  // An undecodable token leaves the previously known plan in place rather than
   // erasing it, since a missing claim means "unknown", not "no plan".
   if (runtime.rateLimits) {
     const plan = decodeOpenAIPlan(account.accessToken);

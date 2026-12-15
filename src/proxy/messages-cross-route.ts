@@ -61,7 +61,7 @@ export interface MessagesCrossProviderRouteOptions {
   onUpstreamAuthFailure?: (account: OpenAIAccount) => void;
   timeoutMs?: number;
   /** Upstream attempts per client request (default 3). `1` disables
-   *  router-side failover/retry entirely — the `autoFailover: false`
+   *  router-side failover/retry entirely. The `autoFailover: false`
    *  config opt-out is wired through here. */
   maxAttempts?: number;
   /** Delay before re-sending to the SAME account (test override). */
@@ -108,7 +108,7 @@ function extractUpstreamErrorMessage(bodyText: string, status: number): string {
       const message = parsed.error?.message;
       if (typeof message === "string" && message) return message;
     } catch {
-      // Not JSON — fall through to a bounded text snippet below.
+      // Not JSON: fall through to a bounded text snippet below.
     }
     const snippet = trimmed.replace(/[\x00-\x1f\x7f]/g, "").slice(0, MAX_UPSTREAM_ERROR_MESSAGE_LENGTH);
     if (snippet) return snippet;
@@ -118,7 +118,7 @@ function extractUpstreamErrorMessage(bodyText: string, status: number): string {
 
 /**
  * Relay an upstream Codex response in Anthropic Messages shape and report the
- * status the client actually received — which is not always `upstream.status`:
+ * status the client actually received, which is not always `upstream.status`:
  * the Codex backend signals in-stream failures as a `response.failed`/`error`
  * SSE event on an HTTP 200, and those must not be reported as success.
  */
@@ -132,8 +132,8 @@ async function sendOpenAIAsAnthropic(
 ): Promise<OpenAIIngressRelayResult> {
   const onUsage = (usage: CodexUsageTotals | undefined) => applyCodexUsage(entry, usage);
 
-  // A non-OK response is never a Responses payload, whatever its content-type
-  // — parsing it as an event stream or a completed response would translate a
+  // A non-OK response is never a Responses payload, whatever its content-type.
+  // Parsing it as an event stream or a completed response would translate a
   // real upstream failure (401/429/5xx) into an empty "success". Handle it
   // before any content-type dispatch and relay the upstream status verbatim,
   // never a synthesized 502.
@@ -142,7 +142,7 @@ async function sendOpenAIAsAnthropic(
     // Mirror the safe upstream headers so a client can honor the server's
     // backoff: without Retry-After a 429 tells the caller to slow down but not
     // for how long. content-type is skipped for the same reason as the
-    // /v1/responses collected path — res.json() below only sets it when unset,
+    // /v1/responses collected path: res.json() below only sets it when unset,
     // so a mirrored value would silently win over the JSON envelope's own.
     mirrorUpstreamHeaders(upstream.headers, (key, value) => {
       if (key.toLowerCase() === "content-type") return;
@@ -211,7 +211,7 @@ async function collectOpenAIStreamAsAnthropicMessage(
   if (!reader) {
     // An event-stream response with no body cannot have reached a terminal
     // event. Reporting it as a failure keeps the caller from fabricating an
-    // empty 200 — and it is upstream's doing, not a truncation a client
+    // empty 200, and it is upstream's doing, not a truncation a client
     // disconnect could account for, so the ingress must not write it off as a
     // cancellation when both happen at once.
     report.upstreamReportedFailure = true;
@@ -399,7 +399,7 @@ async function collectOpenAIStreamAsAnthropicMessage(
     }),
     usage: usageFromResponseBody({ usage }),
     // Tolerant parsing skips a malformed frame rather than aborting the read,
-    // which keeps a bad nonterminal frame from truncating the stream — but it
+    // which keeps a bad nonterminal frame from truncating the stream, but it
     // also means a malformed *terminal* frame (`response.completed` or
     // `response.incomplete`) would silently vanish. Without an observed
     // terminal event there is no answer to return, so a stream that ends
@@ -431,8 +431,8 @@ async function sendOpenAIStreamAsAnthropic(
   const reader = upstream.body?.getReader();
   if (!reader) {
     res.end();
-    // No body means no terminal response event was ever possible either —
-    // mirror collectOpenAIStreamAsAnthropicMessage's `!reader` case below
+    // No body means no terminal response event was ever possible either.
+    // Mirror collectOpenAIStreamAsAnthropicMessage's `!reader` case below
     // rather than reporting an empty stream as a success.
     report.upstreamReportedFailure = true;
     return "Upstream response had no body";
@@ -471,7 +471,7 @@ async function sendOpenAIStreamAsAnthropic(
       error?: { message?: string };
       response?: { error?: { message?: string } };
     };
-    // Recorded as observed — an aborted read can reject on the very next
+    // Recorded as observed: an aborted read can reject on the very next
     // chunk, and this verdict has to outlive that.
     if (typed.type === "response.failed") {
       failure = typed.response?.error?.message ?? "Response failed";
@@ -512,7 +512,7 @@ async function sendOpenAIStreamAsAnthropic(
     while (true) {
       // A client disconnect ends this loop through the upstream fetch: the
       // ingress aborts its signal, which rejects the pending read. That is the
-      // cancellation path for every relay here — `sendUpstreamResponse` adds a
+      // cancellation path for every relay here. `sendUpstreamResponse` adds a
       // close-event race on top only because it also relays bodies that may
       // not honour the signal.
       const { value, done } = await reader.read();
@@ -555,7 +555,7 @@ async function sendOpenAIStreamAsAnthropic(
   // malformed *terminal* frame (`response.completed` or `response.incomplete`)
   // would silently vanish. Without an observed terminal event the client
   // received a partial answer, not a finished one, so it is reported as a
-  // failure (bytes already relayed to the client are unaffected — only the
+  // failure (bytes already relayed to the client are unaffected: only the
   // status used for stats/activity changes). An explicit response.failed/error
   // message wins, since it says more about what went wrong.
   return failure ?? (completed ? undefined : "Upstream stream ended without a terminal response event");
@@ -625,7 +625,7 @@ export function mountMessagesCrossProviderRoute(
         path: "/v1/messages",
         method: req.method,
         // A Claude-shaped client that happens to route to an OpenAI backend is
-        // still that client — classify it the way the Claude path does.
+        // still that client. Classify it the way the Claude path does.
         source: detectAnthropicClientSource(req.headers),
         openAIRouter: opts.openAIRouter,
         openAIPool: opts.openAIPool,

@@ -1,7 +1,7 @@
 /**
  * Every interactive "get me a credential for this provider" flow, in one place.
  *
- * These functions collect an account and hand it back — they never persist.
+ * These functions collect an account and hand it back. They never persist.
  * The commands that call them decide where the record goes (disk, a running
  * proxy, or both), which is what lets `setup`, `accounts add`, the dashboard's
  * add-account key and the re-authentication path all share one sign-in.
@@ -73,8 +73,8 @@ const CLAUDE_METHOD_TELEMETRY: Record<ClaudeMethod, SetupMethod> = {
 
 function claudeMethodChoices(offer: "login" | "import" | "all"): Array<{ name: string; value: ClaudeMethod }> {
   const login: Array<{ name: string; value: ClaudeMethod }> = [
-    { name: "Sign in with the browser  (claude auth login — recommended)", value: "cli_login" },
-    { name: "Create a long-lived token (claude setup-token — does not change Claude Code's login)", value: "setup_token" },
+    { name: "Sign in with the browser  (claude auth login, recommended)", value: "cli_login" },
+    { name: "Create a long-lived token (claude setup-token, does not change Claude Code's login)", value: "setup_token" },
   ];
   const imports: Array<{ name: string; value: ClaudeMethod }> = [
     ...(isMacos() ? [{ name: "Extract automatically from macOS Keychain", value: "keychain" as const }] : []),
@@ -116,8 +116,8 @@ export async function collectClaudeAccount(
     // once here, and `printDiagnosticId` stays silent for an expected failure.
     const outcome = failAttemptFromError(current.attempt, error, reached);
     if (outcome) printDiagnosticId(outcome);
-    // An expected failure — `claude` missing, or a browser sign-in the operator
-    // closed — is this one account declined, not a dead run. Returning null
+    // An expected failure (`claude` missing, or a browser sign-in the operator
+    // closed) is this one account declined, not a dead run. Returning null
     // puts it on the same footing as the import methods, which already do, so
     // the setup wizard prints "Skipped account N" and keeps the accounts it
     // collected before this one instead of losing them to a stack trace.
@@ -141,7 +141,7 @@ async function collectAnthropicAccount(
   if (method === "cli_login") {
     console.log(chalk.gray("\n  Handing the terminal to Claude Code. Sign in with the account you want to add.\n"));
     tokens = await loginWithClaudeCli({ email: options.email }, undefined);
-    console.log(chalk.green(`  ✓ Signed in — token ${redactToken(tokens.accessToken)}, expires ${formatExpiry(tokens.expiresAt)}`));
+    console.log(chalk.green(`  ✓ Signed in: token ${redactToken(tokens.accessToken)}, expires ${formatExpiry(tokens.expiresAt)}`));
     console.log(chalk.gray("  Note: Claude Code on this machine is now logged in as this account."));
   }
 
@@ -473,7 +473,7 @@ export async function collectReauthRecord(
   options: { longLived?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ record: AccountRecord; attempt: SetupAttempt } | null> {
   console.log(chalk.cyan(`\nRe-authenticating "${target.id}" (${target.provider === "openai_subscription" ? "openai" : "claude"})`
-    + (target.email ? ` — sign in as ${chalk.bold(target.email)}` : "") + "\n"));
+    + (target.email ? `: sign in as ${chalk.bold(target.email)}` : "") + "\n"));
   if (target.provider === "openai_subscription") {
     const { record, attempt } = await loginOpenAIAccount({
       accountId: target.id,

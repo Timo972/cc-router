@@ -190,7 +190,7 @@ describe("writeCodexRouterConfig", () => {
 
     const written = String(writeFileSync.mock.calls[0][1]);
     expect(written).toContain("# cc-router:superseded model_provider = \"openai\"");
-    // Exactly one LIVE top-level model_provider assignment remains — the
+    // Exactly one LIVE top-level model_provider assignment remains: the
     // block's own; the pre-existing one is superseded (commented), not live.
     expect(written.match(/^model_provider\s*=/m)?.length ?? 0).toBe(1);
   });
@@ -335,7 +335,7 @@ describe("writeCodexRouterConfig", () => {
     expect(written).toContain("[model_providers.cc-router]");
   });
 
-  it("handles a config with only root keys (no table headers at all — appends at EOF)", () => {
+  it("handles a config with only root keys (no table headers at all, appends at EOF)", () => {
     const writeFileSync = vi.fn();
     const existing = "model = \"gpt-5\"\nmodel_provider = \"openai\"\n";
 
@@ -417,7 +417,7 @@ describe("writeCodexRouterConfig", () => {
     const startLine = lines.findIndex(l => l === "# cc-router:start");
     const headerLine = lines.findIndex(l => l === "[profiles.work]");
     // A `"""` inside a `#` comment must not be counted as a multiline-string
-    // delimiter — the odd-count-in-comment bug would otherwise flip the
+    // delimiter. The odd-count-in-comment bug would otherwise flip the
     // scanner into "inside a string" and hide the real header entirely,
     // pushing the block to EOF instead of before `[profiles.work]`.
     expect(startLine).toBeGreaterThanOrEqual(0);
@@ -447,7 +447,7 @@ describe("writeCodexRouterConfig", () => {
     writeCodexRouterConfig({ homeDir: "/tmp/home", baseUrl: "http://localhost:3456/v1", fs });
 
     // The line inside the multiline string is pure string content, not a
-    // live root assignment — it must be left byte-identical, never
+    // live root assignment. It must be left byte-identical, never
     // commented out with SUPERSEDED_PREFIX.
     expect(stored).toContain("model_provider = \"example\"");
     expect(stored).not.toContain("# cc-router:superseded model_provider = \"example\"");
@@ -496,7 +496,7 @@ describe("writeCodexRouterConfig", () => {
     const startLine = lines.findIndex(l => l === "# cc-router:start");
     const headerLine = lines.findIndex(l => l === "[profiles.work]");
     // A literal `"""` inside an ordinary single-line string must not be
-    // mistaken for a multiline-string delimiter — the scanner must still
+    // mistaken for a multiline-string delimiter: the scanner must still
     // find the REAL table header and insert the block before it.
     expect(startLine).toBeGreaterThanOrEqual(0);
     expect(headerLine).toBeGreaterThanOrEqual(0);
@@ -603,7 +603,7 @@ describe("writeCodexRouterConfig", () => {
     removeCodexRouterConfig({ homeDir: "/tmp/home", fs });
 
     // Both lines carry the SUPERSEDED_PREFIX text, but neither is a
-    // managed-key assignment (`model`/`model_provider`) — one sits inside a
+    // managed-key assignment (`model`/`model_provider`): one sits inside a
     // multiline string, the other is an unrelated free-floating comment.
     // Both must be left untouched by remove.
     expect(stored).toContain("# cc-router:superseded some_random = \"y\"");
@@ -615,7 +615,7 @@ describe("writeCodexRouterConfig", () => {
     // START/END markers are found by plain substring search
     // (`managedBlockBounds`), so if that literal text happens to appear
     // inside what looks like a multiline-string value, slicing the file at
-    // those byte offsets can produce a structurally broken remainder —
+    // those byte offsets can produce a structurally broken remainder:
     // here, an orphaned bare word with no `=`/`[`/`#`. The parser-backed
     // validator must catch this and throw rather than write it.
     const existing = [

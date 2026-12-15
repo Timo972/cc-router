@@ -55,8 +55,8 @@ async function renderUntil(
   assertion: (output: string) => void,
   props: { baseUrl?: string } = {},
 ): Promise<string> {
-  // A fresh Response per call: a body is single-use, and the dashboard polls —
-  // a shared Response would flip the second poll into the error screen.
+  // A fresh Response per call: a body is single-use, and the dashboard polls.
+  // A shared Response would flip the second poll into the error screen.
   vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(Response.json(health))));
 
   const stdin = Object.assign(new PassThrough(), {

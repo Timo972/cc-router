@@ -249,7 +249,7 @@ describe("mountResponsesRoutes", () => {
 
     expect(activity).toHaveLength(2);
     for (const entry of activity) expect(entry.model.length).toBeLessThanOrEqual(64);
-    // Bounding is for what we retain — the request forwarded upstream still
+    // Bounding is for what we retain. The request forwarded upstream still
     // carries exactly the model the client asked for.
     expect(forwardedModel).toBe(oversized.slice("openai/".length));
   });
@@ -515,7 +515,7 @@ describe("mountResponsesRoutes", () => {
   it("reconciles a non-streaming request whose terminal event is response.incomplete into a 200 JSON body, not a 502", async () => {
     // response.incomplete fires when generation stops without completing
     // (e.g. hitting max_output_tokens) but still carries a full response with
-    // usage — a usable partial answer, not a transport failure.
+    // usage: a usable partial answer, not a transport failure.
     const forward: ForwardOpenAI = async () => new Response(
       new ReadableStream({
         start(controller) {
@@ -732,7 +732,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
       await vi.waitFor(() => expect(openAIPool.getInFlight(account.id)).toBe(0));
 
       // The user pressed Ctrl-C. Nothing upstream failed, so none of this may
-      // be charged to the account — repeated cancellations would otherwise
+      // be charged to the account. Repeated cancellations would otherwise
       // walk it to the unhealthy threshold and a cooldown.
       expect(account.errorCount).toBe(0);
       expect(account.consecutiveErrors).toBe(0);
@@ -751,7 +751,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
         start(controller) {
           controller.enqueue(new TextEncoder().encode('data: {"type":"response.created","response":{"id":"resp_1"}}\n\n'));
           firstChunk.resolve();
-          // No terminal event will ever arrive — the client leaves first.
+          // No terminal event will ever arrive: the client leaves first.
         },
       }) as BodyInit,
       { status: 200, headers: { "content-type": "text/event-stream" } },
@@ -786,7 +786,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
       await vi.waitFor(() => expect(activity).toHaveLength(1));
 
       // A stream cut short never reaches its terminal event, so the observer
-      // reports a failure and the relay may reject outright — both are the
+      // reports a failure and the relay may reject outright. Both are the
       // disconnect's doing, not the account's.
       expect(account.errorCount).toBe(0);
       expect(account.consecutiveErrors).toBe(0);
@@ -805,7 +805,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
 
   it("does not log a client-cancelled relay abort as an error", async () => {
     // Production shape of the abort: the client disconnect aborts the
-    // forward's signal, which rejects the in-flight body read — the relay
+    // forward's signal, which rejects the in-flight body read, so the relay
     // throws "This operation was aborted". The stats already classify this
     // as a cancellation; the log printed "[ERROR] ... relay failed" anyway,
     // eight hours of it in one unattended overnight session.
@@ -942,7 +942,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
     });
 
     // What the request *became* is a failure, and the recorded status has to
-    // say so — an entry typed "error" carrying 200 contradicts itself and
+    // say so: an entry typed "error" carrying 200 contradicts itself and
     // reads as a success anywhere the status is what gets inspected.
     await vi.waitFor(() => expect(activity).toHaveLength(1));
     expect(activity[0]).toEqual(expect.objectContaining({ type: "error", statusCode: 502 }));
@@ -1046,7 +1046,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
       await clientClosed;
       await vi.waitFor(() => expect(openAIPool.getInFlight(account.id)).toBe(0));
 
-      // Resolve the refresh only after the disconnect was observed — the
+      // Resolve the refresh only after the disconnect was observed. The
       // handler must see the terminated response and stop before forwarding.
       refreshResult.resolve(refreshSucceeds);
       await new Promise(resolve => setImmediate(resolve));
@@ -1133,7 +1133,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
     expect(activity.some(entry => entry.type === "error" && entry.statusCode === 500)).toBe(true);
     // An unexpected routing failure must count toward totalErrors exactly
     // like the empty-pool and no-eligible-account branches immediately above
-    // it in runOpenAIIngress — otherwise the daemon's stats would silently
+    // it in runOpenAIIngress. Otherwise the daemon's stats would silently
     // under-report a whole class of routing failures.
     expect(stats.totalErrors).toBe(before + 1);
   });
@@ -1145,7 +1145,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
     });
     const app = express();
     // Force the relay's header-mirroring loop to throw for one specific
-    // header, before res.status()/write() ever runs — simulates a relay
+    // header, before res.status()/write() ever runs. This simulates a relay
     // failure that happens strictly before any upstream bytes are committed.
     app.use((_req, res: ExpressResponse, next) => {
       const original = res.setHeader.bind(res);
@@ -1218,7 +1218,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
     });
 
     await vi.waitFor(() => expect(activity.some(entry => entry.type === "error")).toBe(true));
-    // A REAL relay failure (no client disconnect) must still reach the log —
+    // A REAL relay failure (no client disconnect) must still reach the log:
     // deferring the log line for the cancellation check must not swallow it.
     expect(
       logSpy.mock.calls.map(call => String(call[0])).filter(line => line.includes("operation=relay")),
@@ -1235,7 +1235,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
         forEach: (_cb: (value: string, key: string) => void) => {
           forEachCalls++;
           if (forEachCalls === 1) throw new Error("headers boom");
-          // Second call is the relay's own header-mirror loop — a no-op here.
+          // Second call is the relay's own header-mirror loop, a no-op here.
         },
       },
       // Deliberately no .json() method, so if classification's throw were
@@ -1284,7 +1284,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
       expect(res.headers.get("retry-after")).toBe("120");
       // If content-encoding leaked through, fetch would try to gunzip a body
       // that was never actually compressed and .text() would throw instead
-      // of resolving — a stronger signal than just checking header absence.
+      // of resolving, a stronger signal than just checking header absence.
       await expect(res.text()).resolves.toBe(rawBody);
     });
   });
@@ -1380,17 +1380,17 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
 
       // The client-visible status/body reflect the RELAY's synthesized
       // failure for stats/activity purposes, but the bytes written to the
-      // wire are byte-identical to what upstream sent — the relay never
+      // wire are byte-identical to what upstream sent. The relay never
       // rewrites the stream itself.
       expect(await res.text()).toBe(failedBody);
     });
 
-    // Per-test observables rather than the shared `stats.totalErrors` — see
-    // the note on the preceding test.
+    // Per-test observables rather than the shared `stats.totalErrors` (see
+    // the note on the preceding test).
     await vi.waitFor(() => expect(activity).toHaveLength(1));
     expect(activity[0]).toEqual(expect.objectContaining({ type: "error", statusCode: 502 }));
     // A relay-synthesized failure on an otherwise-200 upstream must still be
-    // counted against the account exactly once — not silently dropped, and
+    // counted against the account exactly once: not silently dropped, and
     // not double-counted if upstream classification already counted it
     // (it did not here, since upstream.status was 200).
     expect(account.errorCount).toBe(errorCountBefore + 1);
@@ -1475,7 +1475,7 @@ const SSE_BODY = `event: response.completed\ndata: ${JSON.stringify({
   response: { id: "resp_1", model: "gpt-5.6-luna", usage: { input_tokens: 100, output_tokens: 25, input_tokens_details: { cached_tokens: 60 } } },
 })}\n\n`;
 
-// response.incomplete is also a terminal Responses event — generation
+// response.incomplete is also a terminal Responses event. Generation
 // stopped without completing (e.g. hitting max_output_tokens), but the frame
 // still carries a full response with usage. It must relay and account like
 // any other successful route, not like response.failed/error.
@@ -1559,7 +1559,7 @@ describe("mountResponsesRoutes sticky routing", () => {
 
     await withServer(app, async baseUrl => {
       // The router itself retries the 429 on the idle account, so the client
-      // sees only the successful response — no round-trip of its own.
+      // sees only the successful response, with no round-trip of its own.
       const first = await post(baseUrl, {}, { "session_id": "s1" });
       expect(first.status).toBe(200);
       await first.text();
@@ -1579,7 +1579,7 @@ describe("mountResponsesRoutes sticky routing", () => {
 
   it("records the real upstream status for a streamed non-SSE error, not a synthesized 502", async () => {
     // A stream:true request whose upstream answers with a plain JSON 429 has no
-    // SSE events to observe, so the missing-completion check must not fire —
+    // SSE events to observe, so the missing-completion check must not fire:
     // the client already received 429 and the activity log has to agree.
     const account = makeRuntimeAccount("openai-a");
     const forwardOpenAI = vi.fn(async () => new Response(
@@ -1682,8 +1682,8 @@ describe("mountResponsesRoutes sticky routing", () => {
       expect(await response.text()).toBe(SSE_BODY);
     });
 
-    // Mirrors the Anthropic path's per-request route log (server.ts) —
-    // previously the OpenAI/Responses ingress logged nothing at all for a
+    // Mirrors the Anthropic path's per-request route log (server.ts).
+    // Previously the OpenAI/Responses ingress logged nothing at all for a
     // successful route, making routing decisions invisible on this path.
     const routeLines = logSpy.mock.calls
       .map(call => call.map(String).join(" "))
@@ -1691,7 +1691,7 @@ describe("mountResponsesRoutes sticky routing", () => {
     expect(routeLines.length).toBeGreaterThan(0);
     // The reason segment must be EXACTLY one of the router's own
     // (session-id-free) labels, with nothing appended beyond the known
-    // segments — account id / req# / exp= / reason. A prior version of this
+    // segments (account id / req# / exp= / reason). A prior version of this
     // assertion only checked that one of these keywords appeared *anywhere*
     // in the line, which would also pass for a leaked `sticky session=<id>`.
     expect(routeLines[0]).toMatch(
@@ -1702,8 +1702,8 @@ describe("mountResponsesRoutes sticky routing", () => {
   it("never logs the client-supplied session identifier, even for a sticky-routed second request", async () => {
     // A distinct account id (not the "openai-a" reused by neighboring tests
     // in this file) so a trailing async log tail from another test can never
-    // bleed into this test's route-line filter — see drainedErrorTotal()
-    // above for the same race in the error-count case.
+    // bleed into this test's route-line filter (see drainedErrorTotal()
+    // above for the same race in the error-count case).
     const account = makeRuntimeAccount("openai-privacy-check");
     const { app } = mountWithPool([account], vi.fn(async () => sseResponse()));
     const sessionId = "session-privacy-check-do-not-leak";
@@ -1725,7 +1725,7 @@ describe("mountResponsesRoutes sticky routing", () => {
       new RegExp(`^\\[[^\\]]+\\] → ${account.id} req#\\d+ exp=\\d+min (sticky)(:fallback)?$`),
     );
     // ... and the session identifier itself must never appear in any logged
-    // line — that is the privacy invariant this test exists to guard.
+    // line. That is the privacy invariant this test exists to guard.
     const allLoggedText = logSpy.mock.calls.map(call => call.map(String).join(" ")).join("\n");
     expect(allLoggedText).not.toContain(sessionId);
   });

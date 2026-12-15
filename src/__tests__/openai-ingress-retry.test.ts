@@ -250,7 +250,7 @@ describe("runOpenAIIngress upstream retry", () => {
     });
 
     // The idle second account was acquired, but its stalled token prepare
-    // must not withhold the ready 429 — one upstream attempt, relayed as-is.
+    // must not withhold the ready 429: one upstream attempt, relayed as-is.
     expect(attempts).toHaveLength(1);
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(activity.at(-1)).toEqual(expect.objectContaining({ type: "error", statusCode: 429 }));

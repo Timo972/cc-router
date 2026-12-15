@@ -236,7 +236,7 @@ export function readAccountsFromPath(path: string): Account[] {
   return deserialize(readRawFromPath(path) as AccountRecord[]);
 }
 
-// Escritura atómica: escribe a .tmp y renombra — evita JSON corrupto si el proceso muere mid-write
+// Escritura atómica: escribe a .tmp y renombra (evita JSON corrupto si el proceso muere mid-write)
 export function writeAccountsAtomic(data: unknown[]): void {
   ensureConfigDir();
   writeAccountsAtomicToPath(ACCOUNTS_PATH, data);
@@ -333,7 +333,7 @@ export function removeAccountRecordById(
 
 /**
  * Rename a stored account record in place, keeping every other field. The
- * uniqueness check spans ALL providers — both live in one accounts.json and
+ * uniqueness check spans ALL providers: both live in one accounts.json and
  * one URL namespace, so two records sharing an id would be unaddressable.
  * Returns the renamed record, or null if no record has `oldId`.
  */
@@ -407,7 +407,7 @@ export function loadOpenAIAccounts(path?: string): OpenAISubscriptionAccount[] {
       expiresAt: a.expiresAt,
       enabled: a.enabled !== false,
       // Without this the flag is lost on restart and the dead refresh token is
-      // POSTed again from scratch — the whole point of persisting it.
+      // POSTed again from scratch (preventing that is the whole point of persisting it).
       ...(a.authExpired === true ? { authExpired: true as const } : {}),
       ...(Array.isArray(a.scopes) ? { scopes: a.scopes } : {}),
       ...(a.sessionLimitPercent !== undefined ? { sessionLimitPercent: a.sessionLimitPercent } : {}),
@@ -480,7 +480,7 @@ export function loadXaiAccounts(path?: string): XaiSubscriptionAccount[] {
 // ─── Proxy config (password, future settings) ─────────────────────────────────
 
 /**
- * Client mode config — when present, this machine is acting as a CLIENT to a
+ * Client mode config: when present, this machine is acting as a CLIENT to a
  * remote (or local) CC-Router instance instead of running its own proxy.
  * Claude Code's ANTHROPIC_BASE_URL points at `remoteUrl`; Claude Desktop
  * (optionally) is intercepted via mitmproxy and redirected to the same URL.
@@ -496,11 +496,11 @@ export interface ClientConfig {
   desktopAutoStart?: boolean;
 }
 
-/** Persisted run preferences — asked once on first `cc-router start`, reused afterwards. */
+/** Persisted run preferences: asked once on first `cc-router start`, reused afterwards. */
 export interface RunPreferences {
   /** How the proxy runs: foreground terminal, detached background, or OS-level auto-start service */
   mode: "foreground" | "background" | "service";
-  /** Bind to 0.0.0.0 (true) vs 127.0.0.1 (false) — true when serving other devices on the network */
+  /** Bind to 0.0.0.0 (true) vs 127.0.0.1 (false). True when serving other devices on the network */
   serverMode: boolean;
   /** Port to listen on (default 3456) */
   port: number;
@@ -532,14 +532,14 @@ export interface ProxyConfig {
    *  opt in to unattended installs from the npm registry. */
   autoUpdate?: boolean;
   /** Router-side failover/retry of upstream 429/5xx responses before the first
-   *  relayed byte. Default: true. Set to false to opt out — every upstream
+   *  relayed byte. Default: true. Set to false to opt out: every upstream
    *  failure then passes through unchanged and the client owns all retries. */
   autoFailover?: boolean;
   /** Default and alias model routing for Claude and OpenAI subscription providers. */
   modelRouting?: ModelRoutingConfig;
   /** Present only when this machine is in "client" mode (connected to a remote CC-Router) */
   client?: ClientConfig;
-  /** Run preferences — asked once on first start, reused on subsequent starts */
+  /** Run preferences: asked once on first start, reused on subsequent starts */
   runPreferences?: RunPreferences;
   /** Original Claude watchdog values saved while CC-Router manages them. */
   claudeEnvBackup?: ManagedClaudeEnvBackup;
@@ -606,7 +606,7 @@ export function getProxyRequestTimeoutMs(): number {
 
 /**
  * Whether the router may retry upstream 429/5xx failures itself. Enabled
- * unless the config explicitly says `"autoFailover": false` — a missing or
+ * unless the config explicitly says `"autoFailover": false`. A missing or
  * malformed value keeps the default on, matching how the other optional
  * proxy settings degrade.
  */
@@ -630,7 +630,7 @@ export function writeConfig(cfg: ProxyConfig): void {
   // client mode and model routing the file still holds.
   readConfigStrict();
   ensureConfigDir();
-  // config.json holds proxySecret and client.remoteSecret — owner-only.
+  // config.json holds proxySecret and client.remoteSecret, so it is owner-only.
   writeFileSecureSync(CONFIG_PATH, JSON.stringify(normalizeProxyConfig(cfg), null, 2));
 }
 
@@ -651,7 +651,7 @@ export function deserialize(records: AccountRecord[]): Account[] {
     },
     // An authExpired account must come back unhealthy. `needsRefresh()` skips
     // it, so the startup refresh that would otherwise fail and clear `healthy`
-    // never runs — and TokenPool.hardBlock() gates only on `enabled && healthy`,
+    // never runs, and TokenPool.hardBlock() gates only on `enabled && healthy`,
     // so defaulting to true here would route live traffic to a dead token.
     healthy: a.authExpired !== true,
     busy: false,

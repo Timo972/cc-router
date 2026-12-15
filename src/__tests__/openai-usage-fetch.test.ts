@@ -146,7 +146,7 @@ describe("parseCodexUsagePayload", () => {
       used_percent: 50,
       limit_window_seconds: 18_000,
       reset_after_seconds: 3_600,
-      reset_at: NOW_SEC - 10, // already past — untrustworthy
+      reset_at: NOW_SEC - 10, // already past, untrustworthy
     };
 
     const update = parseCodexUsagePayload(payload, NOW_MS);
@@ -157,7 +157,7 @@ describe("parseCodexUsagePayload", () => {
     const payload = samplePayload() as Record<string, unknown>;
     (payload["rate_limit"] as Record<string, unknown>)["primary_window"] = {
       used_percent: 250,
-      limit_window_seconds: 60 * 60 * 24 * 365, // a year — beyond the 8-day horizon
+      limit_window_seconds: 60 * 60 * 24 * 365, // a year, beyond the 8-day horizon
       reset_after_seconds: 60 * 60 * 24 * 300,
       reset_at: NOW_SEC + 60 * 60 * 24 * 300,
     };
