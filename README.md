@@ -54,7 +54,7 @@ thinking, tool use and prompt caching — passed through byte for byte.
 - **Grok CLI overview** — your Grok/xAI subscription's plan and session state in the same dashboard, alongside the accounts that are routed ([details](docs/grok.md))
 - **Guided setup** — `cc-router setup` pulls tokens from the Keychain or credentials file and wires up your clients
 - **Client mode** — point another device you own at your private router ([details](docs/client-mode.md))
-- **Flexible deployment** — background daemon, native auto-start (launchd/systemd), foreground, or Docker Compose ([details](docs/installation.md))
+- **Flexible deployment**: background daemon, native auto-start (launchd on macOS, systemd on Linux, a login entry on Windows), foreground, or Docker Compose ([details](docs/installation.md))
 - **Locked down by default** — tokens stay on your machine, proxy auth is required on non-loopback binds ([details](docs/security.md))
 
 ## Supported platforms and harnesses

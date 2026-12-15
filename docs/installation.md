@@ -110,7 +110,7 @@ cc-router start
 |---|---|---|
 | Background daemon | `cc-router start` | Detaches; `cc-router logs -f` to follow |
 | Foreground | `cc-router start --foreground` | Stays attached to the terminal |
-| Native auto-start | choose it during `start` | launchd (macOS) / systemd (Linux) on boot |
+| Native auto-start | choose it during `start` | launchd (macOS) / systemd (Linux) on boot, a registry Run entry (Windows) at login |
 | Server mode | choose it during `start` | Binds a non-loopback interface; a proxy secret is required |
 
 ### With LiteLLM (optional — requires Docker)
