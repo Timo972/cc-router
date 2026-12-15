@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import chalk from "chalk";
-import { loadAccounts, loadOpenAIAccounts, loadXaiAccounts, accountsFileExists, upsertAccountRecord, removeAccountRecordById, renameAccountRecordById, readConfig } from "../config/manager.js";
+import { loadAccounts, loadOpenAIAccounts, loadXaiAccounts, accountsFileExists, upsertAccountRecord, removeAccountRecordById, renameAccountRecordById, readConfig, type AccountProvider } from "../config/manager.js";
 import { saveAccounts } from "../proxy/token-refresher.js";
 import { formatExpiry, redactToken } from "../utils/token-extractor.js";
 import { PROXY_PORT } from "../config/paths.js";
@@ -322,7 +322,9 @@ export function registerAccounts(program: Command): void {
   accounts
     .command("remove <id>")
     .description("Remove an account by its ID")
-    .action(async (id: string) => {
+    .option("--provider <provider>", "Which account to remove when the id exists for more than one provider: claude, openai or grok")
+    .action(async (id: string, opts: { provider?: string }) => {
+      const requested = parseProviderArg(opts.provider);
       if (!accountsFileExists()) {
         console.log(chalk.yellow("No accounts configured."));
         return;
@@ -331,16 +333,28 @@ export function registerAccounts(program: Command): void {
       const anthropicAccounts = loadAccounts();
       const openAIAccounts = loadOpenAIAccounts();
       const xaiAccounts = loadXaiAccounts();
-      const { ids: existingIds, openAIIds } = mergeAccountInventory(
+      const live = await fetchLiveStats();
+      const { ids: existingIds } = mergeAccountInventory(
         anthropicAccounts.map(a => a.id),
         openAIAccounts.map(a => a.id),
-        await fetchLiveStats(),
+        live,
         xaiAccounts.map(a => a.id),
       );
 
       if (!existingIds.includes(id)) {
         console.log(chalk.red(`✗ Account "${id}" not found.`));
         console.log(chalk.gray(`  Available: ${existingIds.join(", ")}`));
+        process.exit(1);
+      }
+
+      const resolved = resolveRemovalProvider(
+        id,
+        live,
+        { anthropic: anthropicAccounts, openai: openAIAccounts, xai: xaiAccounts },
+        requested,
+      );
+      if ("error" in resolved) {
+        console.log(chalk.red(`✗ ${resolved.error}`));
         process.exit(1);
       }
 
@@ -351,9 +365,9 @@ export function registerAccounts(program: Command): void {
       });
       if (!sure) { console.log(chalk.gray("Cancelled.")); return; }
 
-      const isOpenAI = openAIIds.has(id);
+      const isOpenAI = resolved.provider === "openai_subscription";
       try {
-        await removeAccountRuntimeAware(id);
+        await removeAccountRuntimeAware(id, resolved.provider);
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
         console.log(chalk.red(`✗ Could not remove "${id}": ${message}`));
@@ -655,6 +669,52 @@ export interface LiveAccountRemovalOptions {
   baseUrl?: string;
   authToken?: string;
   fetch?: typeof globalThis.fetch;
+  /** Remove only this provider's account; the proxy ignores it if older. */
+  provider?: AccountProvider;
+}
+
+const PROVIDER_BY_ARG: Record<ProviderArg, AccountProvider> = {
+  claude: "anthropic_subscription",
+  openai: "openai_subscription",
+  grok: "xai_subscription",
+};
+const ARG_BY_PROVIDER: Record<AccountProvider, ProviderArg> = {
+  anthropic_subscription: "claude",
+  openai_subscription: "openai",
+  xai_subscription: "grok",
+};
+
+/**
+ * Which provider's account `accounts remove <id>` removes. An id can exist
+ * under more than one provider (a Claude and an xAI account), and the
+ * offline fallback must not delete both, so then `--provider` has to say
+ * which one.
+ */
+export function resolveRemovalProvider(
+  id: string,
+  live: LiveAccountSummary[] | null,
+  stored: { anthropic: Array<{ id: string }>; openai: Array<{ id: string }>; xai: Array<{ id: string }> },
+  requested?: ProviderArg,
+): { provider: AccountProvider } | { error: string } {
+  const holders = new Set<AccountProvider>();
+  if (stored.anthropic.some(a => a.id === id)) holders.add("anthropic_subscription");
+  if (stored.openai.some(a => a.id === id)) holders.add("openai_subscription");
+  if (stored.xai.some(a => a.id === id)) holders.add("xai_subscription");
+  for (const account of live ?? []) {
+    if (account.id !== id) continue;
+    holders.add(account.provider === "openai_subscription" || account.provider === "xai_subscription"
+      ? account.provider
+      : "anthropic_subscription");
+  }
+  if (requested !== undefined) {
+    const provider = PROVIDER_BY_ARG[requested];
+    return holders.has(provider) ? { provider } : { error: `No ${requested} account "${id}".` };
+  }
+  const [only, ...others] = holders;
+  if (only === undefined) return { error: `Account "${id}" not found.` };
+  if (others.length === 0) return { provider: only };
+  const names = [...holders].map(provider => ARG_BY_PROVIDER[provider]);
+  return { error: `Account "${id}" exists for ${names.join(" and ")}. Choose one with --provider ${names.join(" or ")}.` };
 }
 
 /** Return false only when no running proxy can be reached; HTTP errors remain authoritative. */
@@ -667,7 +727,8 @@ export async function tryRemoveAccountFromRunningProxy(
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
-    response = await fetchImpl(`${baseUrl}/cc-router/accounts/${encodeURIComponent(id)}`, {
+    const query = options.provider ? `?provider=${options.provider}` : "";
+    response = await fetchImpl(`${baseUrl}/cc-router/accounts/${encodeURIComponent(id)}${query}`, {
       method: "DELETE",
       headers: authToken ? { authorization: `Bearer ${authToken}` } : {},
       signal: AbortSignal.timeout(3_000),
@@ -758,19 +819,22 @@ export async function renameAccountRuntimeAware(
 }
 
 export interface RuntimeAwareRemovalDependencies {
-  tryRemoveLive(id: string): Promise<boolean>;
-  removeStored(id: string): AccountRecord | null;
+  tryRemoveLive(id: string, provider: AccountProvider): Promise<boolean>;
+  removeStored(id: string, provider: AccountProvider): AccountRecord | null;
 }
 
+/** Remove one provider's account `id`, through the running proxy or, without one, from accounts.json. */
 export async function removeAccountRuntimeAware(
   id: string,
-  dependencies: RuntimeAwareRemovalDependencies = {
-    tryRemoveLive: tryRemoveAccountFromRunningProxy,
-    removeStored: removeAccountRecordById,
-  },
+  provider: AccountProvider,
+  dependencies: Partial<RuntimeAwareRemovalDependencies> = {},
 ): Promise<{ mode: "live" } | { mode: "stored"; removed: AccountRecord }> {
-  if (await dependencies.tryRemoveLive(id)) return { mode: "live" };
-  const removed = dependencies.removeStored(id);
+  const tryRemoveLive = dependencies.tryRemoveLive
+    ?? ((accountId, accountProvider) => tryRemoveAccountFromRunningProxy(accountId, { provider: accountProvider }));
+  const removeStored = dependencies.removeStored
+    ?? ((accountId, accountProvider) => removeAccountRecordById(accountId, undefined, accountProvider));
+  if (await tryRemoveLive(id, provider)) return { mode: "live" };
+  const removed = removeStored(id, provider);
   if (!removed) throw new Error(`Account "${id}" disappeared before it could be removed`);
   return { mode: "stored", removed };
 }
