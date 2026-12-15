@@ -4,8 +4,10 @@
 # Inside the container the proxy listens on 0.0.0.0, and it refuses to bind
 # anything but loopback without a proxySecret, which it reads only from
 # config.json. Clients send the secret as ANTHROPIC_AUTH_TOKEN.
-# Stop a proxy running on the host first (cc-router stop): both would rotate
-# the same refresh tokens and lock each other out.
+# Stop a proxy running on the host first (cc-router stop). The instance lock
+# that allows one proxy per accounts file does not reach across the container
+# boundary, and two proxies would rotate the same refresh tokens and lock
+# each other out.
 services:
   cc-router:
     build:
