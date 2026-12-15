@@ -93,7 +93,7 @@ on `l` with an account selected — see [Status dashboard](dashboard.md).
 |---|---|
 | `CC_ROUTER_NO_BROWSER=1` | Do not open a browser for the OpenAI and Grok device-code sign-ins. The verification URL and code are still printed, so you can open them yourself — useful over SSH or on a headless box. It does not reach `claude auth login`, which opens its own browser |
 | `CC_ROUTER_TELEMETRY=0` | Turn telemetry off for every process that sees the variable (`DO_NOT_TRACK=1` does the same). Telemetry is on by default; see [Telemetry](telemetry.md) |
-| `CC_ROUTER_TOKEN` | Proxy secret used by the Codex CLI's managed config — see [Codex CLI & OpenAI](codex.md) |
+| `CC_ROUTER_TOKEN` | Read by Codex CLI, not by cc-router: the router's password, needed when the router has one (client mode with a secret, or a local proxy password). The managed block in `~/.codex/config.toml` then names it in `env_key`; see [Codex CLI & OpenAI](codex.md#when-the-router-has-a-password) |
 
 ## Toggling a CLI while the proxy stays up
 
