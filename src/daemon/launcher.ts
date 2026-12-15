@@ -7,7 +7,7 @@ import { ACCOUNTS_PATH, LOG_PATH, PROXY_PORT } from "../config/paths.js";
 import { ensureConfigDir, readConfig } from "../config/manager.js";
 import { writePid, isProcessAlive, removePid, isProxyRunning, readPidRecord, type PidRecord } from "./pid.js";
 import { isWindows } from "../utils/platform.js";
-import { findRunningInstance, type InstanceRecord } from "./instance-lock.js";
+import { findRunningInstance, readShutdownToken, type InstanceRecord } from "./instance-lock.js";
 import { rotateLogIfLarge } from "./log-rotation.js";
 import { resolveCliEntry } from "./cli-entry.js";
 import { isCcRouterProcess } from "./process-identity.js";
@@ -159,7 +159,12 @@ const defaultStopDeps = (): StopDeps => ({
   removePid,
   isAlive: isProcessAlive,
   isCcRouter: pid => isCcRouterProcess(pid),
-  requestShutdown: port => requestShutdown(port, readConfig().proxySecret),
+  // The configured secret may be newer than the one the proxy started with;
+  // the per-run token from the lock is accepted either way.
+  requestShutdown: port => requestShutdown(port, {
+    secret: readConfig().proxySecret,
+    token: readShutdownToken(ACCOUNTS_PATH, port),
+  }),
   kill: (pid, signal) => process.kill(pid, signal),
   killByPort,
   sleep,

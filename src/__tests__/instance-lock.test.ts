@@ -7,6 +7,7 @@ import {
   findRunningInstance,
   instanceLockPath,
   readInstanceRecord,
+  readShutdownToken,
   type InstanceLockDeps,
 } from "../daemon/instance-lock.js";
 
@@ -27,6 +28,7 @@ function deps(overrides: Partial<InstanceLockDeps> = {}): InstanceLockDeps {
     isAlive: () => false,
     isCcRouter: async () => false,
     sleep: async () => {},
+    newToken: () => "run-token",
     ...overrides,
   };
 }
@@ -45,7 +47,23 @@ describe("instance lock", () => {
 
     expect(result.acquired).toBe(true);
     expect(readInstanceRecord(instanceLockPath(accountsFile)))
-      .toEqual({ pid: 1000, port: 4100, startedAt: "2026-12-15T10:00:00.000Z" });
+      .toEqual({ pid: 1000, port: 4100, startedAt: "2026-12-15T10:00:00.000Z", shutdownToken: "run-token" });
+  });
+
+  it("holds this run's shutdown token for `stop`, next to the port it belongs to", async () => {
+    // The proxy checks the secret it started with; after `configure
+    // --set-password` the CLI only knows the new one. The token in the
+    // owner-only lock lets `stop` still take the graceful path.
+    const result = await acquireInstanceLock(accountsFile, 4100, deps());
+    if (!result.acquired) throw new Error("not acquired");
+
+    expect(result.lock.shutdownToken).toBe("run-token");
+    result.lock.setPort(4200);
+    expect(readShutdownToken(accountsFile, 4200)).toBe("run-token");
+    // Another port is another proxy: its token is not ours to send.
+    expect(readShutdownToken(accountsFile, 4100)).toBeUndefined();
+    result.lock.release();
+    expect(readShutdownToken(accountsFile, 4200)).toBeUndefined();
   });
 
   it("refuses a second instance while the first is alive and answering", async () => {

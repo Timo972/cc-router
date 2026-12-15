@@ -1,3 +1,4 @@
+import { randomBytes, timingSafeEqual } from "crypto";
 import type { Express, Request, Response } from "express";
 
 /**
@@ -10,6 +11,30 @@ import type { Express, Request, Response } from "express";
  */
 
 export const SHUTDOWN_PATH = "/cc-router/shutdown";
+
+/**
+ * Header for the per-run shutdown token. The proxy checks the secret it
+ * started with, but after `configure --set-password` (or --generate-password,
+ * --remove-password) the CLI only knows the new one: `stop` got 401 and fell
+ * back to signals. The token is created at startup and kept in the owner-only
+ * instance lock, where `stop` reads it. It opens this route and nothing else.
+ */
+export const SHUTDOWN_TOKEN_HEADER = "x-cc-router-shutdown-token";
+
+/** A fresh random token for one proxy run. */
+export function createShutdownToken(): string {
+  return randomBytes(32).toString("hex");
+}
+
+/** Whether `req` carries `token` in SHUTDOWN_TOKEN_HEADER (constant-time compare). */
+export function presentsShutdownToken(req: Pick<Request, "headers">, token: string | undefined): boolean {
+  const presented = req.headers[SHUTDOWN_TOKEN_HEADER];
+  if (!token || typeof presented !== "string") return false;
+  const presentedBuf = Buffer.from(presented, "utf-8");
+  const tokenBuf = Buffer.from(token, "utf-8");
+  // timingSafeEqual throws on a length mismatch.
+  return presentedBuf.length === tokenBuf.length && timingSafeEqual(presentedBuf, tokenBuf);
+}
 
 /** 127.0.0.0/8, ::1 and the IPv4-mapped form a dual-stack socket reports. */
 export function isLoopbackAddress(address: string | undefined): boolean {
@@ -26,7 +51,8 @@ const RELAY_HEADERS = ["x-forwarded-for", "forwarded", "x-real-ip"];
 /**
  * Answers 202 `{ status: "shutting_down", pid }` to a caller on this machine
  * and runs `onShutdown` once the answer is sent. The proxy secret, when one
- * is configured, is checked by the app-wide auth middleware in front of it.
+ * is configured, is checked by the app-wide auth middleware in front of it,
+ * which also lets the per-run shutdown token through for this route.
  */
 export function createShutdownHandler(onShutdown: () => void, pid: number = process.pid) {
   return (req: Request, res: Response): void => {
@@ -57,19 +83,28 @@ export type ShutdownReply =
   /** Nothing answered, the route is unknown (an older proxy), or auth failed. */
   | { status: "unavailable" };
 
+/** What `stop` presents: the configured secret and the running proxy's token. */
+export interface ShutdownCredentials {
+  secret?: string;
+  token?: string;
+}
+
 /**
  * Ask the proxy on `port` to shut down. A proxy from an older version does
  * not know the route: it forwards the path upstream and gets a 404.
  */
 export async function requestShutdown(
   port: number,
-  secret: string | undefined,
+  credentials: ShutdownCredentials,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ShutdownReply> {
+  const headers: Record<string, string> = {};
+  if (credentials.secret) headers["authorization"] = `Bearer ${credentials.secret}`;
+  if (credentials.token) headers[SHUTDOWN_TOKEN_HEADER] = credentials.token;
   try {
     const res = await fetchImpl(`http://localhost:${port}${SHUTDOWN_PATH}`, {
       method: "POST",
-      headers: secret ? { authorization: `Bearer ${secret}` } : {},
+      headers,
       signal: AbortSignal.timeout(2_000),
     });
     if (res.status === 403) return { status: "forbidden" };

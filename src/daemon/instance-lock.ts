@@ -1,6 +1,7 @@
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { isProcessAlive } from "./pid.js";
 import { isCcRouterProcess } from "./process-identity.js";
+import { createShutdownToken } from "./shutdown.js";
 
 /**
  * One proxy per accounts file.
@@ -17,10 +18,17 @@ export interface InstanceRecord {
   pid: number;
   port: number;
   startedAt: string;
+  /**
+   * This run's shutdown token (see SHUTDOWN_TOKEN_HEADER). The lock file is
+   * created owner-only (0600), so only this user's `stop` can read it.
+   */
+  shutdownToken?: string;
 }
 
 export interface InstanceLock {
   readonly path: string;
+  /** The token the shutdown route accepts from `stop` during this run. */
+  readonly shutdownToken: string;
   /** Record the port actually bound (it differs when started on port 0). */
   setPort(port: number): void;
   /** Remove the lock if this process still owns it. Safe to call twice. */
@@ -39,6 +47,7 @@ export interface InstanceLockDeps {
   /** Is `pid` a cc-router proxy, by its command line? */
   isCcRouter: (pid: number) => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
+  newToken: () => string;
 }
 
 const defaultDeps = (): InstanceLockDeps => ({
@@ -47,6 +56,7 @@ const defaultDeps = (): InstanceLockDeps => ({
   isAlive: isProcessAlive,
   isCcRouter: pid => isCcRouterProcess(pid),
   sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
+  newToken: createShutdownToken,
 });
 
 /** Where the lock for `accountsFile` lives. */
@@ -59,7 +69,12 @@ function parseRecord(raw: string): InstanceRecord | null {
     const value = JSON.parse(raw) as Partial<InstanceRecord>;
     if (!Number.isInteger(value.pid) || (value.pid as number) <= 0) return null;
     if (!Number.isInteger(value.port) || (value.port as number) < 0 || (value.port as number) > 65_535) return null;
-    return { pid: value.pid as number, port: value.port as number, startedAt: String(value.startedAt ?? "") };
+    return {
+      pid: value.pid as number,
+      port: value.port as number,
+      startedAt: String(value.startedAt ?? ""),
+      ...(typeof value.shutdownToken === "string" && value.shutdownToken ? { shutdownToken: value.shutdownToken } : {}),
+    };
   } catch {
     return null;
   }
@@ -77,6 +92,16 @@ function readRaw(path: string): string | null {
 export function readInstanceRecord(path: string): InstanceRecord | null {
   const raw = readRaw(path);
   return raw === null ? null : parseRecord(raw);
+}
+
+/**
+ * The shutdown token of the proxy that holds `accountsFile`'s lock, when that
+ * proxy listens on `port`. A token of a proxy on another port is not sent:
+ * whatever answers on `port` is not the one it belongs to.
+ */
+export function readShutdownToken(accountsFile: string, port: number): string | undefined {
+  const record = readInstanceRecord(instanceLockPath(accountsFile));
+  return record?.port === port ? record.shutdownToken : undefined;
 }
 
 /**
@@ -104,20 +129,21 @@ export async function acquireInstanceLock(
   deps: InstanceLockDeps = defaultDeps(),
 ): Promise<InstanceLockResult> {
   const path = instanceLockPath(accountsFile);
-  const record: InstanceRecord = { pid: deps.pid, port, startedAt: deps.now().toISOString() };
+  const shutdownToken = deps.newToken();
+  const record: InstanceRecord = { pid: deps.pid, port, startedAt: deps.now().toISOString(), shutdownToken };
   let holder: InstanceRecord | null = null;
 
   for (let attempt = 0; attempt < ACQUIRE_ATTEMPTS; attempt++) {
     try {
       writeFileSync(path, JSON.stringify(record), { flag: "wx", mode: 0o600 });
-      return { acquired: true, lock: ownedLock(path, record) };
+      return { acquired: true, lock: ownedLock(path, record, shutdownToken) };
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
         // Fail open: a directory we cannot write to must not keep the proxy
         // down. The refresh loop will report its own write errors.
         console.warn(`Warning: cannot create the instance lock ${path}: ${(err as Error).message}`);
         console.warn("  A second cc-router on the same accounts file would not be detected.");
-        return { acquired: true, lock: { path, setPort: () => {}, release: () => {} } };
+        return { acquired: true, lock: { path, shutdownToken, setPort: () => {}, release: () => {} } };
       }
     }
 
@@ -147,10 +173,11 @@ export async function acquireInstanceLock(
   return { acquired: false, holder };
 }
 
-function ownedLock(path: string, record: InstanceRecord): InstanceLock {
+function ownedLock(path: string, record: InstanceRecord, shutdownToken: string): InstanceLock {
   const ownsIt = (): boolean => readInstanceRecord(path)?.pid === record.pid;
   return {
     path,
+    shutdownToken,
     setPort(port: number): void {
       if (!ownsIt()) return;
       record.port = port;

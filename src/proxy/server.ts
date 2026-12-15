@@ -41,7 +41,7 @@ import { writePid, removePid, managesPidFile } from "../daemon/pid.js";
 import { acquireInstanceLock } from "../daemon/instance-lock.js";
 import { describeInstanceConflict, describeListenError, describePortInUse, portHoldersWithin, startupConflictExitCode } from "../daemon/startup-conflict.js";
 import { listListeningPids } from "../daemon/launcher.js";
-import { registerShutdownRoute, shutdownSignals } from "../daemon/shutdown.js";
+import { presentsShutdownToken, registerShutdownRoute, SHUTDOWN_PATH, shutdownSignals } from "../daemon/shutdown.js";
 import type { Account, AccountRateLimits, AccountRecord } from "./types.js";
 import { isTokenOnly } from "./types.js";
 import { applyOpenAIAccountPatch, validateAccountPatchBody } from "./account-patch.js";
@@ -844,6 +844,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   if (secretBuf) {
     app.use((req, res, next) => {
       if (req.path === "/cc-router/health") return next();
+      // `stop` after a password change only knows the new secret; this run's
+      // token (kept in the owner-only lock) opens the shutdown route alone,
+      // which still requires a loopback caller.
+      if (req.method === "POST" && req.path === SHUTDOWN_PATH
+        && presentsShutdownToken(req, instanceLock.shutdownToken)) return next();
       if (!secretMatches(presentedSecret(req))) {
         res.status(401).json({
           type: "error",
