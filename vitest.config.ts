@@ -12,6 +12,8 @@ export default defineConfig({
       CC_ROUTER_TELEMETRY: "0",
       TELEMETRY_PATH: join(tmpdir(), "cc-router-vitest-telemetry.json"),
     },
+    // A fresh, empty home directory for every test file (see the helper).
+    setupFiles: ["./src/__tests__/helpers/isolated-home.ts"],
     typecheck: {
       tsconfig: "./tsconfig.test.json",
     },
