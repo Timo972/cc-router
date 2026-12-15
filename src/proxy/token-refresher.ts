@@ -1,8 +1,9 @@
-import type { Account, RefreshResponse } from "./types.js";
+import type { Account, OAuthTokens, RefreshResponse } from "./types.js";
 import { isTokenOnly } from "./types.js";
 import { writeAnthropicAccountsPreservingOtherProviders, serialize } from "../config/manager.js";
 import { logRefresh } from "./logger.js";
 import { stats } from "./stats.js";
+import { createHeaderDeadline } from "./transport-timing.js";
 import {
   classifyExpectedRuntimeFailure,
   httpOutcome,
@@ -30,6 +31,14 @@ const REFRESH_BUFFER_MS = 10 * 60 * 1000;
 
 /** Check every 5 minutes */
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
+
+/**
+ * Longest one refresh may take, response headers and body together. Without
+ * it a stalled token endpoint held the refresh lock, and every request
+ * waiting on it, for undici's 300 s header timeout. Mirrors the OpenAI
+ * refresher.
+ */
+export const ANTHROPIC_REFRESH_TIMEOUT_MS = 15_000;
 
 /** Exact-object locks prevent stale account incarnations from sharing work. */
 const rawRefreshLocks = new Map<Account, Promise<boolean>>();
@@ -219,32 +228,77 @@ export function refreshAccountIfCurrent(
   return operation;
 }
 
+/**
+ * Validate a 200 from the token endpoint into the credentials it grants,
+ * before anything on the account changes. Returns null for a payload that
+ * cannot be used.
+ *
+ * Writing an unvalidated payload through did two kinds of damage: a missing
+ * `scope` threw after the new refresh token was already in memory, so the
+ * rotation was never saved; and a missing `refresh_token` set it to
+ * undefined, which silently turned the account into a token-only credential
+ * that dies at expiry.
+ */
+function parseRefreshResponse(payload: unknown, current: OAuthTokens, now: number): OAuthTokens | null {
+  if (typeof payload !== "object" || payload === null) return null;
+  const data = payload as Partial<Record<keyof RefreshResponse, unknown>>;
+  if (typeof data.access_token !== "string" || data.access_token.length === 0) return null;
+  // A lifetime that is not a positive finite number would leave `expiresAt`
+  // NaN, already due, or Infinity, and each strands the account in its own way.
+  if (typeof data.expires_in !== "number" || !Number.isFinite(data.expires_in) || data.expires_in <= 0) {
+    return null;
+  }
+  const expiresAt = now + data.expires_in * 1000;
+  if (!Number.isFinite(expiresAt)) return null;
+
+  // The refresh token normally rotates. When none comes back, the current one
+  // is still the one the server knows, so it is kept rather than dropped.
+  const refreshToken = typeof data.refresh_token === "string" && data.refresh_token.length > 0
+    ? data.refresh_token
+    : current.refreshToken;
+  // A refresh grant cannot widen the scopes, and an omitted `scope` means the
+  // ones originally granted (RFC 6749, section 5.1).
+  const scopes = typeof data.scope === "string" ? data.scope.split(/\s+/).filter(Boolean) : [];
+
+  return {
+    accessToken: data.access_token,
+    ...(refreshToken ? { refreshToken } : {}),
+    expiresAt,
+    scopes: scopes.length > 0 ? scopes : current.scopes,
+  };
+}
+
 async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<boolean> {
   const refreshToken = account.tokens.refreshToken;
   if (!refreshToken) return false;
 
-  try {
-    const body = new URLSearchParams({
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-      client_id: CLAUDE_CODE_CLIENT_ID,
-    });
+  const body = new URLSearchParams({
+    grant_type: "refresh_token",
+    refresh_token: refreshToken,
+    client_id: CLAUDE_CODE_CLIENT_ID,
+  });
 
+  let payload: unknown;
+  // A small JSON exchange: the deadline covers the body as well as the
+  // headers, so a stalled body cannot hold the refresh lock either.
+  const deadline = createHeaderDeadline(ANTHROPIC_REFRESH_TIMEOUT_MS);
+  try {
     const res = await fetch(TOKEN_ENDPOINT, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: body.toString(),
+      signal: deadline.signal,
     });
 
     if (!res.ok) {
-      const body = await res.text();
+      const errorBody = await res.text();
       recordUpstreamStatus("oauth.refresh", "anthropic", res.status);
       span.fail({ httpStatusCode: res.status, outcome: httpOutcome(res.status) });
       logRefresh(account.id, false);
-      console.error(`  Status: ${res.status} — ${body}`);
+      console.error(`  Status: ${res.status}: ${errorBody}`);
       account.consecutiveErrors++;
       account.healthy = false;
-      if (isTerminalAuthFailure(res.status, body) && !account.authExpired) {
+      if (isTerminalAuthFailure(res.status, errorBody) && !account.authExpired) {
         // Permanent rejection: retrying can only fail and hammers the OAuth
         // endpoint (thousands of dead POSTs on one client_id). Take the account
         // out of the refresh loop and tell the operator once.
@@ -256,24 +310,7 @@ async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<
       return false;
     }
 
-    const data: RefreshResponse = await res.json() as RefreshResponse;
-
-    // CRITICAL: refresh_token ROTATES — save the new one immediately or lose access permanently
-    account.tokens.accessToken = data.access_token;
-    account.tokens.refreshToken = data.refresh_token;
-    account.tokens.expiresAt = Date.now() + data.expires_in * 1000;
-    account.tokens.scopes = data.scope.split(" ");
-    account.healthy = true;
-    account.consecutiveErrors = 0;
-    account.authExpired = false;
-    account.lastRefresh = Date.now();
-
-    stats.totalRefreshes++;
-    stats.addLog({ ts: Date.now(), accountId: account.id, model: "-", type: "refresh" });
-
-    const expiresInMin = Math.round(data.expires_in / 60);
-    logRefresh(account.id, true, expiresInMin);
-    return true;
+    payload = await res.json();
   } catch (err) {
     recordRuntimeError(err, { operation: "oauth.refresh", provider: "anthropic" });
     span.fail({ outcome: classifyExpectedRuntimeFailure(err) === "timeout" ? "timeout" : "upstream_error" });
@@ -282,7 +319,37 @@ async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<
     account.consecutiveErrors++;
     account.healthy = false;
     return false;
+  } finally {
+    deadline.dispose();
   }
+
+  const now = Date.now();
+  const tokens = parseRefreshResponse(payload, account.tokens, now);
+  if (!tokens) {
+    logRefresh(account.id, false);
+    console.error("  Error: the token endpoint answered 200 without usable credentials");
+    account.consecutiveErrors++;
+    account.healthy = false;
+    return false;
+  }
+
+  // CRITICAL: the refresh token ROTATES, so the new credentials replace the
+  // old ones in one step, before anything else can observe a half-updated set.
+  account.tokens.accessToken = tokens.accessToken;
+  account.tokens.refreshToken = tokens.refreshToken;
+  account.tokens.expiresAt = tokens.expiresAt;
+  account.tokens.scopes = tokens.scopes;
+  account.healthy = true;
+  account.consecutiveErrors = 0;
+  account.authExpired = false;
+  account.lastRefresh = now;
+
+  stats.totalRefreshes++;
+  stats.addLog({ ts: now, accountId: account.id, model: "-", type: "refresh" });
+
+  const expiresInMin = Math.round((tokens.expiresAt - now) / 60_000);
+  logRefresh(account.id, true, expiresInMin);
+  return true;
 }
 
 /**

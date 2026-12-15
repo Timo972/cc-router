@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  ANTHROPIC_REFRESH_TIMEOUT_MS,
   needsRefresh,
   refreshAccountsOnce,
   refreshAccountIfCurrent,
@@ -8,6 +9,7 @@ import {
 } from "../proxy/token-refresher.js";
 import { TokenPool } from "../proxy/token-pool.js";
 import type { Account } from "../proxy/types.js";
+import { isTokenOnly } from "../proxy/types.js";
 
 function makeAccount(expiresAt: number): Account {
   return {
@@ -443,5 +445,121 @@ describe("token-only accounts", () => {
     await refreshAccountsOnce([account], { persist });
     expect(persist).toHaveBeenCalledTimes(1);
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+// ─── refresh response validation and deadline ────────────────────────────────
+
+function refreshPayloadResponse(payload: unknown): Response {
+  return { ok: true, json: async () => payload } as Response;
+}
+
+describe("refresh response handling", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps the current refresh token when the response does not rotate it", async () => {
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    vi.mocked(fetch).mockResolvedValueOnce(refreshPayloadResponse({
+      access_token: "sk-ant-oat01-NEW",
+      expires_in: 28800,
+      scope: "user:inference user:profile",
+      token_type: "Bearer",
+    }));
+
+    expect(await refreshAccountToken(account)).toBe(true);
+
+    expect(account.tokens.accessToken).toBe("sk-ant-oat01-NEW");
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-old");
+    expect(isTokenOnly(account.tokens)).toBe(false);
+  });
+
+  it("keeps the granted scopes and still saves the rotation when `scope` is missing", async () => {
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    const saved: string[] = [];
+    vi.mocked(fetch).mockResolvedValueOnce(refreshPayloadResponse({
+      access_token: "sk-ant-oat01-NEW",
+      refresh_token: "sk-ant-ort01-NEW",
+      expires_in: 28800,
+      token_type: "Bearer",
+    }));
+
+    const ok = await refreshAccountIfCurrent(account, pool, {
+      persist: accounts => { saved.push(accounts[0]!.tokens.refreshToken!); },
+    });
+
+    expect(ok).toBe(true);
+    expect(account.tokens.scopes).toEqual(["user:inference", "user:profile"]);
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-NEW");
+    expect(saved).toEqual(["sk-ant-ort01-NEW"]);
+    expect(account.healthy).toBe(true);
+  });
+
+  it.each([
+    ["no access token", { refresh_token: "sk-ant-ort01-NEW", expires_in: 28800, scope: "user:inference" }],
+    ["an empty access token", { access_token: "", refresh_token: "sk-ant-ort01-NEW", expires_in: 28800 }],
+    ["a string lifetime", { access_token: "sk-ant-oat01-NEW", refresh_token: "sk-ant-ort01-NEW", expires_in: "28800" }],
+    ["a zero lifetime", { access_token: "sk-ant-oat01-NEW", refresh_token: "sk-ant-ort01-NEW", expires_in: 0 }],
+    ["a negative lifetime", { access_token: "sk-ant-oat01-NEW", refresh_token: "sk-ant-ort01-NEW", expires_in: -5 }],
+    ["an overflowing lifetime", { access_token: "sk-ant-oat01-NEW", refresh_token: "sk-ant-ort01-NEW", expires_in: 1e308 }],
+    ["no object at all", null],
+  ])("rejects a 200 with %s and leaves the account untouched", async (_label, payload) => {
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    const before = structuredClone(account.tokens);
+    vi.mocked(fetch).mockResolvedValueOnce(refreshPayloadResponse(payload));
+
+    expect(await refreshAccountToken(account)).toBe(false);
+
+    expect(account.tokens).toEqual(before);
+    expect(account.authExpired).toBeFalsy();
+    expect(account.consecutiveErrors).toBe(1);
+  });
+
+  it("abandons a stalled token endpoint at the deadline and releases the refresh lock", async () => {
+    vi.useFakeTimers();
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    vi.mocked(fetch).mockImplementationOnce((_input, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+    }));
+
+    const first = refreshAccountToken(account);
+    const concurrent = refreshAccountToken(account);
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_REFRESH_TIMEOUT_MS);
+
+    await expect(first).resolves.toBe(false);
+    await expect(concurrent).resolves.toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    vi.mocked(fetch).mockResolvedValueOnce(successfulRefreshResponse("LATER"));
+    await expect(refreshAccountToken(account)).resolves.toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-LATER");
+  });
+
+  it("bounds a response body that never finishes", async () => {
+    vi.useFakeTimers();
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    vi.mocked(fetch).mockImplementationOnce(async (_input, init) => ({
+      ok: true,
+      json: () => new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+      }),
+    }) as Response);
+
+    const pending = refreshAccountToken(account);
+    await vi.advanceTimersByTimeAsync(ANTHROPIC_REFRESH_TIMEOUT_MS);
+
+    await expect(pending).resolves.toBe(false);
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-old");
   });
 });
