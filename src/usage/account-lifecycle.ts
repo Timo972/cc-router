@@ -86,10 +86,20 @@ export function coordinateAccountWrite(accountsPath: string, previous: readonly 
   const directory = usageDirectoryForAccounts(accountsPath);
   // Ordinary rotating-token writes have no identity effects and never depend on history availability.
   if (equal(previous, next) || !existsSync(directory)) { persist(); return; }
-  const registered = writers.get(resolve(directory)); const store = registered?.store ?? UsageStore.open(directory);
+  const registered = writers.get(resolve(directory)); let store: UsageStore | undefined;
   try {
+    store = registered?.store ?? UsageStore.open(directory);
     recoverAccountTransition(store, directory, aliases(previous));
     reconcileUsageAccounts(store, aliases(previous));
+  } catch (error) {
+    // Credential writes never wait for usage history (another writer, a stale lock, an unresolved
+    // transition). Nothing is journaled for this change; the next router start reconciles the
+    // usage accounts with accounts.json, and any pending transition stays for its recovery.
+    if (!registered) { try { store?.close(); } catch { /* The store keeps its own uncertainty markers. */ } }
+    console.warn(`Warning: usage history bookkeeping skipped for this account change (${error instanceof Error ? error.message : String(error)}); it is reconciled when the router next starts.`);
+    persist(); return;
+  }
+  try {
     const previousFileExisted = existsSync(accountsPath);
     const transition: Transition = {
       version: 1,

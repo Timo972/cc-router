@@ -83,9 +83,22 @@ it("retains owner-only credential-free pending deletion if usage retirement fail
   if (process.platform !== "win32") expect(statSync(pending).mode & 0o777).toBe(0o600);
   recoverAccountTransition(store, usage, []); expect(store.snapshot().accounts[0]?.retired).toBe(true); expect(existsSync(pending)).toBe(false);
 });
-it("refuses offline mutation while a live unregistered writer owns history", () => {
-  const { file } = fixture(); const persist = vi.fn();
-  expect(() => withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, persist))).toThrow(); expect(persist).not.toHaveBeenCalled();
+it("persists credentials and leaves usage bookkeeping to the next start while another writer owns history", async () => {
+  const { file, usage, store } = fixture(); const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, () => writeFileSync(file, JSON.stringify(after))));
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(after); expect(warn).toHaveBeenCalledWith(expect.stringMatching(/usage history/i));
+  expect(store.snapshot().accounts.map(a => a.alias)).toEqual(["old"]); expect(existsSync(join(usage, "account-transition.json"))).toBe(false);
+  store.close(); const { startUsageRuntime } = await import("../usage/runtime.js");
+  const runtime = startUsageRuntime(usage, after); closers.push(() => runtime.close());
+  expect(runtime.snapshot().accounts.filter(a => !a.retired).map(a => a.alias)).toEqual(["new"]);
+});
+it("persists credentials when a pending usage transition cannot be resolved, keeping that intent for recovery", () => {
+  const { file, usage, store } = fixture(); store.close(); const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  const pending = JSON.stringify({ version: 1, before: [{ id: "x", provider: "openai_subscription" }], after: [{ id: "y", provider: "openai_subscription" }] });
+  writeFileSync(join(usage, "account-transition.json"), pending);
+  coordinateAccountWrite(file, before, after, () => writeFileSync(file, JSON.stringify(after)));
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(after); expect(warn).toHaveBeenCalledOnce();
+  expect(readFileSync(join(usage, "account-transition.json"), "utf8")).toBe(pending); expect(UsageStore.read(usage).accounts[0]?.alias).toBe("old");
 });
 it("startup recovers pending rename before reconciling aliases without inventing a new identity", async () => {
   const { startUsageRuntime } = await import("../usage/runtime.js");
