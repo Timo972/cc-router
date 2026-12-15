@@ -428,9 +428,16 @@ export interface ProxyConfig {
 }
 
 function parseProxyConfig(raw: string): ProxyConfig {
-  const parsed = JSON.parse(raw) as unknown;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripBom(raw));
+  } catch (error) {
+    // No `cause`: a logged cause would print V8's message, which quotes the
+    // file and with it possibly the proxy secret.
+    throw new ConfigFileError(CONFIG_PATH, describeJsonError(error));
+  }
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new TypeError(`${CONFIG_PATH} must contain a JSON object`);
+    throw new ConfigFileError(CONFIG_PATH, "it must contain a JSON object");
   }
   return parsed as ProxyConfig;
 }
@@ -440,22 +447,27 @@ function parseProxyConfig(raw: string): ProxyConfig {
  *
  * Unlike readConfig(), this deliberately propagates read and parse failures so
  * callers cannot replace an unreadable or malformed user config with defaults.
+ * Every command that changes config.json reads it through here.
  */
 export function readConfigStrict(): ProxyConfig {
+  let raw: string;
   try {
-    return parseProxyConfig(readFileSync(CONFIG_PATH, "utf-8"));
+    raw = readFileSync(CONFIG_PATH, "utf-8");
   } catch (err) {
     if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
-    throw err;
+    throw new ConfigFileError(CONFIG_PATH, `it cannot be read (${(err as Error).message})`, { cause: err });
   }
+  return parseProxyConfig(raw);
 }
 
+/** Lenient reader for display and runtime defaults. Never feed its result to writeConfig. */
 export function readConfig(): ProxyConfig {
   if (!existsSync(CONFIG_PATH)) return {};
   try {
     return readConfigStrict();
   } catch (err) {
-    console.warn(`Warning: ${CONFIG_PATH} contains invalid JSON: ${(err as Error).message}`);
+    const detail = err instanceof ConfigFileError ? err.detail : (err as Error).message;
+    console.warn(`Warning: cannot use ${CONFIG_PATH}: ${detail}`);
     try {
       const backupPath = CONFIG_PATH + ".bak";
       copyFileSync(CONFIG_PATH, backupPath);
@@ -495,6 +507,10 @@ function normalizeProxyConfig(cfg: ProxyConfig): ProxyConfig {
 }
 
 export function writeConfig(cfg: ProxyConfig): void {
+  // A config.json that exists but cannot be parsed is never replaced: `cfg`
+  // then came from defaults, and saving it would drop the proxy secret,
+  // client mode and model routing the file still holds.
+  readConfigStrict();
   ensureConfigDir();
   // config.json holds proxySecret and client.remoteSecret — owner-only.
   writeFileSecureSync(CONFIG_PATH, JSON.stringify(normalizeProxyConfig(cfg), null, 2));
