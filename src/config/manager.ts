@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, copyFileSync, chmodSync, openSync, fsyncSync, closeSync } from "fs";
 import { randomBytes } from "crypto";
 import { CONFIG_DIR, ACCOUNTS_PATH, CONFIG_PATH } from "./paths.js";
+import { ConfigFileError } from "./config-file-error.js";
 import type { Account, AccountRecord } from "../proxy/types.js";
 import { DEFAULT_RATE_LIMITS, ACCOUNT_USER_DEFAULTS, clampPercent, withInheritedSettings } from "../proxy/types.js";
 import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
@@ -60,13 +61,70 @@ export function readAccountsRaw(): unknown[] {
   return readRawFromPath(ACCOUNTS_PATH);
 }
 
-function readRawFromPath(path: string): unknown[] {
-  if (!existsSync(path)) return [];
+/** Notepad and PowerShell 5 save UTF-8 with a byte order mark, which JSON.parse rejects. */
+function stripBom(text: string): string {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+/**
+ * Describe a JSON.parse failure by position only. V8 quotes the offending
+ * source text in its message, and in these files that text can be part of a
+ * refresh token or the proxy secret, so it never reaches a terminal or a log.
+ */
+function describeJsonError(error: unknown): string {
+  const message = error instanceof Error ? error.message : "";
+  const where = /line \d+ column \d+/.exec(message)?.[0]
+    ?? /position \d+/.exec(message)?.[0]
+    ?? (/end of JSON input/.test(message) ? "unexpected end of file" : undefined);
+  return where ? `it is not valid JSON (${where})` : "it is not valid JSON";
+}
+
+function isJsonObject(value: unknown): boolean {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function accountsBackupPath(path: string): string {
+  return path + ".bak";
+}
+
+function unusableAccountsFile(path: string, detail: string, cause?: unknown): ConfigFileError {
+  const backupPath = accountsBackupPath(path);
+  return new ConfigFileError(path, detail, {
+    ...(cause === undefined ? {} : { cause }),
+    ...(existsSync(backupPath) ? { backupPath } : {}),
+  });
+}
+
+/**
+ * Read an accounts file. Only a missing file counts as empty. One that cannot
+ * be read or parsed, or that is not an array of objects, throws: every write
+ * is a read-modify-write of this one file, and treating it as empty made the
+ * next save keep only its own records and delete every other account's
+ * refresh token.
+ */
+function readAccountsFile(path: string): { records: AccountRecord[]; text?: string } {
+  let text: string;
   try {
-    return JSON.parse(readFileSync(path, "utf-8"));
-  } catch {
-    return [];
+    text = readFileSync(path, "utf-8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { records: [] };
+    throw unusableAccountsFile(path, `it cannot be read (${(error as Error).message})`, error);
   }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stripBom(text));
+  } catch (error) {
+    // No `cause`: a logged cause would print V8's message, file excerpt included.
+    throw unusableAccountsFile(path, describeJsonError(error));
+  }
+  if (!Array.isArray(parsed) || !parsed.every(isJsonObject)) {
+    throw unusableAccountsFile(path, "it must contain a JSON array of account objects");
+  }
+  return { records: parsed as AccountRecord[], text };
+}
+
+function readRawFromPath(path: string): unknown[] {
+  return readAccountsFile(path).records;
 }
 
 /** Deserialize Account[] from an explicit file path */
@@ -81,12 +139,31 @@ export function writeAccountsAtomic(data: unknown[]): void {
 }
 
 function writeAccountsAtomicToPath(path: string, data: unknown[]): void {
+  // Read again right before writing: a file that cannot be used throws here,
+  // so neither it nor the usage history is ever rewritten from a bogus list.
+  const previous = readAccountsFile(path);
   coordinateAccountWrite(
     path,
-    readRawFromPath(path) as AccountRecord[],
+    previous.records,
     data as AccountRecord[],
-    () => writeFileSecureSync(path, JSON.stringify(data, null, 2)),
+    () => {
+      if (previous.text !== undefined) backUpAccountsFile(path, previous.text);
+      writeFileSecureSync(path, JSON.stringify(data, null, 2));
+    },
   );
+}
+
+/**
+ * Keep the last good version next to the file before replacing it. Best
+ * effort: a backup that cannot be written must not block the save of a
+ * rotated refresh token, which is lost for good if it never reaches disk.
+ */
+function backUpAccountsFile(path: string, text: string): void {
+  try {
+    writeFileSecureSync(accountsBackupPath(path), text);
+  } catch (error) {
+    console.warn(`Warning: could not back up ${path}: ${(error as Error).message}`);
+  }
 }
 
 /**
@@ -261,7 +338,17 @@ export interface XaiSubscriptionAccount {
 }
 
 export function loadXaiAccounts(path?: string): XaiSubscriptionAccount[] {
-  const records = readRawFromPath(path ?? ACCOUNTS_PATH) as AccountRecord[];
+  let records: AccountRecord[];
+  try {
+    records = readRawFromPath(path ?? ACCOUNTS_PATH) as AccountRecord[];
+  } catch (error) {
+    // The running proxy's health route reads this on every poll and has to
+    // keep answering while the file is being repaired. Nothing is lost by
+    // showing no xAI rows: every write re-reads the file and refuses to
+    // replace one that cannot be used.
+    if (error instanceof ConfigFileError) return [];
+    throw error;
+  }
   return records
     .filter(a => a.provider === "xai_subscription")
     .map(a => ({
