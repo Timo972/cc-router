@@ -453,6 +453,24 @@ export function orderAccountsForDashboard<T extends Pick<AccountStat, "id" | "pr
   ];
 }
 
+/**
+ * When the router stops skipping an account it holds in a cooldown, in ms:
+ * the global cooldown while one is active (it blocks every model), otherwise
+ * the soonest requested-model (Claude) or bucket (Codex) cooldown. Undefined
+ * when nothing is cooling.
+ */
+export function activeCooldownUntilMs(
+  account: Pick<AccountStat, "globalCooldownUntilMs" | "modelCooldowns" | "codexRateLimits">,
+  now = Date.now(),
+): number | undefined {
+  if (account.globalCooldownUntilMs && account.globalCooldownUntilMs > now) return account.globalCooldownUntilMs;
+  const scoped = [
+    ...(account.modelCooldowns ?? []).map(cooldown => cooldown.untilMs),
+    ...(account.codexRateLimits?.buckets ?? []).map(bucket => bucket.cooldownUntilMs),
+  ].filter(untilMs => untilMs > now);
+  return scoped.length > 0 ? Math.min(...scoped) : undefined;
+}
+
 /** Compact view hides healthy/inactive model rows; selection shows the full set. */
 export function visibleCapacityRows(rows: AccountCapacityRow[], selected: boolean): AccountCapacityRow[] {
   if (selected) return rows;
@@ -805,7 +823,8 @@ type Focus = "logs" | "accounts" | "models";
 interface PendingReset { requestId: string; maybeSubmitted: boolean }
 interface ResetSession { inFlight: boolean; pendingIds: Map<string, PendingReset> }
 
-type Mode = "view" | "editSession" | "editWeekly" | "confirmDelete" | "confirmReset";
+type Mode = "view" | "editSession" | "editWeekly" | "confirmDelete" | "confirmReset" | "confirmProvider";
+type ProviderId = "anthropic_subscription" | "openai_subscription" | "xai_subscription";
 
 // ─── Dashboard component ──────────────────────────────────────────────────────
 
@@ -824,14 +843,18 @@ export interface DashboardProps {
   onIntent?: (intent: DashboardIntent) => void;
 }
 
+/** Why the last health poll failed. `secretRejected`: the router answered
+ *  but withheld account data, so it is running and refused the token. */
+interface ConnectError { message: string; secretRejected?: boolean }
+
 export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps) {
   const { exit } = useApp();
   const [data, setData] = useState<HealthData | null>(null);
-  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connectError, setConnectError] = useState<ConnectError | null>(null);
   const [lastUpdate, setLastUpdate] = useState<number>(0);
   const [retryCount, setRetryCount] = useState(0);
-  // LiveDashboard unmounts on a health-poll failure. Redemption ownership and
-  // retry IDs must survive that transition, not just a change in focus.
+  // Held above LiveDashboard so redemption ownership and retry IDs never
+  // depend on it staying mounted, not just across a change in focus.
   const resetSession = useRef<ResetSession>({ inFlight: false, pendingIds: new Map() });
 
   const resolvedBase = baseUrl
@@ -847,9 +870,10 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
     [resolvedBase, authToken],
   );
 
-  // Only q to quit when no live data yet (no mode to cancel)
+  // Until the first poll lands, the connecting or error screen is all there
+  // is (no mode to cancel), so q and Esc quit; LiveDashboard has its own keys.
   useInput((input, key) => {
-    if (!data && (input === "q" || key.escape)) exit();
+    if (!data && (input === "q" || key.escape)) { onIntent?.({ kind: "quit" }); exit(); }
   });
 
   // Live Grok plan name / code-access, refreshed on a slow cadence and merged
@@ -890,16 +914,28 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
         });
         if (cancelled) return;
         if (res.ok) {
-          setData(mergeGrokIntoHealth(await res.json() as HealthData, grokSnapshotsRef.current));
+          const body = await res.json() as { accounts?: unknown } | null;
+          if (cancelled) return;
+          // With a proxySecret set, health answers a wrong or missing secret
+          // with only `{ status }`: the router is up and refused the token.
+          // Used as health data, that body threw, and the catch below then
+          // reported a running router as unreachable.
+          if (!Array.isArray(body?.accounts)) {
+            setConnectError({ message: `${resolvedBase} answered but rejected the secret`, secretRejected: true });
+            setRetryCount(n => n + 1);
+            return;
+          }
+          setData(mergeGrokIntoHealth(body as HealthData, grokSnapshotsRef.current));
           setConnectError(null);
           setLastUpdate(Date.now());
           setRetryCount(0);
         } else {
-          setConnectError(`Proxy returned HTTP ${res.status}`);
+          setConnectError({ message: `Proxy returned HTTP ${res.status}` });
+          setRetryCount(n => n + 1);
         }
       } catch {
         if (cancelled) return;
-        setConnectError(`Cannot connect to ${resolvedBase}`);
+        setConnectError({ message: `Cannot connect to ${resolvedBase}` });
         setRetryCount(n => n + 1);
       }
     };
@@ -915,11 +951,14 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
     await pollRef.current();
   }, [refreshGrokSnapshots]);
 
-  if (connectError) {
-    return <ErrorScreen error={connectError} port={port} retries={retryCount} />;
-  }
-
+  // The error screen is only for a dashboard that never connected. After the
+  // first poll, a failed or slow one keeps LiveDashboard mounted on the last
+  // data with a "disconnected" line: remounting it reset focus, compact view,
+  // the models panel, scroll positions, typed caps and open confirmations.
   if (!data) {
+    if (connectError) {
+      return <ErrorScreen error={connectError} baseUrl={resolvedBase} retries={retryCount} />;
+    }
     return (
       <Box flexDirection="column" marginTop={1}>
         <Text color="yellow">⠋ Connecting to {resolvedBase}...</Text>
@@ -938,19 +977,38 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
       onIntent={onIntent}
       onRefreshAll={refreshLocalViews}
       resetSession={resetSession.current}
+      connectError={connectError}
+      retries={retryCount}
     />
   );
 }
 
 // ─── Error screen ─────────────────────────────────────────────────────────────
 
-function ErrorScreen({ error, port, retries }: { error: string; port: number; retries: number }) {
+function ErrorScreen({ error, baseUrl, retries }: { error: ConnectError; baseUrl: string; retries: number }) {
   return (
     <Box flexDirection="column" marginY={1} marginX={2}>
-      <Text color="red" bold>✗ {error}</Text>
+      <Text color="red" bold>✗ {error.message}</Text>
       <Box marginTop={1} flexDirection="column">
-        <Text color="yellow">Is the proxy running? Start it with:</Text>
-        <Text color="cyan">  cc-router start</Text>
+        {!error.secretRejected ? (
+          <>
+            <Text color="yellow">Is the proxy running? Start it with:</Text>
+            <Text color="cyan">  cc-router start</Text>
+          </>
+        ) : LOCAL_TARGET_RE.test(baseUrl) ? (
+          // The dashboard just read the current secret from config, so the
+          // daemon is the one still holding an old one.
+          <>
+            <Text color="yellow">It only shows account data to a caller with its current secret.</Text>
+            <Text color="yellow">After configure --generate-password or --set-password, restart the daemon:</Text>
+            <Text color="cyan">  cc-router stop --keep-config && cc-router start</Text>
+          </>
+        ) : (
+          <>
+            <Text color="yellow">It only shows account data to a caller with its current secret.</Text>
+            <Text color="yellow">Check client.remoteSecret: run cc-router client connect again with the router's secret.</Text>
+          </>
+        )}
       </Box>
       <Box marginTop={1}>
         <Text color="gray">Retrying every {POLL_INTERVAL_MS / 1000}s</Text>
@@ -964,13 +1022,17 @@ function ErrorScreen({ error, port, retries }: { error: string; port: number; re
 // ─── Live dashboard ───────────────────────────────────────────────────────────
 
 function LiveDashboard({
-  data, port, baseUrl, lastUpdate, api, modelsApi, onIntent, onRefreshAll, resetSession,
+  data, port, baseUrl, lastUpdate, api, modelsApi, onIntent, onRefreshAll, resetSession, connectError = null, retries = 0,
 }: {
   data: HealthData; port: number; baseUrl: string; lastUpdate: number;
   api: AccountsApi; modelsApi: ModelsApi; onIntent?: (intent: DashboardIntent) => void;
   /** Re-read dashboard-side state (Grok snapshots, health) after a server reload. */
   onRefreshAll?: () => Promise<void>;
   resetSession: ResetSession;
+  /** Set while polls fail after the first success: `data` is the last good poll. */
+  connectError?: ConnectError | null;
+  /** Failed polls in a row. */
+  retries?: number;
 }) {
   // Private identity comes only from the authenticated account endpoint, never health.
   const [accountInfo, setAccountInfo] = useState<Record<string, AccountInfo | undefined>>({});
@@ -1020,6 +1082,12 @@ function LiveDashboard({
   const [focus, setFocus] = useState<Focus>("logs");
   const [mode, setMode] = useState<Mode>("view");
   const [resetTarget, setResetTarget] = useState<string | null>(null);
+  // The account a delete confirmation or cap edit was opened for. Rows
+  // re-sort under an open prompt (an account reaching its limit moves last),
+  // so `y` / Enter must act on this id, never on whatever row is selected then.
+  const [actionTarget, setActionTarget] = useState<string | null>(null);
+  // The provider-wide disable awaiting y/n, fixed when the prompt opened.
+  const [providerTarget, setProviderTarget] = useState<{ provider: ProviderId; label: string; count: number } | null>(null);
   // The Claude offer as it stood when the confirmation opened: what is shown
   // and what is sent, however polls move the live grant meanwhile.
   const [resetOffer, setResetOffer] = useState<LimitResetsView | null>(null);
@@ -1080,8 +1148,13 @@ function LiveDashboard({
     // pending attempt on the very commit that should have recorded the
     // denial, re-enabling the grow/shrink oscillation. Geometry drift from
     // scrolling (like every other content mutation the key cannot see) is
-    // covered by the denial TTL instead.
-    const fitKey = `${terminalRows}:${terminalColumns}:${orderedAccounts.length}:${modelsStatus?.models.length ?? 0}:${logs[0]?.ts ?? 0}:${compact}`;
+    // covered by the denial TTL instead. The selected account IS part of it
+    // while ACCOUNTS has focus: it lists its capacity rows, so moving the
+    // selection (a keypress, never the controller) changes row heights.
+    const selectedRowsKey = focus === "accounts" && selectedAccount
+      ? `${selectedAccount.id}+${selectedCapacityRows(selectedAccount).length}`
+      : "";
+    const fitKey = `${terminalRows}:${terminalColumns}:${orderedAccounts.length}:${modelsStatus?.models.length ?? 0}:${logs[0]?.ts ?? 0}:${compact}:${selectedRowsKey}`;
     if (fitKeyRef.current !== fitKey) {
       fitKeyRef.current = fitKey;
       fitMemoryRef.current = { attempts: {}, denials: {} };
@@ -1149,6 +1222,17 @@ function LiveDashboard({
   const selectedAccountInfo = selectedAccount
     ? accountInfo[`${selectedAccount.provider ?? "anthropic_subscription"}:${selectedAccount.id}`]
     : undefined;
+  // Pin the highlighted row by id while ACCOUNTS has focus. Until an arrow
+  // key moves it, the selection is "row 0", and rows re-sort whenever an
+  // account enters or leaves its limit or the fleet changes: unpinned, the
+  // selection could slide to another account between seeing a row and
+  // pressing a key on it.
+  const selectedAccountShownId = selectedAccount?.id ?? null;
+  useEffect(() => {
+    if (focus === "accounts" && selectedAccountShownId !== null && selectedAccountShownId !== selectedAccountId) {
+      setSelectedAccountId(selectedAccountShownId);
+    }
+  }, [focus, selectedAccountShownId, selectedAccountId]);
 
   // Same follow-scroll for the accounts window: when the fitting controller
   // shrinks the list below the fleet size, the selected account must stay on
@@ -1201,24 +1285,36 @@ function LiveDashboard({
   // drops their sticky bindings on disable. The cap keys below never had a
   // provider check; this one was left behind after the endpoint gained OpenAI
   // support, so the dashboard was refusing an operation the server had.
-  const doToggleEnabled = useCallback(async () => {
-    if (!selectedAccount) return;
-    if (isXaiAccount(selectedAccount)) {
+  // Every account action takes the account or id it was started for: the
+  // selection can move between the keypress and the request settling.
+  const doToggleEnabled = useCallback(async (account: AccountStat) => {
+    if (isXaiAccount(account)) {
       showBanner("Grok is read-only here — use grok login / grok logout", "yellow");
       return;
     }
-    const newValue = !(selectedAccount.enabled !== false);
+    const id = account.id;
+    const newValue = !(account.enabled !== false);
     try {
-      await api.patch(selectedAccount.id, { enabled: newValue });
-      showBanner(`${selectedAccount.id} → ${newValue ? "enabled" : "disabled"}`, newValue ? "green" : "yellow");
+      await api.patch(id, { enabled: newValue });
+      showBanner(`${id} → ${newValue ? "enabled" : "disabled"}`, newValue ? "green" : "yellow");
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
-  }, [selectedAccount, api, showBanner]);
+  }, [api, showBanner]);
 
-  const doToggleProvider = useCallback(async (
-    provider: "anthropic_subscription" | "openai_subscription" | "xai_subscription",
-  ) => {
+  const doSetProviderEnabled = useCallback(async (provider: ProviderId, label: string, enabled: boolean) => {
+    try {
+      await api.setProviderEnabled(provider, enabled);
+      showBanner(`${label} accounts → ${enabled ? "enabled" : "disabled"}`, enabled ? "green" : "yellow");
+    } catch (err) {
+      showBanner(`Error: ${errMsg(err)}`, "red");
+    }
+  }, [api, showBanner]);
+
+  // a / o / g: enabling a partly disabled provider acts at once; disabling
+  // every account of a provider is one keystroke away from stopping all its
+  // traffic, so it waits for a y/n confirmation first.
+  const doToggleProvider = useCallback((provider: ProviderId) => {
     const providerStatus = provider === "anthropic_subscription"
       ? data.operational?.providers.anthropic
       : provider === "openai_subscription"
@@ -1233,35 +1329,34 @@ function LiveDashboard({
     }
 
     const enabled = providerStatus.enabled < providerStatus.accounts;
-    try {
-      await api.setProviderEnabled(provider, enabled);
-      showBanner(`${label} accounts → ${enabled ? "enabled" : "disabled"}`, enabled ? "green" : "yellow");
-    } catch (err) {
-      showBanner(`Error: ${errMsg(err)}`, "red");
+    if (enabled) {
+      void doSetProviderEnabled(provider, label, true);
+      return;
     }
-  }, [api, data.operational, showBanner]);
+    setProviderTarget({ provider, label, count: providerStatus.accounts });
+    setMode("confirmProvider");
+  }, [data.operational, doSetProviderEnabled, showBanner]);
 
-  const doSetLimit = useCallback(async (field: "sessionLimitPercent" | "weeklyLimitPercent", value: number) => {
-    if (!selectedAccount) return;
+  const doSetLimit = useCallback(async (id: string, field: "sessionLimitPercent" | "weeklyLimitPercent", value: number) => {
     try {
-      await api.patch(selectedAccount.id, { [field]: value });
+      await api.patch(id, { [field]: value });
       const label = field === "sessionLimitPercent" ? "5h cap" : "7d cap";
-      showBanner(`${selectedAccount.id} → ${label} = ${value}%`, "green");
+      showBanner(`${id} → ${label} = ${value}%`, "green");
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
-  }, [selectedAccount, api, showBanner]);
+  }, [api, showBanner]);
 
-  const doDelete = useCallback(async () => {
-    if (!selectedAccount) return;
+  /** `neighbourId`: the row to select once the account is gone. */
+  const doDelete = useCallback(async (id: string, neighbourId: string | null) => {
     try {
-      await api.remove(selectedAccount.id);
-      showBanner(`Removed ${selectedAccount.id}`, "yellow");
-      setSelectedAccountId(null);
+      await api.remove(id);
+      showBanner(`Removed ${id}`, "yellow");
+      setSelectedAccountId(neighbourId);
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
-  }, [selectedAccount, api, showBanner]);
+  }, [api, showBanner]);
 
   const doLoadModels = useCallback(async () => {
     try {
@@ -1470,18 +1565,22 @@ function LiveDashboard({
       if (key.escape) {
         setMode("view");
         setEditBuffer("");
+        setActionTarget(null);
         return;
       }
       if (key.return) {
         const parsed = parseInt(editBuffer, 10);
-        if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 100) {
-          const field = mode === "editSession" ? "sessionLimitPercent" as const : "weeklyLimitPercent" as const;
-          void doSetLimit(field, parsed);
-        } else {
+        if (Number.isNaN(parsed) || parsed < 0 || parsed > 100) {
           showBanner("Invalid: enter a number 0–100", "red");
+        } else if (actionTarget === null || !orderedAccounts.some(a => a.id === actionTarget)) {
+          showBanner(`${actionTarget ?? "The account"} is no longer listed; nothing changed`, "yellow");
+        } else {
+          const field = mode === "editSession" ? "sessionLimitPercent" as const : "weeklyLimitPercent" as const;
+          void doSetLimit(actionTarget, field, parsed);
         }
         setMode("view");
         setEditBuffer("");
+        setActionTarget(null);
         return;
       }
       if (key.backspace || key.delete) {
@@ -1513,13 +1612,30 @@ function LiveDashboard({
 
     // ── Confirm delete (y/n) ────────────────────────────────────────────
     if (mode === "confirmDelete") {
+      setMode("view");
+      setActionTarget(null);
       if (input === "y" || input === "Y") {
-        void doDelete();
-        setMode("view");
+        const index = actionTarget === null ? -1 : orderedAccounts.findIndex(a => a.id === actionTarget);
+        if (actionTarget === null || index < 0) {
+          showBanner(`${actionTarget ?? "The account"} is no longer listed; nothing deleted`, "yellow");
+          return;
+        }
+        const neighbour = orderedAccounts[index + 1] ?? orderedAccounts[index - 1];
+        void doDelete(actionTarget, neighbour?.id ?? null);
       } else {
-        setMode("view");
         showBanner("Delete cancelled", "gray");
       }
+      return;
+    }
+
+    if (mode === "confirmProvider") {
+      if ((input === "y" || input === "Y") && providerTarget) {
+        void doSetProviderEnabled(providerTarget.provider, providerTarget.label, false);
+      } else {
+        showBanner("Cancelled, nothing disabled", "gray");
+      }
+      setProviderTarget(null);
+      setMode("view");
       return;
     }
 
@@ -1595,23 +1711,25 @@ function LiveDashboard({
       }
 
       // Account actions (only when focus = accounts)
-      if (input === "e") { void doToggleEnabled(); return; }
-      if (input === "a") { void doToggleProvider("anthropic_subscription"); return; }
-      if (input === "o") { void doToggleProvider("openai_subscription"); return; }
-      if (input === "g") { void doToggleProvider("xai_subscription"); return; }
+      if (input === "e") { if (selectedAccount) void doToggleEnabled(selectedAccount); return; }
+      if (input === "a") { doToggleProvider("anthropic_subscription"); return; }
+      if (input === "o") { doToggleProvider("openai_subscription"); return; }
+      if (input === "g") { doToggleProvider("xai_subscription"); return; }
       if (input === "w") {
-        if (selectedAccount && isXaiAccount(selectedAccount)) {
+        if (!selectedAccount) return;
+        if (isXaiAccount(selectedAccount)) {
           showBanner("Grok has no 7d cap in cc-router", "yellow");
           return;
         }
-        setMode("editWeekly"); setEditBuffer(""); return;
+        setActionTarget(selectedAccount.id); setMode("editWeekly"); setEditBuffer(""); return;
       }
       if (input === "s") {
-        if (selectedAccount && isXaiAccount(selectedAccount)) {
+        if (!selectedAccount) return;
+        if (isXaiAccount(selectedAccount)) {
           showBanner("Grok has no 5h cap in cc-router", "yellow");
           return;
         }
-        setMode("editSession"); setEditBuffer(""); return;
+        setActionTarget(selectedAccount.id); setMode("editSession"); setEditBuffer(""); return;
       }
       // Also provider-agnostic: `DELETE /cc-router/accounts/:id` removes an
       // OpenAI account through `deleteOpenAIAccountTransaction`, which is the
@@ -1619,11 +1737,12 @@ function LiveDashboard({
       // the CLI for something the dashboard can do was left over from before
       // that existed.
       if (input === "d") {
-        if (selectedAccount && isXaiAccount(selectedAccount)) {
+        if (!selectedAccount) return;
+        if (isXaiAccount(selectedAccount)) {
           showBanner("Grok accounts live in ~/.grok — run grok logout", "yellow");
           return;
         }
-        setMode("confirmDelete"); return;
+        setActionTarget(selectedAccount.id); setMode("confirmDelete"); return;
       }
       // l = re-authenticate the selection. Like `n`, the sign-in flow runs in
       // the outer loop after Ink unmounts, so without a handler this is a no-op.
@@ -1723,19 +1842,19 @@ function LiveDashboard({
           can end up below the viewport clip in a short pane — an armed,
           invisible destructive confirmation. Here they are visible in any
           pane of three rows or more. */}
-      {mode === "editWeekly" && selectedAccount && (
+      {mode === "editWeekly" && actionTarget && (
         <Box paddingLeft={2}>
           <Text color="cyan">Set 7d cap for </Text>
-          <Text color="white" bold>{selectedAccount.id}</Text>
+          <Text color="white" bold>{actionTarget}</Text>
           <Text color="cyan"> (0–100%): </Text>
           <Text color="white" bold>{editBuffer}</Text>
           <Text color="gray">█  [Enter] save  [Esc] cancel</Text>
         </Box>
       )}
-      {mode === "editSession" && selectedAccount && (
+      {mode === "editSession" && actionTarget && (
         <Box paddingLeft={2}>
           <Text color="cyan">Set 5h cap for </Text>
-          <Text color="white" bold>{selectedAccount.id}</Text>
+          <Text color="white" bold>{actionTarget}</Text>
           <Text color="cyan"> (0–100%): </Text>
           <Text color="white" bold>{editBuffer}</Text>
           <Text color="gray">█  [Enter] save  [Esc] cancel</Text>
@@ -1748,10 +1867,25 @@ function LiveDashboard({
             : `Redeem 1 reset for "${resetTarget}"?  [y] yes  [n/Esc] cancel`}</Text>
         </Box>
       )}
-      {mode === "confirmDelete" && selectedAccount && (
+      {mode === "confirmDelete" && actionTarget && (
         <Box paddingLeft={2}>
-          <Text color="red" bold>Delete "{selectedAccount.id}"?  [y] yes  [n/Esc] cancel</Text>
+          <Text color="red" bold>Delete "{actionTarget}"?  [y] yes  [n/Esc] cancel</Text>
         </Box>
+      )}
+      {mode === "confirmProvider" && providerTarget && (
+        <Box paddingLeft={2}>
+          <Text color="red" bold>{`Disable all ${providerTarget.count} ${providerTarget.label} accounts?  [y] yes  [n/Esc] cancel`}</Text>
+        </Box>
+      )}
+
+      {/* The live view outlives a failed poll; this line says that what is
+          shown is the last good data, and why the next poll may fail too. */}
+      {connectError && (
+        <Text color="red" wrap="truncate-end">
+          {` ✗ disconnected, retrying (${retries}): ${connectError.message}`}
+          {connectError.secretRejected ? " · if the password changed, quit and reopen cc-router status" : ""}
+          {` · data from ${Math.max(0, Math.round((Date.now() - lastUpdate) / 1000))}s ago`}
+        </Text>
       )}
 
       {/* A daemon left running by a service manager can be a different build
@@ -1831,6 +1965,7 @@ function LiveDashboard({
             windowTop={accountWindowTop}
             selectedIndex={selectedAccountIndex}
             focused={focus === "accounts"}
+            narrow={terminalColumns > 0 && terminalColumns < NARROW_COLUMNS}
           />
         </Box>
         {focus === "accounts" && selectedAccount && (
@@ -1907,18 +2042,34 @@ function LiveDashboard({
       )}
 
       <Box marginTop={1}>
-        <Text color="gray">
-          {focus === "accounts"
-            ? " [Tab]  [e] toggle  [a]/[o]/[g] provider  [n] add  [l] re-auth  [d] delete  [w] 7d  [s] 5h  [Ctrl+R] reset  [R] reload  [z] compact  [q]"
-            : focus === "models"
-              ? " [Tab]  [m/r] refresh  [c]/[o] default  [R] reload all  [Esc] logs  [z] compact  [q]"
-              : " [Tab]  [m] models  [R] reload  [z] compact  [q] quit"}
-        </Text>
+        <Text color="gray">{footerHint(focus, terminalColumns)}</Text>
       </Box>
 
     </Box>
     </Box>
   );
+}
+
+/** Key hints per focus. The full line where it fits; otherwise a short one
+ *  that still fits 80 columns, rather than a hint wrapped over two lines. */
+const FOOTER_HINTS: Record<Focus, { full: string; short: string }> = {
+  accounts: {
+    full: " [Tab]  [e] toggle  [a]/[o]/[g] provider  [n] add  [l] re-auth  [d] delete  [w] 7d  [s] 5h  [Ctrl+R] reset  [R] reload  [z] compact  [q]",
+    short: " [Tab] [e]/[a/o/g] on/off [n] add [l] auth [d] del [w/s] cap [^R] [R] [z] [q]",
+  },
+  models: {
+    full: " [Tab]  [m/r] refresh  [c]/[o] default  [R] reload all  [Esc] logs  [z] compact  [q]",
+    short: " [Tab] [m/r] refresh [c]/[o] default [R] all [Esc] logs [z] [q]",
+  },
+  logs: {
+    full: " [Tab]  [m] models  [R] reload  [z] compact  [q] quit",
+    short: " [Tab]  [m] models  [R] reload  [z] compact  [q] quit",
+  },
+};
+
+export function footerHint(focus: Focus, columns: number): string {
+  const hints = FOOTER_HINTS[focus];
+  return columns > 0 && columns <= hints.full.length ? hints.short : hints.full;
 }
 
 function OperationsPanel({ operational, baseUrl, focus, cliRouting }: {
@@ -2089,12 +2240,15 @@ function AccountGroups({
   windowTop,
   selectedIndex,
   focused,
+  narrow = false,
 }: {
   visible: AccountStat[];
   fleet: AccountStat[];
   windowTop: number;
   selectedIndex: number;
   focused: boolean;
+  /** Terminal narrower than NARROW_COLUMNS. */
+  narrow?: boolean;
 }) {
   const claudeVisible = visible.filter(isClaudeAccount);
   const chatgptVisible = visible.filter(isOpenAIAccount);
@@ -2113,6 +2267,7 @@ function AccountGroups({
         key={account.id}
         account={account}
         selected={focused && windowTop + offsetInVisible + i === selectedIndex}
+        narrow={narrow}
       />
     ));
 
@@ -2141,7 +2296,7 @@ function AccountGroups({
       {groups.map((group, index) => (
         <Box key={group.key} flexDirection="column" marginTop={index === 0 ? 0 : 1}>
           <GroupHeader label={group.key} accounts={group.fleet} />
-          {group.visible.length > 0 && <ColumnLegend />}
+          {group.visible.length > 0 && <ColumnLegend narrow={narrow} />}
           {renderRows(group.visible, group.offset)}
         </Box>
       ))}
@@ -2152,6 +2307,8 @@ function AccountGroups({
 function GroupHeader({ label, accounts }: { label: string; accounts: AccountStat[] }) {
   const healthy = accounts.filter(account => account.healthy).length;
   const weeklyFull = accounts.filter(isWeeklyLimited);
+  // When the first of them gets its weekly allowance back.
+  const nextWeeklyReset = earliestWeeklyReset(weeklyFull);
   const color = healthy === accounts.length && weeklyFull.length === 0 ? "green" : "yellow";
   const fableHint = label === "CLAUDE" ? exhaustedModelHint(accounts) : undefined;
   // Grok has no usage windows, so surface its plan ("GrokPro") in the header —
@@ -2162,15 +2319,22 @@ function GroupHeader({ label, accounts }: { label: string; accounts: AccountStat
     <Box>
       <Text bold color="gray"> {label}  </Text>
       <Text color={color}>{healthy}/{accounts.length} ok</Text>
-      {weeklyFull.length > 0 && <Text color="red">{`  ·  ${weeklyFull.length} 7d full`}</Text>}
+      {weeklyFull.length > 0 && (
+        <Text color="red">{`  ·  ${weeklyFull.length} 7d full${nextWeeklyReset ? ` · next ↻${formatResetIn(nextWeeklyReset)}` : ""}`}</Text>
+      )}
       {fableHint && <Text color="red">{`  ·  ${fableHint}`}</Text>}
       {grokPlan && <Text color="gray">{`  ·  ${grokPlan}`}</Text>}
     </Box>
   );
 }
 
+/** Below this width the account table (95 columns) drops its s·n, ↻7d and
+ *  rst columns and shortens the name column, so each row stays one line. */
+const NARROW_COLUMNS = 96;
+
 const COL = {
   name: 22,
+  nameNarrow: 18,
   req: 5,
   sess: 6,
   pct: 4,
@@ -2179,10 +2343,12 @@ const COL = {
   rst: 5,
 } as const;
 
-function ColumnLegend() {
+function ColumnLegend({ narrow = false }: { narrow?: boolean }) {
   return (
-    <Text color="gray">
-      {`  ${"".padEnd(COL.name)} ${"req".padStart(COL.req)}${"s·n".padStart(COL.sess)}  ${"5h".padStart(COL.pct)} ${"7d".padStart(COL.pct)}  ${"note".padEnd(COL.note)} ${"↻5h".padEnd(COL.reset)} ${"↻7d".padEnd(COL.reset)} ${"rst".padStart(COL.rst)}`}
+    <Text color="gray" wrap="truncate-end">
+      {narrow
+        ? `  ${"".padEnd(COL.nameNarrow)} ${"req".padStart(COL.req)}  ${"5h".padStart(COL.pct)} ${"7d".padStart(COL.pct)}  ${"note".padEnd(COL.note)} ${"↻5h".padEnd(COL.reset)}`
+        : `  ${"".padEnd(COL.name)} ${"req".padStart(COL.req)}${"s·n".padStart(COL.sess)}  ${"5h".padStart(COL.pct)} ${"7d".padStart(COL.pct)}  ${"note".padEnd(COL.note)} ${"↻5h".padEnd(COL.reset)} ${"↻7d".padEnd(COL.reset)} ${"rst".padStart(COL.rst)}`}
     </Text>
   );
 }
@@ -2198,9 +2364,16 @@ function exhaustedModelHint(accounts: AccountStat[]): string | undefined {
   return hits[0];
 }
 
+/** The model/bucket allowance and cooldown rows listed under a selected account. */
+function selectedCapacityRows(account: AccountStat): AccountCapacityRow[] {
+  return visibleCapacityRows(isOpenAIAccount(account)
+    ? getCodexCapacityRows(account.codexRateLimits, account.globalCooldownUntilMs)
+    : getAccountCapacityRows(account), true);
+}
+
 // ─── Account row (one aligned line, no bars) ─────────────────────────────────
 
-function AccountRow({ account: a, selected }: { account: AccountStat; selected: boolean }) {
+function AccountRow({ account: a, selected, narrow = false }: { account: AccountStat; selected: boolean; narrow?: boolean }) {
   const rl = a.rateLimits ?? EMPTY_RL;
   const usage = rl.usage;
   const globalCapacity = getGlobalCapacityView(rl);
@@ -2234,9 +2407,16 @@ function AccountRow({ account: a, selected }: { account: AccountStat; selected: 
     ? weeklyWindow
     : hasClaudeQuota ? globalCapacity.sevenDay : undefined;
   const creditsLabel = resetCreditsColumnLabel(a);
+  // The router skips a cooling account (for every model, or for the model or
+  // bucket that hit its limit): the dot turns yellow and the ↻5h cell counts
+  // down to when routing resumes, instead of a green row with no time.
+  const cooldownUntilMs = activeCooldownUntilMs(a);
+  const cooling = cooldownUntilMs !== undefined;
+  // The selected row lists its dynamic model/bucket allowances and cooldowns.
+  const capacityRows = selected ? selectedCapacityRows(a) : [];
 
-  const dot = isDisabled ? "⊘" : isLimited ? "⊘" : a.busy ? "◌" : a.healthy ? "●" : "●";
-  const dotColor = isDisabled ? "gray" : isLimited ? "red" : a.busy ? "yellow" : a.healthy ? "green" : "red";
+  const dot = isDisabled ? "⊘" : isLimited ? "⊘" : a.busy || cooling ? "◌" : a.healthy ? "●" : "●";
+  const dotColor = isDisabled ? "gray" : isLimited ? "red" : a.busy || cooling ? "yellow" : a.healthy ? "green" : "red";
   const sessions = a.activeSessions ?? 0;
   const inflight = a.inFlightRequests ?? 0;
   const load = sessions <= 0 && inflight <= 0
@@ -2244,30 +2424,52 @@ function AccountRow({ account: a, selected }: { account: AccountStat; selected: 
     : inflight > 0
       ? `${sessions}·${inflight}`
       : String(sessions);
+  const nameWidth = narrow ? COL.nameNarrow : COL.name;
 
+  // One Text for the whole row, cut at the terminal edge: as separate cells,
+  // Ink wrapped each one on its own once the row was wider than the terminal,
+  // doubling the row and breaking the columns.
   return (
-    <Box>
-      <Text color={selected ? "cyan" : undefined}>{selected ? "▶" : " "}</Text>
-      <Text color={dotColor}>{dot}</Text>
-      <Text color={selected ? "white" : isDisabled ? "gray" : undefined} dimColor={isDisabled}>
-        {` ${a.id.slice(0, COL.name).padEnd(COL.name)}`}
+    <Box flexDirection="column">
+      <Text wrap="truncate-end">
+        <Text color={selected ? "cyan" : undefined}>{selected ? "▶" : " "}</Text>
+        <Text color={dotColor}>{dot}</Text>
+        <Text color={selected ? "white" : isDisabled ? "gray" : undefined} dimColor={isDisabled}>
+          {` ${a.id.slice(0, nameWidth).padEnd(nameWidth)}`}
+        </Text>
+        <Text color="white">{String(a.requestCount).padStart(COL.req)}</Text>
+        {!narrow && <Text color="gray">{load.padStart(COL.sess)}</Text>}
+        <Text>  </Text>
+        <QuotaCell util={fiveHour?.utilization} />
+        <Text> </Text>
+        <QuotaCell util={sevenDay?.utilization} />
+        <Text color={extraOff || gapNote ? "yellow" : modelNote?.color ?? "gray"}>
+          {`  ${note.padEnd(COL.note)}`}
+        </Text>
+        <Text> </Text>
+        {cooldownUntilMs !== undefined
+          ? <ResetCell resetTs={Math.floor(cooldownUntilMs / 1000)} color="yellow" />
+          : <ResetCell resetTs={fiveHour?.resetAt} />}
+        {!narrow && (
+          <>
+            <Text> </Text>
+            <ResetCell resetTs={sevenDay?.resetAt} />
+            <Text> </Text>
+            <Text color="gray">{creditsLabel.padStart(COL.rst)}</Text>
+          </>
+        )}
+        {a.credentialsPendingWrite && <Text color="yellow">  unsaved</Text>}
       </Text>
-      <Text color="white">{String(a.requestCount).padStart(COL.req)}</Text>
-      <Text color="gray">{load.padStart(COL.sess)}</Text>
-      <Text>  </Text>
-      <QuotaCell util={fiveHour?.utilization} />
-      <Text> </Text>
-      <QuotaCell util={sevenDay?.utilization} />
-      <Text color={extraOff || gapNote ? "yellow" : modelNote?.color ?? "gray"}>
-        {`  ${note.padEnd(COL.note)}`}
-      </Text>
-      <Text> </Text>
-      <ResetCell resetTs={fiveHour?.resetAt} />
-      <Text> </Text>
-      <ResetCell resetTs={sevenDay?.resetAt} />
-      <Text> </Text>
-      <Text color="gray">{creditsLabel.padStart(COL.rst)}</Text>
-      {a.credentialsPendingWrite && <Text color="yellow">  unsaved</Text>}
+      {capacityRows.map((row, index) => (
+        <Box key={`${row.label}-${index}`} paddingLeft={4}>
+          <Text wrap="truncate-end">
+            <Text color={row.color}>{` ${row.label}`}</Text>
+            <Text color="gray">{` · ${row.state}`}</Text>
+            {row.utilization !== undefined && <Text color={row.color}>{` ${Math.round(row.utilization * 100)}%`}</Text>}
+            {row.resetAt !== undefined && row.resetAt > 0 && <Text color="gray">{` ↻${formatResetIn(row.resetAt)}`}</Text>}
+          </Text>
+        </Box>
+      ))}
     </Box>
   );
 }
@@ -2281,11 +2483,11 @@ function QuotaCell({ util }: { util?: number }) {
   return <Text color={color}>{`${pct}%`.padStart(COL.pct)}</Text>;
 }
 
-function ResetCell({ resetTs }: { resetTs?: number }) {
+function ResetCell({ resetTs, color = "gray" }: { resetTs?: number; color?: "gray" | "yellow" }) {
   if (!resetTs || resetTs <= 0) {
     return <Text color="gray">{"—".padEnd(COL.reset)}</Text>;
   }
-  return <Text color="gray">{`↻${formatResetIn(resetTs)}`.padEnd(COL.reset)}</Text>;
+  return <Text color={color}>{`↻${formatResetIn(resetTs)}`.padEnd(COL.reset)}</Text>;
 }
 
 function formatResetIn(unixSeconds: number): string {
