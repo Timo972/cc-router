@@ -4,6 +4,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Platform } from "../utils/platform.js";
+import { windowsSystemTool } from "../utils/windows-tools.js";
 
 /**
  * The interceptor manager runs mitmdump, OS services and certificate tools.
@@ -72,6 +73,11 @@ beforeEach(() => {
   rmSync(join(home, ".cc-router"), { recursive: true, force: true });
 });
 
+// Windows tools run from System32 by full path: by bare name the current
+// directory is searched before PATH.
+const REG = windowsSystemTool("reg.exe");
+const CERTUTIL = windowsSystemTool("certutil.exe");
+
 const addonPath = () => join(home, ".cc-router", "interceptor", "addon.py");
 const pidPath = () => join(home, ".cc-router", "interceptor", "mitmdump.pid");
 
@@ -82,6 +88,22 @@ describe("writeAddonScript", () => {
       .replace('"http://localhost:3456"', '"http://localhost:4567"')
       .replace('os.environ.get("CC_ROUTER_SECRET", "")', 'os.environ.get("CC_ROUTER_SECRET", "s3cret")');
     expect(readFileSync(addonPath(), "utf-8")).toBe(expected);
+  });
+
+  it("embeds a secret and target holding `$` replacement patterns literally", () => {
+    // String.prototype.replace reads $&, $`, $' and $$ in a replacement string.
+    const secret = "a$&b$$c$'d$`e";
+    const target = "http://localhost:4567/$&$'";
+    manager.writeAddonScript(target, secret);
+    const written = readFileSync(addonPath(), "utf-8");
+    expect(written).toContain(`os.environ.get("CC_ROUTER_TARGET", ${JSON.stringify(target)})`);
+    expect(written).toContain(`os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`);
+    // Only the two values changed: the rest of the template is untouched.
+    expect(written.length).toBe(
+      readFileSync(shippedAddon, "utf-8").length
+        + JSON.stringify(target).length - '"http://localhost:3456"'.length
+        + JSON.stringify(secret).length - '""'.length,
+    );
   });
 
   it.runIf(process.platform !== "win32")("keeps the addon (which holds the secret) owner-only", () => {
@@ -137,7 +159,7 @@ describe("installInterceptorService", () => {
     state.respond = cmd => cmd === "which" ? { stdout: "/usr/bin/mitmdump\n", stderr: "" } : { stdout: "", stderr: "" };
     await manager.installInterceptorService(target, secret);
     const unit = readFileSync(join(home, ".config", "systemd", "user", "cc-router-interceptor.service"), "utf-8");
-    expect(unit).toContain(`Environment=CC_ROUTER_TARGET=${target}\n`);
+    expect(unit).toContain(`Environment="CC_ROUTER_TARGET=${target}"\n`);
     expect(unit).not.toContain(secret);
     expect(unit).not.toContain("CC_ROUTER_SECRET");
     expect(readFileSync(addonPath(), "utf-8")).toContain(secret);
@@ -150,7 +172,7 @@ describe("installInterceptorService", () => {
       ? { stdout: "C:\\Tools\\mitmdump.exe\r\nC:\\Other\\mitmdump.exe\r\n", stderr: "" }
       : { stdout: "", stderr: "" };
     await manager.installInterceptorService(target, secret);
-    const reg = state.calls.find(call => call.cmd === "reg" && call.args[0] === "add");
+    const reg = state.calls.find(call => call.cmd === REG && call.args[0] === "add");
     expect(reg).toBeDefined();
     const value = reg!.args[reg!.args.indexOf("/d") + 1]!;
     expect(value).toBe(
@@ -170,7 +192,7 @@ describe("installInterceptorService", () => {
       state.platform = "windows";
       state.respond = cmd => cmd === "where" ? { stdout: `${probe}\r\n`, stderr: "" } : { stdout: "", stderr: "" };
       await manager.installInterceptorService(target, secret);
-      const reg = state.calls.find(call => call.cmd === "reg" && call.args[0] === "add")!;
+      const reg = state.calls.find(call => call.cmd === REG && call.args[0] === "add")!;
       const value = reg.args[reg.args.indexOf("/d") + 1]!;
       expect(value.startsWith("cmd /c ")).toBe(true);
       const { execFile } = await vi.importActual<typeof import("node:child_process")>("node:child_process");
@@ -185,6 +207,90 @@ describe("installInterceptorService", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("Windows: checks and removes the Run value with reg.exe from System32", async () => {
+    state.platform = "windows";
+    expect(manager.isInterceptorServiceInstalled()).toBe(true);
+    await manager.uninstallInterceptorService();
+    expect(state.calls.map(call => [call.cmd, call.args[0]])).toEqual([
+      [REG, "query"],
+      [REG, "delete"],
+    ]);
+  });
+});
+
+describe("installInterceptorService with unusual paths", () => {
+  // A home with a space, `&` and `%`, a mitmdump path with a space and `$`,
+  // and a PATH with all of them plus `<`.
+  const target = "http://localhost:3456";
+  const mitmdump = "/opt/my tools & co/$mitm/mitmdump";
+  const odd = { PATH: "/mnt/c/Program Files/x&y:/opt/<odd>%h/bin:/usr/bin" };
+  let oddHome: string;
+  let oddManager: typeof manager;
+  let quoting: typeof import("../utils/service-quoting.js");
+  const savedPath = process.env.PATH;
+
+  beforeAll(async () => {
+    oddHome = mkdtempSync(join(tmpdir(), "cc router & 100%-"));
+    process.env.HOME = oddHome;
+    process.env.USERPROFILE = oddHome;
+    vi.resetModules();
+    oddManager = await import("../interceptor/mitmproxy-manager.js");
+    quoting = await import("../utils/service-quoting.js");
+  });
+
+  afterAll(() => {
+    process.env.PATH = savedPath;
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    rmSync(oddHome, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    process.env.PATH = odd.PATH;
+    state.respond = cmd => cmd === "which" ? { stdout: `${mitmdump}\n`, stderr: "" } : { stdout: "", stderr: "" };
+  });
+
+  const addon = () => join(oddHome, ".cc-router", "interceptor", "addon.py");
+  const log = () => join(oddHome, ".cc-router", "interceptor", "mitmdump.log");
+
+  it("macOS: every plist string is XML-escaped", async () => {
+    state.platform = "macos";
+    try {
+      await oddManager.installInterceptorService(target);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    const plist = readFileSync(join(oddHome, "Library", "LaunchAgents", "com.cc-router.interceptor.plist"), "utf-8");
+    expect(plist).toContain("<string>/opt/my tools &amp; co/$mitm/mitmdump</string>");
+    expect(plist).toContain("<string>/mnt/c/Program Files/x&amp;y:/opt/&lt;odd&gt;%h/bin:/usr/bin</string>");
+    expect(plist).toContain(`<string>${quoting.xmlEscape(addon())}</string>`);
+    expect(plist).toContain(`<string>${quoting.xmlEscape(log())}</string>`);
+    expect(plist).toContain(`<string>${quoting.xmlEscape(oddHome)}</string>`);
+    // No bare `&`, and `<` only opens tags.
+    expect(plist).not.toMatch(/&(?!amp;|lt;|gt;|quot;|apos;)/);
+    expect(plist).not.toMatch(/<(?![?!/a-zA-Z])/);
+    expect(plist).not.toContain("<odd>");
+  });
+
+  it("Linux: ExecStart words and Environment assignments are quoted for systemd", async () => {
+    state.platform = "linux";
+    try {
+      await oddManager.installInterceptorService(target);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+    const unit = readFileSync(join(oddHome, ".config", "systemd", "user", "cc-router-interceptor.service"), "utf-8");
+    const lines = unit.split("\n");
+    expect(lines).toContain(
+      'ExecStart="/opt/my tools & co/$$mitm/mitmdump" "--mode" "local:claude" '
+      + `"-s" ${quoting.systemdQuote(addon(), true)} "--set" "connection_strategy=lazy" "--quiet"`,
+    );
+    expect(lines).toContain('Environment="PATH=/mnt/c/Program Files/x&y:/opt/<odd>%%h/bin:/usr/bin"');
+    expect(lines).toContain(`Environment="CC_ROUTER_TARGET=${target}"`);
+    // The home's `%` reaches systemd doubled, never as a specifier.
+    expect(unit).not.toMatch(/(^|[^%])%(?!%)/m);
+  });
 });
 
 describe("lookupProcessCommand", () => {
@@ -195,7 +301,7 @@ describe("lookupProcessCommand", () => {
       return { stdout: '"mitmdump.exe","4242","Console","1","45,120 K"\r\n', stderr: "" };
     };
     expect(await manager.lookupProcessCommand(4242, "windows", run)).toBe("mitmdump.exe");
-    expect(calls).toEqual([["tasklist", ["/FI", "PID eq 4242", "/FO", "CSV", "/NH"]]]);
+    expect(calls).toEqual([[windowsSystemTool("tasklist.exe"), ["/FI", "PID eq 4242", "/FO", "CSV", "/NH"]]]);
   });
 
   it("Windows: no matching task reads as no process, in any language", async () => {
@@ -279,15 +385,15 @@ describe("CA certificate trust", () => {
     state.platform = "windows";
     const ca = writeCa();
     expect(await manager.installCaCert()).toBe(true);
-    expect(state.calls).toEqual([{ cmd: "certutil", args: ["-user", "-addstore", "root", ca] }]);
+    expect(state.calls).toEqual([{ cmd: CERTUTIL, args: ["-user", "-addstore", "root", ca] }]);
   });
 
   it("Windows: removes from the current user's Root store, then best-effort from the legacy machine store", async () => {
     state.platform = "windows";
     expect(await manager.removeCaCert()).toBe(true);
     expect(state.calls).toEqual([
-      { cmd: "certutil", args: ["-user", "-delstore", "root", "mitmproxy"] },
-      { cmd: "certutil", args: ["-delstore", "root", "mitmproxy"] },
+      { cmd: CERTUTIL, args: ["-user", "-delstore", "root", "mitmproxy"] },
+      { cmd: CERTUTIL, args: ["-delstore", "root", "mitmproxy"] },
     ]);
   });
 
@@ -416,5 +522,12 @@ print(json.dumps({"scheme": r.scheme, "host": r.host, "port": r.port, "headers":
     manager.writeAddonScript("http://127.0.0.1:4567", "embedded-secret");
     const result = runAddon(addonPath(), {});
     expect(result.headers).toEqual({ host: "127.0.0.1:4567", "x-api-key": "embedded-secret" });
+  });
+
+  it("keeps an embedded secret with `$` patterns and quotes exact and the Python valid", () => {
+    const secret = "a$&b$$c$'d$`e\"f\\g";
+    manager.writeAddonScript("http://127.0.0.1:4567", secret);
+    const result = runAddon(addonPath(), {});
+    expect(result.headers).toEqual({ host: "127.0.0.1:4567", "x-api-key": secret });
   });
 });

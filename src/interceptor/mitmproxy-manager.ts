@@ -19,6 +19,8 @@ import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
 import { isMacos, isWindows, detectPlatform, type Platform } from "../utils/platform.js";
 import { CONFIG_DIR } from "../config/paths.js";
+import { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
+import { windowsSystemTool } from "../utils/windows-tools.js";
 
 const execFileP = promisify(execFile);
 
@@ -224,7 +226,7 @@ export async function installCaCert(): Promise<boolean> {
     } else if (isWindows()) {
       // -user: CurrentUser\Root. Without it certutil targets LocalMachine,
       // which needs admin and trusts the root for every account.
-      await execFileP("certutil", ["-user", "-addstore", "root", CA_PATH]);
+      await execFileP(windowsSystemTool("certutil.exe"), ["-user", "-addstore", "root", CA_PATH]);
     } else {
       // Linux (Debian/Ubuntu)
       const destDir = "/usr/local/share/ca-certificates";
@@ -256,7 +258,7 @@ export async function removeCaCert(): Promise<boolean> {
       // Delete by subject CN ("mitmproxy") from the current user's Root store,
       // where installCaCert puts it, then from the machine store older
       // versions used (needs admin, so best effort).
-      const removed = async (args: string[]) => execFileP("certutil", args).then(() => true, () => false);
+      const removed = async (args: string[]) => execFileP(windowsSystemTool("certutil.exe"), args).then(() => true, () => false);
       const fromUser = await removed(["-user", "-delstore", "root", "mitmproxy"]);
       const fromMachine = await removed(["-delstore", "root", "mitmproxy"]);
       if (!fromUser && !fromMachine) throw new Error("certutil found no mitmproxy CA in the user or machine Root store");
@@ -285,12 +287,15 @@ export function writeAddonScript(target: string, secret?: string): void {
   // the addon works even without the CC_ROUTER_TARGET / CC_ROUTER_SECRET env
   // vars being present at runtime (manual mitmdump restarts, launchd, etc.).
   // This file is the only place the OS service setup keeps the secret.
+  // JSON string literals are valid Python string literals. The replacements
+  // are functions: a replacement string would expand $&, $`, $' and $$ in
+  // the value.
   let src = readFileSync(resolveAddonSourcePath(), "utf-8");
-  src = src.replace('"http://localhost:3456"', JSON.stringify(target));
+  src = src.replace('"http://localhost:3456"', () => JSON.stringify(target));
   if (secret) {
     src = src.replace(
       'os.environ.get("CC_ROUTER_SECRET", "")',
-      `os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`,
+      () => `os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`,
     );
   }
   writeFileSync(ADDON_PATH, src, { encoding: "utf-8", mode: 0o600 });
@@ -383,7 +388,7 @@ export async function lookupProcessCommand(
 ): Promise<string | null> {
   try {
     if (platform === "windows") {
-      const { stdout } = await run("tasklist", ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
+      const { stdout } = await run(windowsSystemTool("tasklist.exe"), ["/FI", `PID eq ${pid}`, "/FO", "CSV", "/NH"]);
       const row = stdout.split(/\r?\n/).find(line => line.startsWith("\""));
       return row ? /^"([^"]*)"/.exec(row)?.[1] ?? null : null;
     }
@@ -469,24 +474,25 @@ async function resolveMitmdumpPath(): Promise<string> {
 // systemd unit are world-readable by default, and the addon written by
 // writeAddonScript (owner-only) already embeds it.
 
+/** mitmdump's arguments in the service definitions, after its own path. */
+function interceptorArgs(): string[] {
+  return ["--mode", `local:${getProcessName()}`, "-s", ADDON_PATH, "--set", "connection_strategy=lazy", "--quiet"];
+}
+
+// Every interpolated plist string is XML-escaped: a `&` or `<` in a path or
+// in PATH made the plist invalid.
 function buildInterceptorPlist(mitmdumpPath: string, target: string): string {
-  const processName = getProcessName();
+  const s = (value: string) => `<string>${xmlEscape(value)}</string>`;
+  const programArguments = [mitmdumpPath, ...interceptorArgs()].map(arg => `        ${s(arg)}`).join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>${LAUNCHD_LABEL}</string>
+    ${s(LAUNCHD_LABEL)}
     <key>ProgramArguments</key>
     <array>
-        <string>${mitmdumpPath}</string>
-        <string>--mode</string>
-        <string>local:${processName}</string>
-        <string>-s</string>
-        <string>${ADDON_PATH}</string>
-        <string>--set</string>
-        <string>connection_strategy=lazy</string>
-        <string>--quiet</string>
+${programArguments}
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -496,39 +502,43 @@ function buildInterceptorPlist(mitmdumpPath: string, target: string): string {
         <false/>
     </dict>
     <key>StandardOutPath</key>
-    <string>${LOG_PATH}</string>
+    ${s(LOG_PATH)}
     <key>StandardErrorPath</key>
-    <string>${LOG_PATH}</string>
+    ${s(LOG_PATH)}
     <key>WorkingDirectory</key>
-    <string>${os.homedir()}</string>
+    ${s(os.homedir())}
     <key>EnvironmentVariables</key>
     <dict>
         <key>PATH</key>
-        <string>${process.env["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"}</string>
+        ${s(process.env["PATH"] ?? "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin")}
         <key>CC_ROUTER_TARGET</key>
-        <string>${target}</string>
+        ${s(target)}
     </dict>
 </dict>
 </plist>
 `;
 }
 
+// Every ExecStart word and Environment assignment is one double-quoted word
+// (systemd.syntax(7)): unquoted, a space split a path or cut PATH, and `%`
+// was read as a specifier.
 function buildInterceptorSystemdUnit(mitmdumpPath: string, target: string): string {
-  const processName = getProcessName();
+  const execStart = [mitmdumpPath, ...interceptorArgs()].map(word => systemdQuote(word, true)).join(" ");
+  const path = process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin";
   return `[Unit]
-Description=CC-Router Interceptor — mitmproxy for Claude Desktop
+Description=CC-Router Interceptor (mitmproxy for Claude Desktop)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=${mitmdumpPath} --mode local:${processName} -s ${ADDON_PATH} --set connection_strategy=lazy --quiet
+ExecStart=${execStart}
 Restart=on-failure
 RestartSec=5
 StartLimitIntervalSec=60
 StartLimitBurst=5
-Environment=PATH=${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}
-Environment=CC_ROUTER_TARGET=${target}
+Environment=${systemdQuote(`PATH=${path}`)}
+Environment=${systemdQuote(`CC_ROUTER_TARGET=${target}`)}
 
 [Install]
 WantedBy=default.target
@@ -658,7 +668,7 @@ async function installInterceptorWindows(mitmdumpPath: string, target: string): 
   const cmd = `cmd /c "set CC_ROUTER_TARGET=${target}&& "${mitmdumpPath}" --mode local:${processName} -s "${ADDON_PATH}" --set connection_strategy=lazy --quiet"`;
 
   try {
-    await execFileP("reg", [
+    await execFileP(windowsSystemTool("reg.exe"), [
       "add", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/t", "REG_SZ",
@@ -674,7 +684,7 @@ async function installInterceptorWindows(mitmdumpPath: string, target: string): 
 
 async function uninstallInterceptorWindows(): Promise<void> {
   try {
-    await execFileP("reg", [
+    await execFileP(windowsSystemTool("reg.exe"), [
       "delete", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/f",
@@ -684,7 +694,7 @@ async function uninstallInterceptorWindows(): Promise<void> {
 
 function isInterceptorWindowsServiceInstalled(): boolean {
   try {
-    execFileSync("reg", ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
+    execFileSync(windowsSystemTool("reg.exe"), ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
     return true;
   } catch {
     return false;
