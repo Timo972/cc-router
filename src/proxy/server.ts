@@ -63,6 +63,7 @@ import { mountResponsesRoutes } from "./responses-server.js";
 import { mountMessagesCrossProviderRoute } from "./messages-cross-route.js";
 import { mountModelsRoute } from "./models-server.js";
 import { installProcessGuards } from "./process-guards.js";
+import { createJsonErrorMiddleware } from "./error-middleware.js";
 import type { ModelRoutingConfig } from "../protocol/model-ref.js";
 import chalk from "chalk";
 import { SessionRouter } from "./session-router.js";
@@ -1951,6 +1952,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     target,
     changeOrigin: true,
   }));
+  // Last: body-parser and handler errors answer JSON, never the HTML stack page.
+  app.use(createJsonErrorMiddleware());
 
   // ─── Graceful shutdown ────────────────────────────────────────────────────
   let shuttingDown = false;
