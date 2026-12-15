@@ -7,6 +7,18 @@ const mocks = vi.hoisted(() => ({
   readClaudeProxySettings: vi.fn((): { baseUrl?: string; authToken?: string } => ({})),
   readConfig: vi.fn((): Record<string, unknown> => ({})),
   writeConfig: vi.fn(),
+  writeCodexRouterConfig: vi.fn((opts: { tokenEnvKey?: string }) => ({ path: "/tmp/codex/config.toml", tokenEnvKey: opts.tokenEnvKey })),
+  removeCodexRouterConfig: vi.fn(() => ({ path: "/tmp/codex/config.toml", removed: true })),
+}));
+
+// Never touch the developer's real ~/.codex/config.toml.
+vi.mock("../utils/codex-config.js", () => ({
+  writeCodexRouterConfig: mocks.writeCodexRouterConfig,
+  writeCodexRouterConfigFromClient: vi.fn(),
+  removeCodexRouterConfig: mocks.removeCodexRouterConfig,
+  readCodexRouterConfig: vi.fn(() => ({ path: "/tmp/codex/config.toml", configured: false })),
+  codexBaseUrlFromRouterUrl: (url: string) => `${url.replace(/\/+$/, "")}/v1`,
+  CODEX_TOKEN_ENV_KEY: "CC_ROUTER_TOKEN",
 }));
 
 vi.mock("../utils/claude-config.js", () => ({
@@ -29,6 +41,42 @@ function parse(argv: string[]): Promise<Command> {
   registerConfigure(program);
   return program.parseAsync(["node", "cc-router", ...argv]);
 }
+
+describe("cc-router configure codex", () => {
+  let log: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    log = vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    log.mockRestore();
+  });
+
+  it("writes env_key and explains CC_ROUTER_TOKEN per shell when the proxy has a secret", async () => {
+    mocks.readConfig.mockReturnValue({ proxySecret: "cc-rtr-local-secret" });
+    await parse(["configure", "codex", "--port", "4567"]);
+    expect(mocks.writeCodexRouterConfig).toHaveBeenCalledWith({
+      baseUrl: "http://localhost:4567/v1",
+      defaultModel: undefined,
+      tokenEnvKey: "CC_ROUTER_TOKEN",
+    });
+    const out = log.mock.calls.flat().join("\n");
+    expect(out).toContain("env_key        = CC_ROUTER_TOKEN");
+    expect(out).toContain("export CC_ROUTER_TOKEN=");
+    expect(out).toContain("$env:CC_ROUTER_TOKEN = ");
+    expect(out).toContain("set \"CC_ROUTER_TOKEN=");
+    expect(out).not.toContain("cc-rtr-local-secret");
+  });
+
+  it("writes no env_key without a proxy secret, since Codex refuses to start on an unset env_key", async () => {
+    mocks.readConfig.mockReturnValue({});
+    await parse(["configure", "codex"]);
+    expect(mocks.writeCodexRouterConfig.mock.calls[0]![0].tokenEnvKey).toBeUndefined();
+    expect(log.mock.calls.flat().join("\n")).not.toContain("CC_ROUTER_TOKEN");
+  });
+});
 
 describe("cc-router configure --show", () => {
   let log: ReturnType<typeof vi.spyOn>;

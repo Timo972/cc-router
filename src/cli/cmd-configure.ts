@@ -1,7 +1,8 @@
 import type { Command } from "commander";
 import chalk from "chalk";
 import { writeClaudeSettings, removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
-import { writeCodexRouterConfig, removeCodexRouterConfig } from "../utils/codex-config.js";
+import { removeCodexRouterConfig } from "../utils/codex-config.js";
+import { printCodexTokenReminder, writeLocalCodexRouterConfig } from "../utils/cli-routing.js";
 import { readConfig, writeConfig, generateProxySecret } from "../config/manager.js";
 import { PROXY_PORT, CLAUDE_SETTINGS_PATH } from "../config/paths.js";
 import { buildModelRoutingUpdate } from "../protocol/model-routing-config.js";
@@ -47,19 +48,16 @@ export function registerConfigure(program: Command): void {
           return;
         }
         const port = parseInt(opts.port, 10);
-        // Local routing has no auth in front of the proxy, so no env_key is
-        // written — Codex would otherwise hard-abort on startup if that env
-        // var isn't set.
-        const result = writeCodexRouterConfig({
-          baseUrl: `http://localhost:${port}/v1`,
-          defaultModel: opts.model,
-        });
+        const result = writeLocalCodexRouterConfig(port, opts.model);
         console.log(chalk.green(`✓ Updated ${result.path}`));
         console.log(chalk.gray("  CODEX provider configured:"));
         if (opts.model) console.log(chalk.gray(`    model          = ${opts.model}`));
         console.log(chalk.gray("    model_provider = cc-router"));
         console.log(chalk.gray(`    base_url       = http://localhost:${port}/v1`));
-        if (result.tokenEnvKey) console.log(chalk.gray(`    env_key        = ${result.tokenEnvKey}`));
+        if (result.tokenEnvKey) {
+          console.log(chalk.gray(`    env_key        = ${result.tokenEnvKey}`));
+          printCodexTokenReminder(result.tokenEnvKey);
+        }
         return;
       }
 
