@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { settleWithin } from "../daemon/shutdown.js";
 import { refreshAccountToken, waitForAllAccountRefreshes } from "../proxy/token-refresher.js";
 import { refreshOpenAISubscriptionToken, waitForOpenAIRefreshes } from "../providers/openai/token-refresher.js";
-import type { Account } from "../proxy/types.js";
+import { DEFAULT_RATE_LIMITS, type Account } from "../proxy/types.js";
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve!: (value: T) => void;
@@ -48,7 +48,8 @@ describe("waiting for token refreshes in flight", () => {
     vi.stubGlobal("fetch", vi.fn(() => response.promise));
     const account: Account = {
       id: "claude", healthy: true, busy: false, requestCount: 0, errorCount: 0,
-      lastUsed: 0, lastRefresh: 0, consecutiveErrors: 0,
+      lastUsed: 0, lastRefresh: 0, consecutiveErrors: 0, rateLimits: { ...DEFAULT_RATE_LIMITS },
+      enabled: true, sessionLimitPercent: 100, weeklyLimitPercent: 100,
       tokens: {
         accessToken: "sk-ant-oat01-old", refreshToken: "sk-ant-ort01-old",
         expiresAt: Date.now() - 1_000, scopes: ["user:inference"],
