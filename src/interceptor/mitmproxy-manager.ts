@@ -179,7 +179,9 @@ export async function generateCaCert(): Promise<void> {
 
 /**
  * Install the mitmproxy CA certificate into the OS trust store.
- * Requires elevated privileges (sudo on macOS/Linux, admin on Windows).
+ * macOS (System keychain) and Linux (/usr/local/share/ca-certificates) trust it
+ * machine-wide and need sudo. Windows uses the current user's Root store: no
+ * admin, but Windows asks the user to confirm the new root.
  * Returns true on success.
  */
 export async function installCaCert(): Promise<boolean> {
@@ -197,8 +199,9 @@ export async function installCaCert(): Promise<boolean> {
         CA_PATH,
       ]);
     } else if (isWindows()) {
-      // certutil on Windows
-      await execFileP("certutil", ["-addstore", "root", CA_PATH]);
+      // -user: CurrentUser\Root. Without it certutil targets LocalMachine,
+      // which needs admin and trusts the root for every account.
+      await execFileP("certutil", ["-user", "-addstore", "root", CA_PATH]);
     } else {
       // Linux (Debian/Ubuntu)
       const destDir = "/usr/local/share/ca-certificates";
@@ -214,11 +217,11 @@ export async function installCaCert(): Promise<boolean> {
 }
 
 /**
- * Remove the mitmproxy CA certificate from the OS trust store — the reverse of
- * installCaCert. Requires elevated privileges. Best-effort: returns false if the
- * platform tool fails (e.g. the cert was already removed). Call this on full
- * teardown/uninstall so a system-wide trusted root (whose private key sits in
- * ~/.mitmproxy) is not left behind.
+ * Remove the mitmproxy CA certificate from the OS trust store: the reverse of
+ * installCaCert, with the same privileges (sudo on macOS/Linux). Best-effort:
+ * returns false if the platform tool fails (e.g. the cert was already removed).
+ * Call this on full teardown/uninstall so a trusted root (whose private key
+ * sits in ~/.mitmproxy) is not left behind.
  */
 export async function removeCaCert(): Promise<boolean> {
   try {
@@ -227,8 +230,13 @@ export async function removeCaCert(): Promise<boolean> {
       if (!existsSync(CA_PATH)) return false;
       await execFileP("sudo", ["security", "remove-trusted-cert", "-d", CA_PATH]);
     } else if (isWindows()) {
-      // Delete by subject CN ("mitmproxy") from the root store.
-      await execFileP("certutil", ["-delstore", "root", "mitmproxy"]);
+      // Delete by subject CN ("mitmproxy") from the current user's Root store,
+      // where installCaCert puts it, then from the machine store older
+      // versions used (needs admin, so best effort).
+      const removed = async (args: string[]) => execFileP("certutil", args).then(() => true, () => false);
+      const fromUser = await removed(["-user", "-delstore", "root", "mitmproxy"]);
+      const fromMachine = await removed(["-delstore", "root", "mitmproxy"]);
+      if (!fromUser && !fromMachine) throw new Error("certutil found no mitmproxy CA in the user or machine Root store");
     } else {
       const destFile = join("/usr/local/share/ca-certificates", "mitmproxy.crt");
       await execFileP("sudo", ["rm", "-f", destFile]);

@@ -267,6 +267,58 @@ describe("stopInterceptor", () => {
   });
 });
 
+describe("CA certificate trust", () => {
+  function writeCa(): string {
+    const ca = join(home, ".mitmproxy", "mitmproxy-ca-cert.pem");
+    mkdirSync(dirname(ca), { recursive: true });
+    writeFileSync(ca, "-----BEGIN CERTIFICATE-----\n");
+    return ca;
+  }
+
+  it("Windows: installs into the current user's Root store, which needs no admin", async () => {
+    state.platform = "windows";
+    const ca = writeCa();
+    expect(await manager.installCaCert()).toBe(true);
+    expect(state.calls).toEqual([{ cmd: "certutil", args: ["-user", "-addstore", "root", ca] }]);
+  });
+
+  it("Windows: removes from the current user's Root store, then best-effort from the legacy machine store", async () => {
+    state.platform = "windows";
+    expect(await manager.removeCaCert()).toBe(true);
+    expect(state.calls).toEqual([
+      { cmd: "certutil", args: ["-user", "-delstore", "root", "mitmproxy"] },
+      { cmd: "certutil", args: ["-delstore", "root", "mitmproxy"] },
+    ]);
+  });
+
+  it("Windows: removal succeeds when only the legacy machine-store copy was there", async () => {
+    state.platform = "windows";
+    state.respond = (_cmd, args) => args[0] === "-user" ? new Error("CRYPT_E_NOT_FOUND") : { stdout: "", stderr: "" };
+    expect(await manager.removeCaCert()).toBe(true);
+  });
+
+  it("Windows: removal reports failure when neither store had it", async () => {
+    state.platform = "windows";
+    state.respond = () => new Error("CRYPT_E_NOT_FOUND");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await manager.removeCaCert()).toBe(false);
+    error.mockRestore();
+  });
+
+  it("macOS and Linux keep the machine-wide trust store", async () => {
+    const ca = writeCa();
+    state.platform = "macos";
+    await manager.installCaCert();
+    state.platform = "linux";
+    await manager.installCaCert();
+    expect(state.calls).toEqual([
+      { cmd: "sudo", args: ["security", "add-trusted-cert", "-d", "-r", "trustRoot", "-k", "/Library/Keychains/System.keychain", ca] },
+      { cmd: "sudo", args: ["cp", ca, join("/usr/local/share/ca-certificates", "mitmproxy.crt")] },
+      { cmd: "sudo", args: ["update-ca-certificates"] },
+    ]);
+  });
+});
+
 /** A real Python 3 on PATH, or null (the addon tests are skipped then). */
 function findPython(): string | null {
   for (const candidate of ["python3", "python"]) {
