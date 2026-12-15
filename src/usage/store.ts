@@ -7,8 +7,24 @@ import type { Subscription, UsageAccount, UsageAggregate, UsageDelta, UsageObser
 import { endSubscription, setSubscription, validateSubscriptions } from "./subscriptions.js";
 
 const MAX_RECORD_BYTES = 64 * 1024;
-interface CompletedAttempt { attemptId: string; revision: number; fingerprint: string }
-interface State extends UsageSnapshot { completedAttempts: CompletedAttempt[] }
+/** How long a compacted attempt keeps its deduplication tombstone. Revisions come only from the
+ * in-process capture of the request that created the attempt and stop once it completes or settles,
+ * so a late duplicate can only follow its compaction closely; a day is a wide margin. A pruned
+ * attempt is rejected (see State.prunedThrough) instead of being counted a second time. */
+const COMPLETED_ATTEMPT_RETENTION_MS = 24 * 3600_000;
+/** Group commit: observations are written to the journal at once, but fsynced at most this long
+ * later (sooner when an identity or gap record, compaction or close syncs the journal). Written
+ * bytes survive a process crash; a power loss or OS crash can lose about the last 100 ms of
+ * observations, and the next writer marks the interruption as an unclean-shutdown or torn-tail gap. */
+const JOURNAL_SYNC_DELAY_MS = 100;
+/** compactedAt is the compaction time, or the attempt's own timestamp when that is later, so it
+ * bounds the attempt timestamp from above. Tombstones written before it existed have none. */
+interface CompletedAttempt { attemptId: string; revision: number; fingerprint: string; compactedAt?: string }
+interface State extends UsageSnapshot {
+  completedAttempts: CompletedAttempt[];
+  /** Latest compactedAt of a pruned tombstone: an unknown attempt at or before it may be one of them. */
+  prunedThrough?: string;
+}
 interface Indexes {
   accounts: Map<string, number>;
   aliases: Map<string, number>;
@@ -82,23 +98,41 @@ function atomicWrite(directory: string, name: string, value: unknown): void {
   finally { try { fs.unlinkSync(temp); } catch (error) { if (!isMissing(error)) throw error; } }
 }
 
+/** A writer claim is a directory `writer.<hex host>.<pid>.<instance id>[.hb].lock`. Owners
+ * that heartbeat (".hb") refresh its mtime every HEARTBEAT_MS; older releases never did. */
+const CLAIM = /^writer\.([a-f0-9]*)\.(\d+)\.([a-zA-Z0-9-]+)(\.hb)?\.lock$/;
+const HEARTBEAT_MS = 10_000;
+const STALE_HEARTBEAT_MS = 3 * HEARTBEAT_MS;
+/** Whether a claim's owner is gone, on any host: macOS renames the host when the network changes,
+ * and Windows `cc-router stop` kills the writer without its shutdown handler. A PID that still
+ * exists, or that we may not signal (EPERM: another user's process, maybe a reused PID), owns a
+ * heartbeating claim only while its heartbeat is fresh. A claim from before heartbeats can only
+ * be judged by its PID. */
+function claimState(directory: string, entry: string): "live" | "stale" | "gone" {
+  const match = CLAIM.exec(entry);
+  if (!match || !Number.isSafeInteger(+match[2]) || +match[2] <= 0) throw new Error("Usage store locked by another writer (unknown owner)");
+  try { process.kill(+match[2], 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return "stale"; }
+  if (!match[4]) return "live";
+  try { return Date.now() - fs.statSync(join(directory, entry)).mtimeMs > STALE_HEARTBEAT_MS ? "stale" : "live"; }
+  catch (error) { if (isMissing(error)) return "gone"; throw error; }
+}
+function touch(path: string): void { const now = new Date(); fs.utimesSync(path, now, now); }
+
 /** Each contender owns a unique claim before scanning: two simultaneous contenders
  * can both lose, but cannot both win. Dead claims never reuse a pathname, avoiding
  * the stale-lock unlink race that can remove a newly acquired writer's lock. */
 function acquire(directory: string): { claim: string; deadClaims: string[] } {
   const host = Buffer.from(hostname()).toString("hex");
-  const name = `writer.${host}.${process.pid}.${randomUUID()}.lock`;
+  const name = `writer.${host}.${process.pid}.${randomUUID()}.hb.lock`;
   const claim = join(directory, name); fs.mkdirSync(claim, { mode: 0o700 });
   const deadClaims: string[] = [];
   try {
+    touch(claim); // The heartbeat clock is Date, not the file system's.
     for (const entry of fs.readdirSync(directory)) {
       if (entry === name || !entry.startsWith("writer.") || !entry.endsWith(".lock")) continue;
-      const match = /^writer\.([a-f0-9]+)\.(\d+)\.[a-zA-Z0-9-]+\.lock$/.exec(entry);
-      if (!match || match[1] !== host || !Number.isSafeInteger(+match[2]) || +match[2] <= 0) throw new Error("Usage store locked by another writer (unknown host/owner)");
-      let dead = false;
-      try { process.kill(+match[2], 0); } catch (error) { dead = (error as NodeJS.ErrnoException).code === "ESRCH"; }
-      if (!dead) throw new Error("Usage store locked by another writer");
-      deadClaims.push(join(directory, entry));
+      const state = claimState(directory, entry);
+      if (state === "live") throw new Error("Usage store locked by another writer");
+      if (state === "stale") deadClaims.push(join(directory, entry));
     }
     return { claim, deadClaims };
   } catch (error) { fs.rmdirSync(claim); throw error; }
@@ -126,10 +160,11 @@ function ledgerEntry(value: unknown, aggregate: boolean): UsageDelta | UsageAggr
   return { ...entry, start, end };
 }
 function validateState(value: unknown): State {
-  const input = object(value, ["version", "trackingSince", "observations", "deltas", "aggregates", "accounts", "subscriptions", "warnings", "health", "completedAttempts", "gaps"]);
+  const input = object(value, ["version", "trackingSince", "observations", "deltas", "aggregates", "accounts", "subscriptions", "warnings", "health", "completedAttempts", "gaps", "prunedThrough"]);
   if (input.version !== 1) throw new Error("Invalid usage state version");
   const state = empty();
   if (input.trackingSince !== undefined) state.trackingSince = utcTimestamp(input.trackingSince);
+  if (input.prunedThrough !== undefined) state.prunedThrough = utcTimestamp(input.prunedThrough);
   for (const name of ["accounts", "observations", "deltas", "aggregates", "warnings", "completedAttempts"] as const) if (!Array.isArray(input[name])) throw new Error(`Invalid usage state ${name}`);
   state.accounts = (input.accounts as unknown[]).map(validateAccount);
   const keys = new Set<string>(); const aliases = new Set<string>();
@@ -156,10 +191,11 @@ function validateState(value: unknown): State {
     if (TOKEN_KEYS.some(key => sum[key] !== observation.tokens[key])) throw new Error("Invalid cumulative delta totals");
   }
   state.completedAttempts = (input.completedAttempts as unknown[]).map(entry => {
-    const record = object(entry, ["attemptId", "revision", "fingerprint"]);
+    const record = object(entry, ["attemptId", "revision", "fingerprint", "compactedAt"]);
     const attemptId = boundedString(record.attemptId, "attempt ID", 128);
     if (!Number.isSafeInteger(record.revision) || (record.revision as number) < 1 || typeof record.fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(record.fingerprint) || attempts.has(attemptId)) throw new Error("Invalid completed attempt");
-    attempts.add(attemptId); return { attemptId, revision: record.revision as number, fingerprint: record.fingerprint };
+    attempts.add(attemptId);
+    return { attemptId, revision: record.revision as number, fingerprint: record.fingerprint, ...(record.compactedAt === undefined ? {} : { compactedAt: utcTimestamp(record.compactedAt) }) };
   });
   state.subscriptions = validateSubscriptions(input.subscriptions);
   for (const entry of state.subscriptions) accountFor(state, entry.accountKey, entry.provider);
@@ -186,6 +222,7 @@ function applyObservation(state: State, observation: UsageObservation, commit = 
   }
   const index = idx.observations.get(observation.attemptId) ?? -1;
   const prior = state.observations[index];
+  if (!prior && state.prunedThrough !== undefined && observation.ts <= state.prunedThrough) throw new Error("Attempt is too old to deduplicate against compacted history");
   if (prior) {
     if (prior.accountKey !== observation.accountKey || prior.provider !== observation.provider || prior.model !== observation.model) throw new Error("Attempt identity is immutable");
     if (JSON.stringify(prior.rates) !== JSON.stringify(observation.rates)) throw new Error("Attempt rates are immutable");
@@ -302,9 +339,10 @@ function load(directory: string): Loaded {
           const start = new Date(fs.statSync(join(directory, entry)).mtimeMs).toISOString();
           addGap(state, { id: entry, start, reason: "Usage persistence failure may have lost observations." });
         }
-        const match = /^writer\.([a-f0-9]+)\.(\d+)\.[a-zA-Z0-9-]+\.lock$/.exec(entry);
-        if (match && match[1] === Buffer.from(hostname()).toString("hex")) {
-          try { process.kill(+match[2], 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") addGap(state, { id: `dead-${entry.split(".")[3]}`, start: new Date(fs.statSync(join(directory, entry)).mtimeMs).toISOString(), reason: "Unclean shutdown detected: a dead writer may have lost unrecorded usage." }); }
+        // A heartbeating claim's mtime is its last heartbeat, so the gap starts there, not at the writer's start.
+        if (CLAIM.test(entry)) {
+          try { if (claimState(directory, entry) === "stale") addGap(state, { id: `dead-${entry.split(".")[3]}`, start: new Date(fs.statSync(join(directory, entry)).mtimeMs).toISOString(), reason: "Unclean shutdown detected: a dead writer may have lost unrecorded usage." }); }
+          catch { /* Unreadable, or retired meanwhile by the writer recovering it: that writer records the gap. */ }
         }
       }
       return { state, manifest, tornBytes };
@@ -323,6 +361,10 @@ export class UsageStore {
   private failed = false;
   private gapId = `gap-${randomUUID()}`;
   private gapStart?: string;
+  /** Earliest observation timestamp written since the last journal fsync. */
+  private unsyncedFrom?: string;
+  private syncTimer?: NodeJS.Timeout;
+  private heartbeat?: NodeJS.Timeout;
   private constructor(private readonly directory: string, private readonly claim: string, private state: State, private manifest: Manifest) {}
 
   static open(directory: string): UsageStore {
@@ -363,6 +405,7 @@ export class UsageStore {
       for (const entry of fs.readdirSync(directory)) if (/^gap-[a-f0-9-]+$/.test(entry)) fs.rmdirSync(join(directory, entry));
       for (const dead of lock.deadClaims) fs.rmdirSync(dead);
       syncDirectory(directory);
+      const owner = store; owner.heartbeat = setInterval(() => owner.beat(), HEARTBEAT_MS); owner.heartbeat.unref?.();
       return store;
     } catch (error) {
       if (store?.fd !== undefined) fs.closeSync(store.fd);
@@ -371,7 +414,7 @@ export class UsageStore {
     }
   }
   static read(directory: string): UsageSnapshot { return UsageStore.publicSnapshot(load(directory).state); }
-  private static publicSnapshot(state: State): UsageSnapshot { const { completedAttempts: _, ...snapshot } = state; return structuredClone(snapshot); }
+  private static publicSnapshot(state: State): UsageSnapshot { const { completedAttempts: _, prunedThrough: __, ...snapshot } = state; return structuredClone(snapshot); }
   snapshot(): UsageSnapshot { return UsageStore.publicSnapshot(this.state); }
   private assertWritable(): void {
     if (this.closed) throw new Error("Usage store is closed");
@@ -387,6 +430,15 @@ export class UsageStore {
       syncDirectory(this.directory); return true;
     } catch { return false; } // If even the marker fails, retain the writer claim on close.
   }
+  /** A missing claim means another writer judged this one stale and took over: stop writing. */
+  private beat(): void {
+    if (this.closed) return;
+    try { touch(this.claim); }
+    catch (error) {
+      if (!isMissing(error) || this.failed) return; // Any other failure only ages the claim.
+      this.recordGap(); this.failed = true; warn(this.state, "Another writer took over the usage store; history may be incomplete. Reopen the store before writing.");
+    }
+  }
   private storageFailure(error: unknown, affectedAt?: string): never {
     this.recordGap(affectedAt); this.failed = true; warn(this.state, "Usage persistence failed; history may be incomplete. Reopen the store before writing."); throw error;
   }
@@ -396,15 +448,34 @@ export class UsageStore {
     applyRecord(this.state, record, false);
     const bytes = Buffer.from(JSON.stringify(record) + "\n");
     if (bytes.length > MAX_RECORD_BYTES) throw new Error("Usage record exceeds size limit");
+    // Identity and gap records sync at once: account transitions and recovery order later steps after them.
+    const ts = record.type === "observation" ? record.observation.ts : undefined;
+    const unsyncedFrom = ts !== undefined && (this.unsyncedFrom === undefined || ts < this.unsyncedFrom) ? ts : this.unsyncedFrom;
     try {
       let written = 0;
       while (written < bytes.length) {
         const count = fs.writeSync(this.fd!, bytes, written, bytes.length - written);
         if (count <= 0) throw new Error("Usage journal write made no progress"); written += count;
       }
-      fs.fsyncSync(this.fd!);
-    } catch (error) { this.storageFailure(error, record.type === "observation" ? record.observation.ts : undefined); }
+      if (ts === undefined) this.syncJournal();
+    } catch (error) { this.storageFailure(error, unsyncedFrom); }
     applyRecord(this.state, record);
+    if (ts === undefined) return;
+    this.unsyncedFrom = unsyncedFrom;
+    if (!this.syncTimer) {
+      this.syncTimer = setTimeout(() => { this.syncTimer = undefined; try { this.flush(); } catch { /* flush() failed the store and recorded the gap. */ } }, JOURNAL_SYNC_DELAY_MS);
+      this.syncTimer.unref?.();
+    }
+  }
+  private syncJournal(): void {
+    fs.fsyncSync(this.fd!); this.unsyncedFrom = undefined;
+    if (this.syncTimer) { clearTimeout(this.syncTimer); this.syncTimer = undefined; }
+  }
+  /** Make every journal write so far durable. A failure fails the store like a failed append. */
+  private flush(): void {
+    if (this.unsyncedFrom === undefined || this.closed || this.failed) return;
+    const from = this.unsyncedFrom;
+    try { this.syncJournal(); } catch (error) { this.storageFailure(error, from); }
   }
   observe(value: UsageObservation): void {
     this.assertWritable(); const observation = validateObservation(value);
@@ -458,7 +529,12 @@ export class UsageStore {
     return structuredClone(next.filter(entry => entry.accountKey === account.key).sort((a,b) => a.from.localeCompare(b.from)).at(-1)!);
   }
   compact(): void {
-    this.assertWritable(); const next = structuredClone(this.state);
+    this.assertWritable(); this.flush();
+    const now = Date.now(); const stamp = new Date(now).toISOString(); const cutoff = new Date(now - COMPLETED_ATTEMPT_RETENTION_MS).toISOString();
+    // An empty journal means the published state already holds everything: rewrite it only to age out tombstones.
+    if (fs.fstatSync(this.fd!).size === 0 && !this.state.completedAttempts.some(entry => entry.compactedAt === undefined || entry.compactedAt < cutoff)) return;
+    this.beat(); this.assertWritable(); // Never publish over the generation of a writer that took over.
+    const next = structuredClone(this.state);
     const completed = new Set(next.observations.filter(entry => entry.complete || entry.settled).map(entry => entry.attemptId));
     const groups = new Map<string, UsageAggregate>();
     const merge = (entry: UsageAggregate) => {
@@ -477,7 +553,13 @@ export class UsageStore {
       const hour = Math.floor(Date.parse(delta.ts) / 3600000) * 3600000;
       merge({ start: new Date(hour).toISOString(), end: new Date(hour + 3600000).toISOString(), accountKey: delta.accountKey, provider: delta.provider, model: delta.model, tokens: delta.tokens, ...(delta.rates ? { rates: delta.rates } : {}) });
     }
-    for (const observation of next.observations) if (observation.complete || observation.settled) next.completedAttempts.push({ attemptId: observation.attemptId, revision: observation.revision, fingerprint: fingerprint(observation) });
+    for (const observation of next.observations) if (observation.complete || observation.settled) next.completedAttempts.push({ attemptId: observation.attemptId, revision: observation.revision, fingerprint: fingerprint(observation), compactedAt: observation.ts > stamp ? observation.ts : stamp });
+    next.completedAttempts = next.completedAttempts.filter(entry => {
+      entry.compactedAt ??= stamp; // Older tombstones get one full window from their first rewrite.
+      if (entry.compactedAt >= cutoff) return true;
+      if (next.prunedThrough === undefined || entry.compactedAt > next.prunedThrough) next.prunedThrough = entry.compactedAt;
+      return false;
+    });
     next.observations = next.observations.filter(entry => !entry.complete && !entry.settled);
     next.deltas = next.deltas.filter(entry => !completed.has(entry.attemptId)); next.aggregates = [...groups.values()];
     const id = randomUUID(); const manifest: Manifest = { version: 1, state: `state-${id}.json`, journal: `journal-${id}.jsonl` };
@@ -493,11 +575,16 @@ export class UsageStore {
   }
   close(): void {
     if (this.closed) return; this.closed = true;
+    clearInterval(this.heartbeat); this.heartbeat = undefined;
+    if (this.syncTimer) { clearTimeout(this.syncTimer); this.syncTimer = undefined; }
     try { if (this.fd !== undefined) fs.fsyncSync(this.fd); }
-    catch { this.failed = true; this.recordGap(); warn(this.state, "Usage shutdown sync failed; history may be incomplete."); }
+    catch { this.failed = true; this.recordGap(this.unsyncedFrom); warn(this.state, "Usage shutdown sync failed; history may be incomplete."); }
     finally {
       try { if (this.fd !== undefined) { fs.closeSync(this.fd); this.fd = undefined; } }
-      finally { if (!this.failed || this.recordGap()) fs.rmdirSync(this.claim); }
+      finally {
+        // The claim is already gone if another writer took over.
+        if (!this.failed || this.recordGap()) { try { fs.rmdirSync(this.claim); } catch (error) { if (!isMissing(error)) throw error; } }
+      }
     }
   }
 }
