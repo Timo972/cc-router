@@ -44,7 +44,7 @@ data; Grok rows are an overview only.
 
 | Column | Meaning |
 |---|---|
-| status dot | `●` green healthy · `●` red unhealthy · `◌` yellow busy · `⊘` red rate-limited · `⊘` grey disabled (row dimmed) |
+| status dot | `●` green healthy · `●` red unhealthy · `◌` yellow busy or in an account-wide cooldown (see below) · `⊘` red rate-limited · `⊘` grey disabled (row dimmed) |
 | `req` | Requests served by this account |
 | `s·n` | Bound sessions, and — when any are in flight — `sessions·in-flight` |
 | `5h` / `7d` | Utilisation of the 5-hour and 7-day windows |
@@ -52,12 +52,23 @@ data; Grok rows are an overview only.
 | `↻5h` / `↻7d` | Time until each window resets |
 | `rst` | Banked usage-limit resets (ChatGPT credits, Claude resets; `—` when unknown or ineligible) |
 
-Account IDs are truncated to 22 characters in this column.
+Account IDs are truncated to 22 characters in this column. In a terminal narrower
+than 96 columns the `s·n`, `↻7d` and `rst` columns are left out, IDs are cut to
+18 characters, and the footer shows a short key list.
 
-Authenticated account views include dynamic model-scoped allowance rows, their
-reset times, applicable global or requested-model cooldowns, paid-extra state,
-and whether the usage snapshot is fresh, stale or unavailable. **A stale row is
-shown as unknown rather than as authoritative available capacity.**
+With ACCOUNTS focused, the selected account lists its dynamic rows below it:
+one per model-scoped allowance (Claude) or named usage bucket (ChatGPT) with its
+utilisation and reset time, paid-extra state, whether the usage snapshot is
+fresh, stale or unavailable, and any global, requested-model or bucket cooldown
+with the time it ends. **A stale row is shown as unknown rather than as
+authoritative available capacity.** An account in a global cooldown, which the
+router skips for every model, has a yellow `◌` dot, selected or not, and its
+`↻5h` cell shows the time left on that cooldown in yellow instead of the 5-hour
+reset. A requested-model or bucket cooldown can last days while the account
+still serves other models, so it leaves the dot and the 5-hour reset alone and
+shows only in the selected account's rows. A group
+header that counts accounts with a full 7-day window also says when the first
+of them resets, e.g. `2 7d full · next ↻1d4h`.
 
 ### TOTALS
 
@@ -120,7 +131,7 @@ With **ACCOUNTS** focused:
 | Key | Action |
 |---|---|
 | `e` | Enable/disable the selected account |
-| `a` / `o` / `g` | Enable/disable *every* Claude / ChatGPT / Grok account at once |
+| `a` / `o` / `g` | Enable/disable *every* Claude / ChatGPT / Grok account at once; disabling asks for `y`/`n` first |
 | `w` / `s` | Set the selected account's 7-day / 5-hour cap |
 | `d` | Delete the selected account |
 | `l` | Re-authenticate the selected account (Claude or ChatGPT) — the dashboard hands over to the sign-in flow and returns afterwards |
