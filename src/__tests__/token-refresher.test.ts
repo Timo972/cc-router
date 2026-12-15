@@ -543,12 +543,8 @@ describe("refresh response handling", () => {
   });
 
   it.each([
-    ["no access token", { refresh_token: "sk-ant-ort01-NEW", expires_in: 28800, scope: "user:inference" }],
-    ["an empty access token", { access_token: "", refresh_token: "sk-ant-ort01-NEW", expires_in: 28800 }],
-    ["a string lifetime", { access_token: "sk-ant-oat01-NEW", refresh_token: "sk-ant-ort01-NEW", expires_in: "28800" }],
-    ["a zero lifetime", { access_token: "sk-ant-oat01-NEW", refresh_token: "sk-ant-ort01-NEW", expires_in: 0 }],
-    ["a negative lifetime", { access_token: "sk-ant-oat01-NEW", refresh_token: "sk-ant-ort01-NEW", expires_in: -5 }],
-    ["an overflowing lifetime", { access_token: "sk-ant-oat01-NEW", refresh_token: "sk-ant-ort01-NEW", expires_in: 1e308 }],
+    ["no tokens at all", { expires_in: 28800, scope: "user:inference" }],
+    ["empty tokens", { access_token: "", refresh_token: "", expires_in: 28800 }],
     ["no object at all", null],
   ])("rejects a 200 with %s and leaves the account untouched", async (_label, payload) => {
     const account = makeAccount(Date.now() + 5 * 60 * 1000);
@@ -560,6 +556,83 @@ describe("refresh response handling", () => {
     expect(account.tokens).toEqual(before);
     expect(account.authExpired).toBeFalsy();
     expect(account.consecutiveErrors).toBe(1);
+  });
+
+  it.each([
+    ["no access token", { refresh_token: "sk-ant-ort01-NEW", expires_in: 28800, scope: "user:inference" }],
+    ["an empty access token", { access_token: "", refresh_token: "sk-ant-ort01-NEW", expires_in: 28800 }],
+  ])("keeps and saves the rotated refresh token from a 200 with %s", async (_label, payload) => {
+    // The server revoked the old refresh token when it issued the new one, so
+    // dropping the new one would cost the account its sign-in.
+    const account = makePoolAccount(Date.now() + 5 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    const saved: Array<string | undefined> = [];
+    vi.mocked(fetch).mockResolvedValueOnce(refreshPayloadResponse(payload));
+
+    const ok = await refreshAccountIfCurrent(account, pool, {
+      persist: accounts => { saved.push(accounts[0]!.tokens.refreshToken); },
+    });
+
+    // No new access token, so the refresh itself failed...
+    expect(ok).toBe(false);
+    expect(account.tokens.accessToken).toBe("sk-ant-oat01-old");
+    expect(account.consecutiveErrors).toBe(1);
+    // ...but the rotated refresh token is live and on disk.
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-NEW");
+    expect(saved).toEqual(["sk-ant-ort01-NEW"]);
+    // The current access token still works, so the account stays routable.
+    expect(account.healthy).toBe(true);
+  });
+
+  it("accepts a lifetime sent as a numeric string", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_800_000_000_000);
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    vi.mocked(fetch).mockResolvedValueOnce(refreshPayloadResponse({
+      access_token: "sk-ant-oat01-NEW",
+      refresh_token: "sk-ant-ort01-NEW",
+      expires_in: "28800",
+    }));
+
+    expect(await refreshAccountToken(account)).toBe(true);
+
+    expect(account.tokens.accessToken).toBe("sk-ant-oat01-NEW");
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-NEW");
+    expect(account.tokens.expiresAt).toBe(1_800_000_000_000 + 28_800_000);
+    expect(needsRefresh(account)).toBe(false);
+  });
+
+  it.each([
+    ["no lifetime", undefined],
+    ["a zero lifetime", 0],
+    ["a negative lifetime", -5],
+    ["an overflowing lifetime", 1e308],
+    ["a non-numeric string lifetime", "soon"],
+  ])("adopts and saves new tokens with %s, due for another refresh at once", async (_label, expiresIn) => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_800_000_000_000);
+    const account = makePoolAccount(Date.now() + 5 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    const saved: Array<string | undefined> = [];
+    vi.mocked(fetch).mockResolvedValueOnce(refreshPayloadResponse({
+      access_token: "sk-ant-oat01-NEW",
+      refresh_token: "sk-ant-ort01-NEW",
+      ...(expiresIn === undefined ? {} : { expires_in: expiresIn }),
+    }));
+
+    const ok = await refreshAccountIfCurrent(account, pool, {
+      persist: accounts => { saved.push(accounts[0]!.tokens.refreshToken); },
+    });
+
+    expect(ok).toBe(true);
+    expect(account.tokens.accessToken).toBe("sk-ant-oat01-NEW");
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-NEW");
+    expect(saved).toEqual(["sk-ant-ort01-NEW"]);
+    // With no known lifetime the new token counts as expiring now, so the
+    // next check refreshes it again with the new refresh token.
+    expect(account.tokens.expiresAt).toBe(1_800_000_000_000);
+    expect(needsRefresh(account)).toBe(true);
+    expect(account.healthy).toBe(true);
   });
 
   it("abandons a stalled token endpoint at the deadline and releases the refresh lock", async () => {
