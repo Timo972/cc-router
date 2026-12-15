@@ -77,6 +77,7 @@ beforeEach(() => {
 // directory is searched before PATH.
 const REG = windowsSystemTool("reg.exe");
 const CERTUTIL = windowsSystemTool("certutil.exe");
+const WHERE = windowsSystemTool("where.exe");
 
 const addonPath = () => join(home, ".cc-router", "interceptor", "addon.py");
 const pidPath = () => join(home, ".cc-router", "interceptor", "mitmdump.pid");
@@ -168,7 +169,7 @@ describe("installInterceptorService", () => {
   it("Windows: the Run value has no secret and no trailing space in CC_ROUTER_TARGET", async () => {
     state.platform = "windows";
     // `where` lists every match, CRLF-terminated.
-    state.respond = cmd => cmd === "where"
+    state.respond = cmd => cmd === WHERE
       ? { stdout: "C:\\Tools\\mitmdump.exe\r\nC:\\Other\\mitmdump.exe\r\n", stderr: "" }
       : { stdout: "", stderr: "" };
     await manager.installInterceptorService(target, secret);
@@ -190,7 +191,7 @@ describe("installInterceptorService", () => {
       const probe = join(dir, "probe.cmd");
       writeFileSync(probe, "@echo [%CC_ROUTER_TARGET%]\r\n");
       state.platform = "windows";
-      state.respond = cmd => cmd === "where" ? { stdout: `${probe}\r\n`, stderr: "" } : { stdout: "", stderr: "" };
+      state.respond = cmd => cmd === WHERE ? { stdout: `${probe}\r\n`, stderr: "" } : { stdout: "", stderr: "" };
       await manager.installInterceptorService(target, secret);
       const reg = state.calls.find(call => call.cmd === REG && call.args[0] === "add")!;
       const value = reg.args[reg.args.indexOf("/d") + 1]!;

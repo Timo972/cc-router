@@ -75,10 +75,10 @@ export async function checkMitmproxyInstalled(): Promise<boolean> {
     await execFileP("which", ["mitmdump"]);
     return true;
   } catch {
-    // On Windows, "which" doesn't exist — try "where"
+    // On Windows, "which" doesn't exist, so try where.exe from System32.
     if (isWindows()) {
       try {
-        await execFileP("where", ["mitmdump"]);
+        await execFileP(windowsSystemTool("where.exe"), ["mitmdump"]);
         return true;
       } catch {
         return false;
@@ -461,7 +461,7 @@ function readPid(): number | null {
 /** Resolve the absolute path to mitmdump so launchd/systemd can find it. */
 async function resolveMitmdumpPath(): Promise<string> {
   try {
-    const cmd = isWindows() ? "where" : "which";
+    const cmd = isWindows() ? windowsSystemTool("where.exe") : "which";
     const { stdout } = await execFileP(cmd, ["mitmdump"]);
     // `where` lists every match, CRLF-terminated: keep the first, without \r.
     return stdout.trim().split(/\r?\n/)[0]!.trim();
