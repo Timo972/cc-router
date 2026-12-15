@@ -73,7 +73,8 @@ describe("cc-router start --background-service (Windows Run key)", () => {
     await program.parseAsync(["start", "--background-service", "--port", "4100"], { from: "user" });
 
     expect(mocks.launchDaemon).toHaveBeenCalledTimes(1);
-    expect(mocks.launchDaemon).toHaveBeenCalledWith({ port: 4100, accountsPath: undefined });
+    // quickHandoff: the Run key launcher returns at once instead of waiting for health.
+    expect(mocks.launchDaemon).toHaveBeenCalledWith({ port: 4100, accountsPath: undefined, quickHandoff: true });
     expect(process.exitCode).toBeUndefined();
   });
 
