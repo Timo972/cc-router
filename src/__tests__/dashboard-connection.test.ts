@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getCurrentVersion } from "../utils/self-update.js";
+import { createModelsApi } from "../ui/modelsApi.js";
 import { renderDashboard } from "./helpers/dashboard-harness.js";
 
 vi.mock("../utils/cli-routing.js", () => ({
@@ -157,6 +158,43 @@ describe("dashboard error screen before the first connection", () => {
       expect(dash.lastFrame()).toContain("Is the proxy running?");
       await dash.press(key);
       await dash.waitForExit();
+    } finally { await dash.cleanup(); }
+  });
+});
+
+describe("dashboard models list from an untrusted router", () => {
+  const payload = {
+    routing: { anthropicDefaultModel: { bad: true }, openAIDefaultModel: "gpt-5-codex" },
+    models: [
+      { id: "anthropic/claude-good" },
+      { object: "model" },
+      { id: 42 },
+      null,
+      "openai/bare-string",
+      { id: "openai/gpt-5-codex", owned_by: { nested: true } },
+    ],
+  };
+
+  it("keeps only entries with a string id and drops malformed fields", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json(payload));
+    const status = await createModelsApi("http://router.local").list();
+    expect(status.models).toEqual([{ id: "anthropic/claude-good" }, { id: "openai/gpt-5-codex" }]);
+    expect(status.routing).toEqual({ openAIDefaultModel: "gpt-5-codex" });
+  });
+
+  it("renders the valid models instead of crashing", async () => {
+    const dash = renderDashboard(health(), {}, { rows: 60, columns: 220 });
+    try {
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("[R] reload"));
+      vi.mocked(globalThis.fetch).mockImplementation(input => Promise.resolve(
+        String(input).endsWith("/cc-router/models") ? Response.json(payload) : Response.json(health()),
+      ));
+      await dash.press("m");
+      await dash.waitUntil(() => {
+        expect(dash.lastFrame()).toContain("anthropic/claude-good");
+        expect(dash.lastFrame()).toContain("openai/gpt-5-codex");
+        expect(dash.lastFrame()).toContain("Loaded 2 models");
+      });
     } finally { await dash.cleanup(); }
   });
 });
