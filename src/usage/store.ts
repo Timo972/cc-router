@@ -1,5 +1,5 @@
 import * as fs from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { hostname } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { addTokens, boundedString, object, TOKEN_KEYS, utcTimestamp, usageProvider, validateAccount, validateObservation, validateRates, validateTokens, zeroTokens } from "./types.js";
@@ -92,9 +92,23 @@ function createFile(path: string, content: string): void {
   const fd = fs.openSync(path, "wx", 0o600);
   try { fs.writeFileSync(fd, content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
 }
+/** Windows: an antivirus or indexer scanning a just-written file makes renaming it fail with
+ * EPERM, EBUSY or EACCES for a moment. Retry for about 1.6 s in all before failing the write. */
+const RENAME_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800];
+const RENAME_RETRY_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+export function renameWithRetry(from: string, to: string): void {
+  for (let attempt = 0; ; attempt++) {
+    try { fs.renameSync(from, to); return; }
+    catch (error) {
+      const delay = RENAME_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined || !RENAME_RETRY_CODES.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
+    }
+  }
+}
 function atomicWrite(directory: string, name: string, value: unknown): void {
   const temp = join(directory, `.${name}.${randomUUID()}.tmp`);
-  try { createFile(temp, JSON.stringify(value) + "\n"); fs.renameSync(temp, join(directory, name)); syncDirectory(directory); }
+  try { createFile(temp, JSON.stringify(value) + "\n"); renameWithRetry(temp, join(directory, name)); syncDirectory(directory); }
   finally { try { fs.unlinkSync(temp); } catch (error) { if (!isMissing(error)) throw error; } }
 }
 
@@ -103,15 +117,26 @@ function atomicWrite(directory: string, name: string, value: unknown): void {
 const CLAIM = /^writer\.([a-f0-9]*)\.(\d+)\.([a-zA-Z0-9-]+)(\.hb)?\.lock$/;
 const HEARTBEAT_MS = 10_000;
 const STALE_HEARTBEAT_MS = 3 * HEARTBEAT_MS;
-/** Whether a claim's owner is gone, on any host: macOS renames the host when the network changes,
- * and Windows `cc-router stop` kills the writer without its shutdown handler. A PID that still
- * exists, or that we may not signal (EPERM: another user's process, maybe a reused PID), owns a
- * heartbeating claim only while its heartbeat is fresh. A claim from before heartbeats can only
- * be judged by its PID. */
+/** Another writer holds the store. A retry can succeed once that writer exits or its heartbeat
+ * goes stale. */
+export class UsageStoreLockedError extends Error {}
+/** Names of the claims this process made and has not released. */
+const ownedClaims = new Set<string>();
+/** Whether a claim's owner is gone. Windows `cc-router stop` kills the writer without its shutdown
+ * handler. On this host a gone PID (ESRCH) is dead, and our own PID on a claim this process never
+ * made is left over from an earlier run with that PID: a container restarted by `restart:
+ * unless-stopped` runs node as PID 1 again. Another host's PIDs are not ours to probe (Docker
+ * Desktop cannot see a container's, and macOS renames the host when the network changes), so only
+ * a heartbeat judges its claims. A PID that still exists, or that we may not signal (EPERM: another
+ * user's process, maybe a reused PID), owns a heartbeating claim only while its heartbeat is
+ * fresh. A claim from before heartbeats can only be judged by its PID, so on another host never. */
 function claimState(directory: string, entry: string): "live" | "stale" | "gone" {
   const match = CLAIM.exec(entry);
   if (!match || !Number.isSafeInteger(+match[2]) || +match[2] <= 0) throw new Error("Usage store locked by another writer (unknown owner)");
-  try { process.kill(+match[2], 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return "stale"; }
+  if (match[1] === Buffer.from(hostname()).toString("hex")) {
+    if (+match[2] === process.pid && !ownedClaims.has(entry)) return "stale";
+    try { process.kill(+match[2], 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return "stale"; }
+  }
   if (!match[4]) return "live";
   try { return Date.now() - fs.statSync(join(directory, entry)).mtimeMs > STALE_HEARTBEAT_MS ? "stale" : "live"; }
   catch (error) { if (isMissing(error)) return "gone"; throw error; }
@@ -124,19 +149,22 @@ function touch(path: string): void { const now = new Date(); fs.utimesSync(path,
 function acquire(directory: string): { claim: string; deadClaims: string[] } {
   const host = Buffer.from(hostname()).toString("hex");
   const name = `writer.${host}.${process.pid}.${randomUUID()}.hb.lock`;
-  const claim = join(directory, name); fs.mkdirSync(claim, { mode: 0o700 });
+  const claim = join(directory, name); fs.mkdirSync(claim, { mode: 0o700 }); ownedClaims.add(name);
   const deadClaims: string[] = [];
   try {
     touch(claim); // The heartbeat clock is Date, not the file system's.
     for (const entry of fs.readdirSync(directory)) {
       if (entry === name || !entry.startsWith("writer.") || !entry.endsWith(".lock")) continue;
       const state = claimState(directory, entry);
-      if (state === "live") throw new Error("Usage store locked by another writer");
+      if (state === "live") throw new UsageStoreLockedError("Usage store locked by another writer");
       if (state === "stale") deadClaims.push(join(directory, entry));
     }
     return { claim, deadClaims };
-  } catch (error) { fs.rmdirSync(claim); throw error; }
+  } catch (error) { disown(claim); fs.rmdirSync(claim); throw error; }
 }
+/** A claim this process no longer owns (closed, or kept as an uncertainty marker) is judged like
+ * any leftover, so a later writer in this process records its gap and takes it over. */
+function disown(claim: string): void { ownedClaims.delete(basename(claim)); }
 
 function manifestFrom(text: string): Manifest {
   const input = object(parse(text), ["version", "state", "journal"]);
@@ -409,6 +437,7 @@ export class UsageStore {
       return store;
     } catch (error) {
       if (store?.fd !== undefined) fs.closeSync(store.fd);
+      disown(lock.claim);
       if (!store || store.recordGap()) fs.rmdirSync(lock.claim);
       throw error;
     }
@@ -429,6 +458,12 @@ export class UsageStore {
       const timestamp = new Date(this.gapStart); fs.utimesSync(path, timestamp, timestamp);
       syncDirectory(this.directory); return true;
     } catch { return false; } // If even the marker fails, retain the writer claim on close.
+  }
+  /** Record a closed collection gap from `start` until now, for a span whose usage may be missing
+   * or attributed to an account identity that has since been retired. */
+  addClosedGap(start: string, reason: string): void {
+    this.assertWritable(); const end = new Date().toISOString();
+    this.append({ version: 1, type: "gap", gap: { id: `closed-${randomUUID()}`, start: start < end ? start : end, end, reason } });
   }
   /** A missing claim means another writer judged this one stale and took over: stop writing. */
   private beat(): void {
@@ -583,6 +618,7 @@ export class UsageStore {
       try { if (this.fd !== undefined) { fs.closeSync(this.fd); this.fd = undefined; } }
       finally {
         // The claim is already gone if another writer took over.
+        disown(this.claim);
         if (!this.failed || this.recordGap()) { try { fs.rmdirSync(this.claim); } catch (error) { if (!isMissing(error)) throw error; } }
       }
     }

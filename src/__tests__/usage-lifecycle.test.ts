@@ -47,6 +47,14 @@ it("pending metadata publication failure never mutates credentials or aliases", 
   expect(() => withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, persist))).toThrow("pending fs failure");
   expect(persist).not.toHaveBeenCalled(); expect(store.snapshot().accounts[0]?.alias).toBe("old"); expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(before);
 });
+it("retries a transition rename that a scan of the new file blocks for a moment (Windows EPERM)", () => {
+  const { file, usage, store } = fixture(); const fail = vi.fn(); closers.push(registerUsageWriter(usage, store, fail));
+  const blocked = () => { throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); };
+  vi.mocked(renameSync).mockClear().mockImplementationOnce(blocked).mockImplementationOnce(blocked);
+  withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, () => writeFileSync(file, JSON.stringify(after))));
+  expect(vi.mocked(renameSync)).toHaveBeenCalledTimes(3); expect(fail).not.toHaveBeenCalled();
+  expect(store.snapshot().accounts[0]?.alias).toBe("new"); expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(after); expect(existsSync(join(usage, "account-transition.json"))).toBe(false);
+});
 // Directory fsyncs are no-ops on Windows, so the publication ordering is only observable elsewhere.
 const posix = process.platform !== "win32";
 it.skipIf(!posix)("syncs the accounts directory after publication and before retiring the transition", () => {
@@ -99,6 +107,44 @@ it("persists credentials when a pending usage transition cannot be resolved, kee
   coordinateAccountWrite(file, before, after, () => writeFileSync(file, JSON.stringify(after)));
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(after); expect(warn).toHaveBeenCalledOnce();
   expect(readFileSync(join(usage, "account-transition.json"), "utf8")).toBe(pending); expect(UsageStore.read(usage).accounts[0]?.alias).toBe("old");
+});
+it.each([true, false])("recovers at the next start after an unjournaled change moved accounts past a pending transition (rename committed: %s)", async committed => {
+  const { startUsageRuntime } = await import("../usage/runtime.js");
+  const { file, usage, store } = fixture(); const key = store.snapshot().accounts[0]!.key; const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  // A crash (or a failed reconciliation) left the old -> new rename pending, on either side of the credential write.
+  writeFileSync(join(usage, "account-transition.json"), JSON.stringify({ version: 1, before, after, rename: { oldId: "old", newId: "new" } }));
+  if (committed) writeFileSync(file, JSON.stringify(after)); else store.rename("openai_subscription", "old", "new");
+  const current = committed ? after : before; const third = [...current, { id: "third", provider: "openai_subscription" as const }];
+  // The store is still locked, so this change to a third alias set skips the usage bookkeeping.
+  coordinateAccountWrite(file, current, third, () => writeFileSync(file, JSON.stringify(third)));
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(third); expect(warn).toHaveBeenCalledOnce(); store.close();
+  const runtime = startUsageRuntime(usage, third); closers.push(() => runtime.close());
+  expect(runtime.snapshot().accounts.filter(a => !a.retired).map(a => [a.alias, a.key === key])).toEqual([[current[0]!.id, true], ["third", false]]);
+  expect(existsSync(join(usage, "account-transition.json"))).toBe(false);
+});
+it.each([
+  ["matches neither side", JSON.stringify({ version: 1, before: [{ id: "x", provider: "openai_subscription" }], after: [{ id: "y", provider: "openai_subscription" }], rename: { oldId: "x", newId: "y" } })],
+  ["is damaged", "{\"version\":1,"],
+])("startup drops a pending transition that %s, records a gap and reconciles", async (_, pending) => {
+  const { startUsageRuntime } = await import("../usage/runtime.js");
+  const { usage, store } = fixture(); const key = store.snapshot().accounts[0]!.key;
+  writeFileSync(join(usage, "account-transition.json"), pending); store.close();
+  const runtime = startUsageRuntime(usage, after); closers.push(() => runtime.close()); const snapshot = runtime.snapshot();
+  expect(snapshot.accounts.map(a => [a.alias, a.retired === true, a.key === key])).toEqual([["old", true, true], ["new", false, false]]);
+  expect(snapshot.health.status).toBe("ok"); expect(snapshot.gaps?.filter(gap => gap.end && /account/i.test(gap.reason))).toHaveLength(1);
+  expect(existsSync(join(usage, "account-transition.json"))).toBe(false);
+});
+it.each([false, true])("saves the rotated token of a hand-edited account id the usage store rejects (usage directory: %s)", async withUsage => {
+  const { mkdirSync } = await import("node:fs"); const dir = mkdtempSync(join(tmpdir(), "usage-raw-id-")); dirs.push(dir);
+  const file = join(dir, "accounts.json"); if (withUsage) mkdirSync(usageDirectoryForAccounts(file));
+  const stored = [{ id: "work ", provider: "anthropic_subscription", accessToken: "old-token" }]; writeFileSync(file, JSON.stringify(stored));
+  const rotated = [{ ...stored[0]!, accessToken: "new-token" }];
+  coordinateAccountWrite(file, stored, rotated, () => writeFileSync(file, JSON.stringify(rotated)));
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(rotated);
+  // An identity change next to the bad id is saved too; only its usage bookkeeping is skipped.
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {}); const added = [...rotated, { id: "home", provider: "anthropic_subscription", accessToken: "home-token" }];
+  coordinateAccountWrite(file, rotated, added, () => writeFileSync(file, JSON.stringify(added)));
+  expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(added); expect(warn).toHaveBeenCalledTimes(withUsage ? 1 : 0);
 });
 it("startup recovers pending rename before reconciling aliases without inventing a new identity", async () => {
   const { startUsageRuntime } = await import("../usage/runtime.js");

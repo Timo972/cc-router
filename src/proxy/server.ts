@@ -709,9 +709,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     process.exit(1);
   }
 
-  const usageRuntime = startUsageRuntime(usageDirectoryForAccounts(accountsFile), [
-    ...accounts.map(a => ({ id: a.id, provider: "anthropic_subscription" as const })),
-    ...openAIAccounts,
+  // A function, not a list: when another writer still holds the usage store, the runtime retries
+  // later and reads the accounts again, since they may have changed in the meantime.
+  const usageRuntime = startUsageRuntime(usageDirectoryForAccounts(accountsFile), () => [
+    ...(accountsPath ? readAccountsFromPath(accountsPath) : loadAccounts()).map(a => ({ id: a.id, provider: "anthropic_subscription" as const })),
+    ...loadOpenAIAccounts(accountsPath),
     ...loadXaiAccounts(accountsPath),
   ], { unmeasuredProviders: litellmUrl ? ["anthropic_subscription"] : [] });
 
