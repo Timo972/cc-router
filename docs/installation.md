@@ -138,6 +138,17 @@ cc-router docker logs        # tail all logs
 cc-router docker down        # stop
 ```
 
+**Run one proxy per accounts file.** The container mounts your host's
+`~/.cc-router/accounts.json`. On one machine cc-router keeps a second proxy
+from starting with a lock next to that file, but the lock does not work
+across the container boundary: a proxy on the host and one in the container
+cannot see each other's lock or PID. Both would then refresh the same tokens,
+and each refresh retires the refresh token the other one holds. Stop the
+host proxy (`cc-router stop`) before `cc-router docker up`, and stop the stack
+(`cc-router docker down`) before you start cc-router on the host again.
+`cc-router stop` on the host cannot stop the container; it says so and
+points you to `docker compose stop cc-router`.
+
 ## Reverting to normal Claude Code
 
 ```bash

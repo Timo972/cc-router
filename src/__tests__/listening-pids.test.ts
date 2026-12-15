@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { windowsSystemTool } from "../utils/windows-tools.js";
 import {
   listListeningPids,
   manualStopHint,
@@ -92,6 +93,8 @@ describe("parseNetstatListeningPids", () => {
   });
 });
 
+const NETSTAT = windowsSystemTool("netstat.exe");
+
 function fakeRun(outputs: Record<string, string | Error>) {
   const calls: Array<{ file: string; args: string[] }> = [];
   const run: ListeningPidDeps["run"] = async (file, args) => {
@@ -106,20 +109,21 @@ function fakeRun(outputs: Record<string, string | Error>) {
 describe("listListeningPids", () => {
   it("on Windows reads both IPv4 and IPv6 tables and merges the PIDs", async () => {
     const { run, calls } = fakeRun({
-      "netstat -ano -p TCP": NETSTAT_EN_TCP,
-      "netstat -ano -p TCPv6": "  TCP    [::1]:3456             [::]:0                 LISTENING       6000\r\n",
+      [`${NETSTAT} -ano -p TCP`]: NETSTAT_EN_TCP,
+      [`${NETSTAT} -ano -p TCPv6`]: "  TCP    [::1]:3456             [::]:0                 LISTENING       6000\r\n",
     });
 
     const pids = await listListeningPids(3456, { platform: "win32", run, selfPid: 1 });
 
     expect(pids.sort()).toEqual([5000, 6000, 7001]);
-    expect(calls.every(c => c.file === "netstat")).toBe(true);
+    // By full path: a netstat.exe in the current directory must never run.
+    expect(calls.every(c => c.file === NETSTAT)).toBe(true);
   });
 
   it("on Windows still answers when one of the two tables cannot be read", async () => {
     const { run } = fakeRun({
-      "netstat -ano -p TCP": new Error("boom"),
-      "netstat -ano -p TCPv6": NETSTAT_DE_TCPV6,
+      [`${NETSTAT} -ano -p TCP`]: new Error("boom"),
+      [`${NETSTAT} -ano -p TCPv6`]: NETSTAT_DE_TCPV6,
     });
 
     expect(await listListeningPids(3456, { platform: "win32", run, selfPid: 1 })).toEqual([106580]);
@@ -127,8 +131,8 @@ describe("listListeningPids", () => {
 
   it("never lists the calling process", async () => {
     const { run } = fakeRun({
-      "netstat -ano -p TCP": NETSTAT_DE_TCP,
-      "netstat -ano -p TCPv6": "",
+      [`${NETSTAT} -ano -p TCP`]: NETSTAT_DE_TCP,
+      [`${NETSTAT} -ano -p TCPv6`]: "",
     });
 
     expect(await listListeningPids(3456, { platform: "win32", run, selfPid: 106580 })).toEqual([]);

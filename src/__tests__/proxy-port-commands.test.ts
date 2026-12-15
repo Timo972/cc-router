@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   resolveProxyPort: vi.fn(() => 4100),
   isProxyRunning: vi.fn(async (_port?: number) => true),
-  stopDaemon: vi.fn(async (_port?: number) => true),
+  stopDaemon: vi.fn(async (_port?: number): Promise<string> => "stopped"),
 }));
 
 vi.mock("../daemon/proxy-port.js", () => ({ resolveProxyPort: mocks.resolveProxyPort }));
@@ -57,6 +57,22 @@ describe("commands follow the running proxy's port", () => {
 
     expect(mocks.isProxyRunning).toHaveBeenCalledWith(4100);
     expect(mocks.stopDaemon).toHaveBeenCalledWith(4100);
+  });
+
+  it("explains a refused shutdown instead of offering to kill the listener", async () => {
+    // A compose stack on the host: the listener is Docker's port forwarder.
+    mocks.stopDaemon.mockResolvedValueOnce("refused");
+    const lines: string[] = [];
+    vi.mocked(console.log).mockImplementation((line?: unknown) => { lines.push(String(line)); });
+    const program = new Command();
+    registerStop(program);
+
+    await program.parseAsync(["stop", "--keep-config"], { from: "user" });
+
+    const text = lines.join("\n");
+    expect(text).toContain("refused a shutdown from this machine");
+    expect(text).toContain("docker compose stop cc-router");
+    expect(text).not.toContain("hint 4100");
   });
 
   it("accounts talk to the proxy on its recorded port", async () => {

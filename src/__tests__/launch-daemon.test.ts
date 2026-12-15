@@ -93,3 +93,32 @@ describe("launchDaemon", () => {
     expect(await launchDaemon({ port: 4100 }, deps)).toBe(false);
   });
 });
+
+describe("launchDaemon for the Windows Run key", () => {
+  /**
+   * The Run key runs `cmd /c "... start --background-service"`, and its
+   * console window stays open while the launcher runs. Nothing waits for the
+   * result, and the child checks the accounts lock itself (refusing in the
+   * log), so the lock check (PowerShell, up to 5 s) and the 5 s health wait
+   * only kept a window on screen at every login.
+   */
+  it("hands off at once: no lock check and no health wait", async () => {
+    const findRunningInstance = vi.fn(async () => null);
+    const waitForHealth = vi.fn(async () => true);
+    const { deps, spawned } = fakeDeps({ findRunningInstance, waitForHealth });
+
+    expect(await launchDaemon({ port: 4100, quickHandoff: true }, deps)).toBe(true);
+
+    expect(spawned).toHaveLength(1);
+    expect(deps.writePid).toHaveBeenCalledWith(4242, 4100);
+    expect(findRunningInstance).not.toHaveBeenCalled();
+    expect(waitForHealth).not.toHaveBeenCalled();
+  });
+
+  it("still leaves a proxy that already answers alone", async () => {
+    const { deps, spawned } = fakeDeps({ isProxyRunning: async () => true });
+
+    expect(await launchDaemon({ port: 4100, quickHandoff: true }, deps)).toBe(true);
+    expect(spawned).toEqual([]);
+  });
+});

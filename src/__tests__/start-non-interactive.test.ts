@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   confirm: vi.fn(async () => { throw new Error("prompted without a terminal"); }),
   writeConfig: vi.fn(),
   launchDaemon: vi.fn(async () => true),
+  accountsFileExists: vi.fn(() => true),
 }));
 
 vi.mock("../proxy/server.js", () => ({ startServer: mocks.startServer }));
@@ -21,7 +22,7 @@ vi.mock("../daemon/launcher.js", () => ({ launchDaemon: mocks.launchDaemon, wait
 vi.mock("../daemon/service.js", () => ({ installService: vi.fn() }));
 vi.mock("../config/manager.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../config/manager.js")>()),
-  accountsFileExists: () => true,
+  accountsFileExists: mocks.accountsFileExists,
   readConfig: () => ({}),
   readConfigStrict: () => ({}),
   writeConfig: mocks.writeConfig,
@@ -34,6 +35,7 @@ let lines: string[];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mocks.accountsFileExists.mockReturnValue(true);
   stdinIsTTY = process.stdin.isTTY;
   lines = [];
   vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => { lines.push(args.join(" ")); });
@@ -79,5 +81,41 @@ describe("first start without a terminal", () => {
 
     expect(mocks.select).not.toHaveBeenCalled();
     expect(mocks.startServer).toHaveBeenCalled();
+  });
+});
+
+describe("start without accounts and without a terminal", () => {
+  /**
+   * A container started before `cc-router setup` ran: "Run the setup wizard
+   * now?" hit the closed stdin, printed "Cancelled." and exited 130, and
+   * `restart: unless-stopped` looped on it without saying what was missing.
+   */
+  it("says how to add accounts and exits 1 instead of prompting", async () => {
+    process.stdin.isTTY = false as true;
+    mocks.accountsFileExists.mockReturnValue(false);
+    const program = new Command();
+    registerStart(program);
+
+    await program.parseAsync(["start"], { from: "user" });
+
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(mocks.startServer).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+    const text = lines.join("\n");
+    expect(text).toContain("No accounts configured");
+    expect(text).toContain("cc-router setup");
+    expect(text).toContain("on the host");
+  });
+});
+
+describe("start --background-service (the Windows Run key)", () => {
+  it("hands off to the daemon without waiting, so the login console closes at once", async () => {
+    const program = new Command();
+    registerStart(program);
+
+    await program.parseAsync(["start", "--background-service", "--port", "4100"], { from: "user" });
+
+    expect(mocks.launchDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 4100, quickHandoff: true }));
+    expect(mocks.startServer).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,34 @@
 import { describe, expect, it } from "vitest";
-import { describeInstanceConflict, describePortInUse, portHoldersWithin, startupConflictExitCode } from "../daemon/startup-conflict.js";
+import {
+  describeInstanceConflict,
+  describeListenError,
+  describePortInUse,
+  portHoldersWithin,
+  startupConflictExitCode,
+} from "../daemon/startup-conflict.js";
+
+describe("describeListenError", () => {
+  const error = (code: string) => Object.assign(new Error(`listen ${code}`), { code });
+
+  it("points at HOST when the address is not on this machine", () => {
+    const text = describeListenError("192.0.2.1", 3456, error("EADDRNOTAVAIL")).join("\n");
+
+    expect(text).toContain("Cannot listen on 192.0.2.1:3456 (EADDRNOTAVAIL)");
+    expect(text).toContain("HOST");
+  });
+
+  it("names the Windows excluded port ranges for EACCES", () => {
+    const text = describeListenError("127.0.0.1", 50000, error("EACCES")).join("\n");
+
+    expect(text).toContain("(EACCES)");
+    expect(text).toContain("--port");
+    expect(text).toContain("excludedportrange");
+  });
+
+  it("still explains an error without a code", () => {
+    expect(describeListenError("127.0.0.1", 1, new Error("boom"))[0]).toContain("boom");
+  });
+});
 
 describe("startupConflictExitCode", () => {
   it("fails a start from a terminal or script, so `cc-router start && claude` stops", () => {

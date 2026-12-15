@@ -10,6 +10,8 @@ import { detectPlatform, type Platform } from "../utils/platform.js";
 import { resolveCliEntry } from "./cli-entry.js";
 import { launchDaemon, type LaunchOptions } from "./launcher.js";
 import { rotateLogIfLarge } from "./log-rotation.js";
+import { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
+import { windowsSystemTool } from "../utils/windows-tools.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -123,27 +125,7 @@ function currentUnitEnv(): UnitEnv {
   };
 }
 
-/** Escape text for an XML (plist) string: a `&` in a path broke the plist. */
-export function xmlEscape(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-/**
- * One double-quoted word for a systemd unit (systemd.syntax(7)): `\` and `"`
- * are backslash-escaped and `%` (a specifier) is doubled. In a command line
- * `$` would expand a variable, so `execStart` doubles it too. Unquoted, a PATH
- * with spaces (WSL's /mnt/c/Program Files) was cut at the first space.
- */
-export function systemdQuote(value: string, execStart = false): string {
-  let escaped = value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/%/g, "%%");
-  if (execStart) escaped = escaped.replace(/\$/g, () => "$$");
-  return `"${escaped}"`;
-}
+export { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
 
 // ─── macOS LaunchAgent ───────────────────────────────────────────────────────
 
@@ -371,7 +353,9 @@ async function installLinux(serverMode: boolean, port: number, deps: ServiceDeps
   try {
     await deps.run("systemctl", ["--user", "daemon-reload"]);
     await deps.run("systemctl", ["--user", "enable", "cc-router"]);
-    await deps.run("systemctl", ["--user", "start", "cc-router"]);
+    // `start` is a no-op for an active unit, so a rewritten unit (new port,
+    // new CLI path) never took effect. `restart` starts it when it is not.
+    await deps.run("systemctl", ["--user", "restart", "cc-router"]);
     deps.log(chalk.green("✓ Auto-start on boot configured (systemd user service)"));
     deps.log(chalk.gray("  Logs: journalctl --user-unit cc-router -f"));
     deps.log(chalk.gray("  Tip for headless servers: loginctl enable-linger $(whoami)"));
@@ -426,7 +410,7 @@ async function installWindows(serverMode: boolean, port: number, deps: ServiceDe
   const cmd = buildWindowsAutostartCommand(serverMode, buildWindowsCommand(port, deps.unitEnv()));
 
   try {
-    await deps.run("reg", [
+    await deps.run(windowsSystemTool("reg.exe"), [
       "add", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/t", "REG_SZ",
@@ -446,7 +430,7 @@ async function installWindows(serverMode: boolean, port: number, deps: ServiceDe
 
 async function uninstallWindows(): Promise<void> {
   try {
-    await execFileAsync("reg", [
+    await execFileAsync(windowsSystemTool("reg.exe"), [
       "delete", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/f",
@@ -461,7 +445,7 @@ async function uninstallWindows(): Promise<void> {
 
 function isWindowsServiceInstalled(): boolean {
   try {
-    execFileSync("reg", ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
+    execFileSync(windowsSystemTool("reg.exe"), ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
     return true;
   } catch {
     return false;

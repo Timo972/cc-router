@@ -8,8 +8,12 @@ import { expect, it } from "vitest";
 
 /**
  * Two proxies on one accounts file both run the refresh loop and rotate the
- * same refresh tokens, which breaks the accounts. A second `startServer` on
- * the same file must refuse to start and name the running one's port.
+ * same refresh tokens, which breaks the accounts. A second `start` on the same
+ * file must refuse to start and name the running one's port.
+ *
+ * The proxies run the real CLI entry (`src/cli/index.ts start`), because the
+ * lock trusts a holder by its command line: a PID whose command line is not
+ * this CLI running `start` is treated as recycled.
  */
 it("refuses a second proxy on the same accounts file and names the running one's port", async () => {
   const home = mkdtempSync(join(tmpdir(), "cc-router-instance-lock-"));
@@ -24,8 +28,8 @@ it("refuses a second proxy on the same accounts file and names the running one's
   writeFileSync(configPath, JSON.stringify({}));
 
   const start = (): { child: ChildProcess; output: () => string; exited: Promise<unknown[]> } => {
-    const child = fork(fileURLToPath(new URL("./fixtures/instance-lock-server.ts", import.meta.url)), [], {
-      execArgv: ["--import", "tsx"],
+    const child = fork(fileURLToPath(new URL("../cli/index.ts", import.meta.url)), ["start", "--foreground", "--port", "0"], {
+      execArgv: ["--import", "tsx", "--import", new URL("./fixtures/offline-preload.ts", import.meta.url).href],
       env: {
         ...process.env, HOME: home, USERPROFILE: home, GROK_HOME: join(home, ".grok"),
         ACCOUNTS_PATH: accountsPath, CONFIG_PATH: configPath, HOST: "127.0.0.1",

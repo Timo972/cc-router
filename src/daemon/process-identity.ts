@@ -1,6 +1,7 @@
 import { readFileSync } from "fs";
 import { execFile } from "child_process";
 import { promisify } from "util";
+import { windowsPowerShell } from "../utils/windows-tools.js";
 
 /**
  * Is a PID really cc-router? A PID file or lock file outlives its process
@@ -13,19 +14,6 @@ export interface ProcessIdentityDeps {
   /** Runs `file args` without a shell and resolves with its stdout. */
   run: (file: string, args: string[]) => Promise<string>;
   readFile: (path: string) => string;
-  answersHealth: (port: number) => Promise<boolean>;
-}
-
-/** Whether a cc-router proxy answers its health endpoint on `port`. */
-export async function answersHealth(port: number, timeoutMs = 1_000): Promise<boolean> {
-  try {
-    const res = await fetch(`http://localhost:${port}/cc-router/health`, {
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
 }
 
 async function run(file: string, args: string[]): Promise<string> {
@@ -37,7 +25,6 @@ export const defaultProcessIdentityDeps = (): ProcessIdentityDeps => ({
   platform: process.platform,
   run,
   readFile: path => readFileSync(path, "utf-8"),
-  answersHealth: port => answersHealth(port),
 });
 
 /** The command line of `pid`, or null when it cannot be read. */
@@ -52,7 +39,7 @@ export async function readCommandLine(
       return deps.readFile(`/proc/${pid}/cmdline`).split("\0").join(" ").trim() || null;
     }
     if (deps.platform === "win32") {
-      const out = await deps.run("powershell.exe", [
+      const out = await deps.run(windowsPowerShell(), [
         "-NoProfile", "-NonInteractive", "-Command",
         `(Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}').CommandLine`,
       ]);
@@ -66,15 +53,33 @@ export async function readCommandLine(
 }
 
 /**
- * True when `pid` is a cc-router process: the proxy answers on the port it
- * recorded, or the process's command line names cc-router.
+ * This CLI's entry script, then the `start` command: what every way of
+ * running the proxy puts on its command line. The daemon, the LaunchAgent,
+ * the systemd unit and the Windows Run key all run `<node> <entry> start ...`;
+ * a shell runs the npm bin link (`.../bin/cc-router start`) or a shim that
+ * names `.../dist/cli/index.js`; Docker runs `node dist/cli/index.js start`
+ * and a dev run `src/cli/index.ts start`. Other commands of the same CLI (the
+ * `status` dashboard, `accounts`) and any other program, including tools
+ * running inside a cc-router checkout, do not match.
+ */
+const PROXY_COMMAND =
+  /(?:^|[\s"'\\/])(?:dist[\\/]cli[\\/]index\.js|src[\\/]cli[\\/]index\.ts|cc-router(?:\.js)?)["']?\s+start(?=\s|["']|$)/i;
+
+/** Whether `commandLine` is a cc-router proxy (see PROXY_COMMAND). */
+export function isProxyCommandLine(commandLine: string): boolean {
+  return PROXY_COMMAND.test(commandLine);
+}
+
+/**
+ * True when `pid` is a running cc-router proxy, judged by its command line
+ * alone. A health answer on the recorded port proved nothing about the PID:
+ * any proxy on that port (a foreground one, one in a container) answered for
+ * a PID the OS had long given to another program.
  */
 export async function isCcRouterProcess(
   pid: number,
-  port: number | undefined,
   deps: ProcessIdentityDeps = defaultProcessIdentityDeps(),
 ): Promise<boolean> {
-  if (port !== undefined && await deps.answersHealth(port)) return true;
   const commandLine = await readCommandLine(pid, deps);
-  return commandLine !== null && /cc-router/i.test(commandLine);
+  return commandLine !== null && isProxyCommandLine(commandLine);
 }
