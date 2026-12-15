@@ -55,19 +55,19 @@ services:
       start_period: 10s
 
   litellm:
-    # Pinned by digest (snapshot of main-stable at pin time) — a moving tag can
+    # Pinned by digest (snapshot of main-stable at pin time): a moving tag can
     # silently ship a bad build. The BerriAI 1.82.7/1.82.8 releases contained
     # malware; a digest pin prevents a re-tag from re-introducing that class of
     # supply-chain risk. Update deliberately after vetting the release:
     #   crane digest ghcr.io/berriai/litellm:main-stable
     image: ghcr.io/berriai/litellm:main-stable@sha256:a1745e629abfb17d434426ff48b115f54f4f4c4a0f5af241de569e93c63c411e
     ports:
-      # Localhost only — the LiteLLM admin UI/key management must not be exposed.
+      # Localhost only: the LiteLLM admin UI/key management must not be exposed.
       - "127.0.0.1:${LITELLM_PORT:-4000}:4000"
     volumes:
       - ./litellm-config.yaml:/app/config.yaml:ro
     environment:
-      # Require an explicit master key — fail fast instead of falling back to a
+      # Require an explicit master key. Fail fast instead of falling back to a
       # published, guessable default that would gate the admin plane.
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in your .env}
     # No --detailed_debug: with forward_client_headers_to_llm_api it would write
