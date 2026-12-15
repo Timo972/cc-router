@@ -65,6 +65,15 @@ export function registerStart(program: Command): void {
       // ── Step 1: Ensure accounts exist ──────────────────────────────────────
       if (!accountsFileExists(opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined)) {
         console.log(chalk.yellow("\n  No accounts configured yet.\n"));
+        // Nobody can answer the wizard prompt (a container, CI, a script):
+        // it hit the closed stdin, said "Cancelled." and exited 130, and a
+        // restart policy looped on that without saying what was missing.
+        if (process.stdin.isTTY !== true) {
+          console.log(chalk.gray("  Run 'cc-router setup' in a terminal to add accounts, then start again."));
+          console.log(chalk.gray("  For Docker: run it on the host, which mounts accounts.json into the container.\n"));
+          process.exitCode = 1;
+          return;
+        }
         const runSetup = await confirm({
           message: "Run the setup wizard now?",
           default: true,
