@@ -10,6 +10,7 @@ import { detectPlatform, type Platform } from "../utils/platform.js";
 import { resolveCliEntry } from "./cli-entry.js";
 import { launchDaemon, type LaunchOptions } from "./launcher.js";
 import { rotateLogIfLarge } from "./log-rotation.js";
+import { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -123,27 +124,7 @@ function currentUnitEnv(): UnitEnv {
   };
 }
 
-/** Escape text for an XML (plist) string: a `&` in a path broke the plist. */
-export function xmlEscape(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;")
-    .replace(/'/g, "&apos;");
-}
-
-/**
- * One double-quoted word for a systemd unit (systemd.syntax(7)): `\` and `"`
- * are backslash-escaped and `%` (a specifier) is doubled. In a command line
- * `$` would expand a variable, so `execStart` doubles it too. Unquoted, a PATH
- * with spaces (WSL's /mnt/c/Program Files) was cut at the first space.
- */
-export function systemdQuote(value: string, execStart = false): string {
-  let escaped = value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/%/g, "%%");
-  if (execStart) escaped = escaped.replace(/\$/g, () => "$$");
-  return `"${escaped}"`;
-}
+export { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
 
 // ─── macOS LaunchAgent ───────────────────────────────────────────────────────
 
