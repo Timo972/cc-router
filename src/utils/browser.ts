@@ -1,4 +1,5 @@
 import { spawn as nodeSpawn } from "node:child_process";
+import { win32 } from "node:path";
 
 /**
  * Only web links reach an opener: any other scheme (file:, a custom protocol)
@@ -18,11 +19,21 @@ function webUrl(url: string): string {
   return parsed.href;
 }
 
-export function browserCommandFor(platform: NodeJS.Platform, url: string): { command: string; args: string[] } {
+/** rundll32 by full path: a bare name is looked up in the current directory first. */
+function windowsRundll32(env: NodeJS.ProcessEnv): string {
+  const systemRoot = env.SystemRoot ?? env.SYSTEMROOT ?? env.windir ?? env.WINDIR ?? "C:\\Windows";
+  return win32.join(systemRoot, "System32", "rundll32.exe");
+}
+
+export function browserCommandFor(
+  platform: NodeJS.Platform,
+  url: string,
+  env: NodeJS.ProcessEnv = process.env,
+): { command: string; args: string[] } {
   const target = webUrl(url);
   if (platform === "darwin") return { command: "open", args: [target] };
   // Not `cmd /c start`: cmd splits the URL at `&` and runs the rest as a command.
-  if (platform === "win32") return { command: "rundll32", args: ["url.dll,FileProtocolHandler", target] };
+  if (platform === "win32") return { command: windowsRundll32(env), args: ["url.dll,FileProtocolHandler", target] };
   return { command: "xdg-open", args: [target] };
 }
 
@@ -44,7 +55,7 @@ export function openInBrowser(
   if (env.CC_ROUTER_NO_BROWSER === "1") return Promise.resolve(false);
   let opener: { command: string; args: string[] };
   try {
-    opener = browserCommandFor(deps.platform ?? process.platform, url);
+    opener = browserCommandFor(deps.platform ?? process.platform, url, env);
   } catch (error) {
     return Promise.reject(error);
   }

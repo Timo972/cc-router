@@ -8,17 +8,24 @@ describe("browserCommandFor", () => {
   it("maps platforms to their opener, never through a shell", () => {
     expect(browserCommandFor("darwin", DEVICE_URL)).toEqual({ command: "open", args: [DEVICE_URL] });
     expect(browserCommandFor("linux", DEVICE_URL)).toEqual({ command: "xdg-open", args: [DEVICE_URL] });
-    expect(browserCommandFor("win32", DEVICE_URL)).toEqual({
-      command: "rundll32",
+    expect(browserCommandFor("win32", DEVICE_URL, {})).toEqual({
+      command: "C:\\Windows\\System32\\rundll32.exe",
       args: ["url.dll,FileProtocolHandler", DEVICE_URL],
     });
+  });
+
+  it("starts rundll32 from System32 by full path, never through a PATH lookup", () => {
+    expect(browserCommandFor("win32", DEVICE_URL, { SystemRoot: "D:\\Win" }).command)
+      .toBe("D:\\Win\\System32\\rundll32.exe");
+    expect(browserCommandFor("win32", DEVICE_URL, { windir: "E:\\Windows" }).command)
+      .toBe("E:\\Windows\\System32\\rundll32.exe");
   });
 
   it("hands Windows the whole URL as one argument, & and all", () => {
     // `cmd /c start` cut this at `&` and ran `login_hint=...` as a command.
     const url = "https://auth.openai.com/codex/device?user_code=AB-12&login_hint=x%40y.com";
-    expect(browserCommandFor("win32", url)).toEqual({
-      command: "rundll32",
+    expect(browserCommandFor("win32", url, {})).toEqual({
+      command: "C:\\Windows\\System32\\rundll32.exe",
       args: ["url.dll,FileProtocolHandler", url],
     });
   });
@@ -77,7 +84,7 @@ describe("openInBrowser", () => {
     const { spawn, calls } = fakeSpawn("spawn");
     const url = "https://accounts.x.ai/device?user_code=AB-12&x=1";
     await expect(openInBrowser(url, { spawn, platform: "win32", env: {} })).resolves.toBe(true);
-    expect(calls[0]).toMatchObject({ command: "rundll32", args: ["url.dll,FileProtocolHandler", url] });
+    expect(calls[0]).toMatchObject({ command: "C:\\Windows\\System32\\rundll32.exe", args: ["url.dll,FileProtocolHandler", url] });
   });
 
   it("rejects a non-web URL without launching anything", async () => {
