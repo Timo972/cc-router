@@ -319,6 +319,10 @@ export interface ManagedClaudeEnvBackup {
 
 export interface ProxyConfig {
   proxySecret?: string;
+  /** Extra hostnames the proxy answers to besides localhost, 127.0.0.1 and [::1]
+   *  (Host header, port ignored), and accepts as browser Origin on /cc-router/*.
+   *  Only needed without a proxySecret, e.g. "host.docker.internal". */
+  allowedHosts?: string[];
   /** Upstream proxy request timeout in milliseconds. Default: 300000 (5 minutes). */
   proxyRequestTimeoutMs?: number;
   /** Deprecated typo-compatible alias for proxyRequestTimeoutMs. */
