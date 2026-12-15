@@ -588,3 +588,44 @@ describe("readClaudeProxySettings", () => {
     expect(readClaudeProxySettings()).toEqual({});
   });
 });
+
+// ─── settings.json write safety ───────────────────────────────────────────────
+
+describe("settings.json write safety", () => {
+  // settings.json carries ANTHROPIC_AUTH_TOKEN, the proxy or remote secret.
+  const temps = () => fs.readdirSync(MOCK_DIR).filter(name => name.endsWith(".tmp"));
+
+  it("replaces settings.json atomically instead of truncating it in place", () => {
+    fs.writeFileSync(settingsPath(), JSON.stringify({ env: { KEEP_ME: "yes" } }));
+    const before = fs.statSync(settingsPath()).ino;
+
+    writeClaudeSettings(3456, undefined, "cc-rtr-secret");
+
+    expect(fs.statSync(settingsPath()).ino).not.toBe(before);
+    expect(JSON.parse(fs.readFileSync(settingsPath(), "utf-8")).env.KEEP_ME).toBe("yes");
+    expect(temps()).toEqual([]);
+  });
+
+  it("replaces settings.json atomically when removing cc-router settings", () => {
+    writeClaudeSettings(3456);
+    const before = fs.statSync(settingsPath()).ino;
+
+    removeClaudeSettings();
+
+    expect(fs.statSync(settingsPath()).ino).not.toBe(before);
+    expect(temps()).toEqual([]);
+  });
+
+  // File modes are not enforced on Windows; the profile ACL protects the file.
+  it.skipIf(process.platform === "win32")("keeps settings.json owner-only", () => {
+    fs.writeFileSync(settingsPath(), JSON.stringify({ env: { KEEP_ME: "yes" } }), { mode: 0o644 });
+    fs.chmodSync(settingsPath(), 0o644);
+
+    writeClaudeSettings(3456, undefined, "cc-rtr-secret");
+    expect(fs.statSync(settingsPath()).mode & 0o777).toBe(0o600);
+
+    fs.chmodSync(settingsPath(), 0o644);
+    removeClaudeSettings();
+    expect(fs.statSync(settingsPath()).mode & 0o777).toBe(0o600);
+  });
+});
