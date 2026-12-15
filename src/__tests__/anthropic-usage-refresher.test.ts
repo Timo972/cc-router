@@ -135,7 +135,7 @@ describe("fetchAnthropicUsage", () => {
 
   it("returns sanitized timeout, invalid JSON, and schema failures", async () => {
     const a = account("a");
-    const never = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((_, reject) => {
+    const never = vi.fn((_url: string | URL | Request, init?: RequestInit) => new Promise<Response>((_, reject) => {
       init?.signal?.addEventListener("abort", () => reject(new Error("secret access token leaked")));
     }));
     await expect(fetchAnthropicUsage(a, { fetch: never, timeoutMs: 1 })).resolves.toEqual({
@@ -143,7 +143,7 @@ describe("fetchAnthropicUsage", () => {
       reason: "timeout",
     });
     await expect(fetchAnthropicUsage(a, {
-      fetch: async () => ({ ok: true, status: 200, json: async () => { throw new Error("secret body"); } }) as Response,
+      fetch: async () => ({ ok: true, status: 200, json: async () => { throw new Error("secret body"); } }) as unknown as Response,
     })).resolves.toEqual({ ok: false, reason: "invalid_json" });
     await expect(fetchAnthropicUsage(a, {
       fetch: async () => ({ ok: true, status: 200, json: async () => ({ nope: "secret body" }) }) as Response,

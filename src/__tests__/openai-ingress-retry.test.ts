@@ -7,10 +7,11 @@ import type { OpenAIResponsesRequest } from "../protocol/openai-responses-types.
 import { SessionRouter } from "../proxy/session-router.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
+import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 import type { LogEntry } from "../proxy/stats.js";
 
 type ForwardOpenAI = (opts: {
-  account: OpenAIAccount;
+  account: OpenAISubscriptionAccount;
   body: OpenAIResponsesRequest;
   stream: boolean;
   signal?: AbortSignal;

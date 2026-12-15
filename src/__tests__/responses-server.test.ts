@@ -6,14 +6,15 @@ import type { AddressInfo } from "net";
 import { forwardOpenAICodexResponse, toCodexBackendRequest } from "../providers/openai/codex-transport.js";
 import { mountResponsesRoutes } from "../proxy/responses-server.js";
 import type { ResponsesRoutesOptions } from "../proxy/responses-server.js";
-import type { OpenAIResponsesRequest } from "../protocol/openai-responses-types.js";
+import type { OpenAIFunctionCallOutput, OpenAIResponsesRequest } from "../protocol/openai-responses-types.js";
 import { SessionRouter } from "../proxy/session-router.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { applyCodexRateLimits, createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
+import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 import { parseCodexRateLimits } from "../providers/openai/usage.js";
 import { stats, type LogEntry } from "../proxy/stats.js";
 
-type ForwardOpenAI = (opts: { account: OpenAIAccount; body: OpenAIResponsesRequest; stream: boolean; signal?: AbortSignal }) => Promise<Response>;
+type ForwardOpenAI = (opts: { account: OpenAISubscriptionAccount; body: OpenAIResponsesRequest; stream: boolean; signal?: AbortSignal }) => Promise<Response>;
 
 async function withServer(
   app: ReturnType<typeof express>,
@@ -314,7 +315,7 @@ describe("mountResponsesRoutes", () => {
     const toolOutput = "x".repeat(11 * 1024 * 1024);
     let forwardedOutputLength = 0;
     const forward: ForwardOpenAI = async ({ body }) => {
-      const output = body.input[0]?.content[0];
+      const output = (body.input[0] as unknown as { content: OpenAIFunctionCallOutput[] } | undefined)?.content[0];
       if (output?.type === "function_call_output") forwardedOutputLength = output.output.length;
       return new Response(JSON.stringify({ id: "resp_large" }), {
         status: 200,
@@ -1134,7 +1135,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
       const original = res.setHeader.bind(res);
       res.setHeader = ((name: string, value: unknown) => {
         if (String(name).toLowerCase() === "x-boom") throw new Error("setHeader boom");
-        return original(name, value);
+        return original(name, value as string | number | readonly string[]);
       }) as typeof res.setHeader;
       next();
     });
@@ -1491,7 +1492,7 @@ describe("mountResponsesRoutes sticky routing", () => {
   it("pins a session to one account across turns while a second session uses the idle account", async () => {
     const accounts = [makeRuntimeAccount("openai-a"), makeRuntimeAccount("openai-b")];
     const seen: string[] = [];
-    const forwardOpenAI = vi.fn(async (opts: { account: OpenAIAccount }) => {
+    const forwardOpenAI = vi.fn(async (opts: { account: OpenAISubscriptionAccount }) => {
       seen.push(opts.account.id);
       return sseResponse();
     });
@@ -1528,7 +1529,7 @@ describe("mountResponsesRoutes sticky routing", () => {
   it("absorbs a 429 by failing over within the request, cools the account, and keeps the rebind", async () => {
     const accounts = [makeRuntimeAccount("openai-a"), makeRuntimeAccount("openai-b")];
     const seen: string[] = [];
-    const forwardOpenAI = vi.fn(async (opts: { account: OpenAIAccount }) => {
+    const forwardOpenAI = vi.fn(async (opts: { account: OpenAISubscriptionAccount }) => {
       seen.push(opts.account.id);
       if (seen.length === 1) {
         return new Response("upstream-429", {
