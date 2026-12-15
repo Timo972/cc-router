@@ -10,16 +10,27 @@ interface OpenAIStreamEventItem {
   arguments?: string;
 }
 
+interface OpenAIStreamError {
+  type?: string;
+  code?: string;
+  message?: string;
+}
+
 interface OpenAIStreamEvent {
   type?: string;
   delta?: string;
   output_index?: number;
   arguments?: string;
   item?: OpenAIStreamEventItem;
+  /** Top-level `code`/`message` of a Responses `error` event. */
+  code?: string;
+  message?: string;
+  error?: OpenAIStreamError;
   response?: {
     id?: string;
     model?: string;
     incomplete_details?: { reason?: string };
+    error?: OpenAIStreamError;
     usage?: {
       input_tokens?: number;
       output_tokens?: number;
@@ -29,6 +40,24 @@ interface OpenAIStreamEvent {
 
 
 type AnthropicStreamEvent = Record<string, unknown>;
+
+/** Anthropic error `type` that best fits an upstream Responses failure code. */
+function anthropicErrorTypeForCode(code: unknown): string {
+  if (typeof code !== "string") return "api_error";
+  if (/rate_limit|usage_limit|quota/i.test(code)) return "rate_limit_error";
+  if (/overload|slow_down/i.test(code)) return "overloaded_error";
+  return "api_error";
+}
+
+function anthropicErrorEvent(code: unknown, message: unknown, fallback: string): AnthropicStreamEvent {
+  return {
+    type: "error",
+    error: {
+      type: anthropicErrorTypeForCode(code),
+      message: typeof message === "string" && message ? message : fallback,
+    },
+  };
+}
 
 export interface OpenAIStreamToAnthropicNormalizer {
   convert(event: OpenAIStreamEvent): AnthropicStreamEvent[];
@@ -95,6 +124,23 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
             },
           },
         ];
+      }
+
+      // An upstream failure has to reach the client as an Anthropic `error`
+      // event: emitting nothing just stops the stream, and the client cannot
+      // tell an overloaded backend from a dropped connection.
+      if (event.type === "response.failed") {
+        reset();
+        const failure = event.response?.error;
+        return [anthropicErrorEvent(failure?.code, failure?.message, "Response failed")];
+      }
+      if (event.type === "error") {
+        reset();
+        return [anthropicErrorEvent(
+          event.error?.code ?? event.error?.type ?? event.code,
+          event.error?.message ?? event.message,
+          "Upstream error event",
+        )];
       }
 
       if (event.type === "response.output_item.added") {
