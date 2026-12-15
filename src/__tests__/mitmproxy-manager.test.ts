@@ -317,6 +317,31 @@ describe("CA certificate trust", () => {
       { cmd: "sudo", args: ["update-ca-certificates"] },
     ]);
   });
+
+  it("describes what trusting the CA asks of the user on each platform", () => {
+    state.platform = "windows";
+    expect(manager.caTrustPrivilegeNote()).toMatch(/no admin rights/);
+    state.platform = "macos";
+    expect(manager.caTrustPrivilegeNote()).toMatch(/admin password/);
+    state.platform = "linux";
+    expect(manager.caTrustPrivilegeNote()).toMatch(/admin password/);
+  });
+
+  it("prints the same manual install command that installCaCert runs", () => {
+    state.platform = "windows";
+    expect(manager.manualCaInstallCommand()).toEqual([
+      'certutil -user -addstore root "%USERPROFILE%\\.mitmproxy\\mitmproxy-ca-cert.pem"',
+    ]);
+    state.platform = "macos";
+    expect(manager.manualCaInstallCommand().join(" ")).toContain(
+      "sudo security add-trusted-cert -d -r trustRoot",
+    );
+    state.platform = "linux";
+    expect(manager.manualCaInstallCommand()).toEqual([
+      "sudo cp ~/.mitmproxy/mitmproxy-ca-cert.pem /usr/local/share/ca-certificates/mitmproxy.crt",
+      "sudo update-ca-certificates",
+    ]);
+  });
 });
 
 /** A real Python 3 on PATH, or null (the addon tests are skipped then). */

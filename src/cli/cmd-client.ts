@@ -22,6 +22,8 @@ import {
   uninstallInterceptorService,
   isInterceptorServiceInstalled,
   removeCaCert,
+  caTrustPrivilegeNote,
+  manualCaInstallCommand,
 } from "../interceptor/mitmproxy-manager.js";
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -267,17 +269,17 @@ export function registerClient(program: Command): void {
 
         // Full teardown is the right moment to offer removing the system-wide
         // root CA. It's left in place by default because reconnecting reuses it
-        // and reinstalling needs sudo again — but a permanently trusted CA whose
-        // private key lives in ~/.mitmproxy is a real leftover if you're done.
+        // and reinstalling asks for confirmation again. But a permanently trusted
+        // CA whose private key lives in ~/.mitmproxy is a real leftover if you're done.
         const removeCa = await confirm({
-          message: "Also remove the mitmproxy root CA from your system trust store? (needs sudo/admin — recommended if you won't reconnect)",
+          message: `Also remove the mitmproxy root CA from your trust store? (${caTrustPrivilegeNote()}; recommended if you won't reconnect)`,
           default: false,
         });
         if (removeCa) {
           const ok = await removeCaCert();
           console.log(ok
             ? chalk.green("✓ mitmproxy root CA removed from the trust store")
-            : chalk.yellow("⚠ Could not remove the CA automatically — remove 'mitmproxy' from your OS trust store manually"));
+            : chalk.yellow("⚠ Could not remove the CA automatically. Remove 'mitmproxy' from your OS trust store manually."));
         } else {
           console.log(chalk.gray("  Left the mitmproxy CA in your trust store (reused on reconnect)."));
         }
@@ -631,21 +633,19 @@ async function setupDesktopInterception(target: string, secret?: string): Promis
     console.log(chalk.green("✓ CA certificate already present"));
   }
 
-  // 3. Install CA cert (requires sudo)
+  // 3. Trust the CA cert (sudo on macOS/Linux, a confirmation on Windows)
   console.log();
   console.log(chalk.yellow("The mitmproxy CA certificate must be trusted by your OS so that"));
-  console.log(chalk.yellow("Claude Desktop accepts the local interceptor. This requires sudo."));
-  const installCa = await confirm({ message: "Install CA certificate now? (asks for admin password)", default: true });
+  console.log(chalk.yellow("Claude Desktop accepts the local interceptor."));
+  const installCa = await confirm({ message: `Install CA certificate now? (${caTrustPrivilegeNote()})`, default: true });
   if (installCa) {
     const ok = await installCaCert();
     if (ok) {
-      console.log(chalk.green("✓ CA certificate installed in system trust store"));
+      console.log(chalk.green("✓ CA certificate installed in the trust store"));
     } else {
       console.log(chalk.red("✗ CA certificate install failed."));
       console.log(chalk.gray("  Install manually later with:"));
-      console.log(chalk.gray("    sudo security add-trusted-cert -d -r trustRoot \\"));
-      console.log(chalk.gray("      -k /Library/Keychains/System.keychain \\"));
-      console.log(chalk.gray("      ~/.mitmproxy/mitmproxy-ca-cert.pem"));
+      for (const line of manualCaInstallCommand()) console.log(chalk.gray(`    ${line}`));
     }
   }
 

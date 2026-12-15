@@ -150,4 +150,10 @@ it("server mode skips the Host check, keeps the cross-site check, and never forw
   expect(upstreamHeaders[1]!.authorization).toBe("Basic dXNlcjpwYXNz");
   expect(upstreamHeaders[1]!["x-api-key"]).toBeUndefined();
   expect(JSON.stringify(upstreamHeaders)).not.toContain(secret);
+
+  // cc-router's own namespace never falls through to the upstream.
+  const unknown = await send(port, "/cc-router/no-such-route", { host: `localhost:${port}`, ...bearer });
+  expect(unknown.status).toBe(404);
+  expect((await send(port, "/CC-Router/No-Such-Route", { host: `localhost:${port}`, ...bearer })).status).toBe(404);
+  expect(upstreamHeaders).toHaveLength(2);
 }, 30_000);

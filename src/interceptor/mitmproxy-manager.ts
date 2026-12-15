@@ -177,6 +177,29 @@ export async function generateCaCert(): Promise<void> {
   });
 }
 
+/** What trusting the CA asks of the user on this platform, for prompts. */
+export function caTrustPrivilegeNote(): string {
+  return isWindows()
+    ? "Windows asks you to confirm the certificate; no admin rights needed"
+    : "asks for your admin password";
+}
+
+/** The commands installCaCert runs, for printing when it fails. */
+export function manualCaInstallCommand(): string[] {
+  if (isWindows()) return ['certutil -user -addstore root "%USERPROFILE%\\.mitmproxy\\mitmproxy-ca-cert.pem"'];
+  if (isMacos()) {
+    return [
+      "sudo security add-trusted-cert -d -r trustRoot \\",
+      "  -k /Library/Keychains/System.keychain \\",
+      "  ~/.mitmproxy/mitmproxy-ca-cert.pem",
+    ];
+  }
+  return [
+    "sudo cp ~/.mitmproxy/mitmproxy-ca-cert.pem /usr/local/share/ca-certificates/mitmproxy.crt",
+    "sudo update-ca-certificates",
+  ];
+}
+
 /**
  * Install the mitmproxy CA certificate into the OS trust store.
  * macOS (System keychain) and Linux (/usr/local/share/ca-certificates) trust it

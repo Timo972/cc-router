@@ -1950,7 +1950,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     next();
   }, proxy);
 
-  // ─── Catch-all — forward everything else (LiteLLM UI, /v1/models, etc.) ──
+  // /cc-router/* is cc-router's own namespace: a path no route above handled
+  // is a 404 here, never a request for the upstream.
+  app.all(/^\/cc-router(\/|$)/i, (_req, res) => {
+    res.status(404).json({ error: "Not found" });
+  });
+
+  // ─── Catch-all: forward everything else (LiteLLM UI, /v1/models, etc.) ──
   // The proxy secret authenticates the client to cc-router only; it must never
   // reach api.anthropic.com or LiteLLM with a request forwarded unchanged.
   app.use("/", createProxyMiddleware<Request, ServerResponse>({
