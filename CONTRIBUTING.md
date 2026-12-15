@@ -11,22 +11,28 @@ Open an issue using the [feature request template](.github/ISSUE_TEMPLATE/featur
 
 ## Development setup
 
+You need Node.js 22 or newer and pnpm 11. The repository pins pnpm in
+`package.json` (`packageManager`) and commits `pnpm-lock.yaml`; build scripts of
+dependencies are allowed or blocked in `pnpm-workspace.yaml` (`allowBuilds`).
+Use pnpm rather than npm so the lockfile and that allowlist apply. To get pnpm,
+run `corepack enable` where Corepack is available, or `npm install -g pnpm@11`.
+
 ```bash
 git clone https://github.com/Timo972/cc-router.git
 cd cc-router
-npm install
+pnpm install
 
 # Run in dev mode (tsx, no build step)
-npm run dev -- --help
+pnpm dev --help
 
 # Build
-npm run build
+pnpm run build
 
 # Type-check only (no emit)
-npm run lint
+pnpm run lint
 
 # Tests
-npm test
+pnpm test
 ```
 
 ## Code conventions
@@ -41,15 +47,39 @@ npm test
 
 1. Fork, create a branch (`fix/token-refresh-lock`, `feat/windows-service`)
 2. Make your changes with tests where applicable
-3. `npm run build && npm test` must pass
+3. `pnpm run lint`, `pnpm run build` and `pnpm test` must pass. CI runs them on
+   Linux, macOS and Windows with Node 22, 24 and 26.
 4. Open a PR against `main` using the PR template
 5. One approving review required before merge
 
 ## Releasing (maintainers)
 
-```bash
-# Bump version in package.json, then:
-git tag v0.2.0
-git push origin v0.2.0
-# GitHub Actions will build, test and publish to npm automatically
-```
+Releases are tag-driven. Pushing a `v*` tag runs
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which builds
+exactly that tag and publishes it to npm.
+
+1. On `main`, move the entries under `[Unreleased]` in `CHANGELOG.md` into a
+   section for the new version, and set the same version in `package.json`.
+2. Tag that commit and push the tag:
+
+   ```bash
+   git tag v0.14.0
+   git push origin v0.14.0
+   ```
+
+The workflow then:
+
+- checks that the tag points at the checked-out commit
+- sets `package.json` to the tag's version for the build. The tag is the source
+  of truth, so a forgotten bump cannot block a release, but keep `main` in sync.
+- picks the npm dist-tag from the version: `0.14.0` is published as `latest`,
+  `0.14.0-rc.1` as `rc`, so a prerelease never becomes the default install
+- runs `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm lint` and
+  `pnpm test`
+- publishes with `pnpm publish` through npm Trusted Publishing (OIDC). There is
+  no npm token in the repository.
+
+If a run fails before it reaches npm, publish the existing tag again from the
+Actions tab: **Release** → **Run workflow**, with the tag (for example
+`v0.14.0`) as input. Publishes run one at a time, so two tags never race for a
+dist-tag.
