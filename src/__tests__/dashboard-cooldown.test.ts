@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getCurrentVersion } from "../utils/self-update.js";
-import { activeCooldownUntilMs } from "../ui/Dashboard.js";
+import { accountCooldownUntilMs } from "../ui/Dashboard.js";
 import { renderDashboard } from "./helpers/dashboard-harness.js";
 
 vi.mock("../utils/cli-routing.js", () => ({
@@ -103,32 +103,35 @@ const ANSI = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
 const lines = (frame: string) => frame.replace(ANSI, "").split("\n");
 const rowOf = (frame: string, id: string) => lines(frame).find(line => line.includes(` ${id} `)) ?? "";
 
-describe("activeCooldownUntilMs", () => {
+describe("accountCooldownUntilMs", () => {
   const now = 1_000_000;
-  it("prefers an active global cooldown, which blocks every model", () => {
-    expect(activeCooldownUntilMs({
+  it("is the active global cooldown, which blocks every model", () => {
+    const account = {
       globalCooldownUntilMs: now + 50,
       modelCooldowns: [{ modelFamily: "fable", untilMs: now + 10 }],
-    }, now)).toBe(now + 50);
+    };
+    expect(accountCooldownUntilMs(account, now)).toBe(now + 50);
   });
 
-  it("falls back to the soonest active model or bucket cooldown", () => {
-    expect(activeCooldownUntilMs({
+  it("ignores model and bucket cooldowns: the account still serves other models", () => {
+    const modelCooling = {
       globalCooldownUntilMs: now - 1,
       modelCooldowns: [{ modelFamily: "fable", untilMs: now + 30 }, { modelFamily: "opus", untilMs: now + 20 }],
-    }, now)).toBe(now + 20);
-    expect(activeCooldownUntilMs({
+    };
+    const bucketCooling = {
+      globalCooldownUntilMs: 0,
       codexRateLimits: {
         status: "ok", plan: "", lastUpdated: 1,
         buckets: [{ limitId: "codex_other", label: "other", cooldownUntilMs: now + 40 }],
       },
-    }, now)).toBe(now + 40);
+    };
+    expect(accountCooldownUntilMs(modelCooling, now)).toBeUndefined();
+    expect(accountCooldownUntilMs(bucketCooling, now)).toBeUndefined();
   });
 
   it("is undefined when nothing is cooling", () => {
-    expect(activeCooldownUntilMs({ globalCooldownUntilMs: now - 1, modelCooldowns: [{ modelFamily: "fable", untilMs: now }] }, now))
-      .toBeUndefined();
-    expect(activeCooldownUntilMs({}, now)).toBeUndefined();
+    expect(accountCooldownUntilMs({ globalCooldownUntilMs: now }, now)).toBeUndefined();
+    expect(accountCooldownUntilMs({}, now)).toBeUndefined();
   });
 });
 
@@ -148,16 +151,27 @@ describe("dashboard cooldown and capacity rows", () => {
     } finally { await dash.cleanup(); }
   });
 
-  it("counts a requested-model cooldown too", async () => {
+  it("keeps the 5h reset and the healthy dot for a requested-model cooldown", async () => {
+    // A spent weekly Opus limit cools only Opus, often for days; the account
+    // still serves Sonnet, so its row must not read as waiting for that.
+    const fiveHourReset = Math.floor(Date.now() / 1000) + 2 * 3_600;
     const payload = health([
-      claudeAccount("model-cool", { modelCooldowns: [{ modelFamily: "fable", untilMs: Date.now() + 9 * MINUTE }] }),
+      claudeAccount("model-cool", {
+        modelCooldowns: [{ modelFamily: "opus", untilMs: Date.now() + 3 * 86_400_000 + 4 * 3_600_000 }],
+        rateLimits: { ...claudeAccount("x").rateLimits, fiveHourReset },
+      }),
     ]);
     const dash = renderDashboard(payload, {}, { rows: 60, columns: 220 });
     try {
       await dash.waitUntil(() => expect(dash.lastFrame()).toContain("model-cool"));
       const row = rowOf(dash.lastFrame(), "model-cool");
-      expect(row).toMatch(/^ ◌ model-cool/);
-      expect(row).toMatch(/↻[89]m/);
+      expect(row).toMatch(/^ ● model-cool/);
+      expect(row).toMatch(/↻(1h5\dm|2h0m)/);
+      expect(row).not.toMatch(/↻3d/);
+
+      // The cooldown is listed under the selected account instead.
+      await dash.press("\t");
+      await dash.waitUntil(() => expect(dash.lastFrame()).toMatch(/cooldown opus · requested-model cooldown ↻3d[34]h/));
     } finally { await dash.cleanup(); }
   });
 
@@ -200,7 +214,8 @@ describe("dashboard cooldown and capacity rows", () => {
     const dash = renderDashboard(payload, {}, { rows: 60, columns: 220 });
     try {
       await dash.waitUntil(() => expect(dash.lastFrame()).toContain("gpt-1"));
-      expect(rowOf(dash.lastFrame(), "gpt-1")).toMatch(/^ ◌ gpt-1/);
+      // A named bucket cools only its models: the dot stays healthy.
+      expect(rowOf(dash.lastFrame(), "gpt-1")).toMatch(/^ ● gpt-1/);
       await dash.press("\t");
       await dash.waitUntil(() => expect(dash.lastFrame()).toMatch(/gpt-mini · bucket cooldown ↻1[45]m/));
     } finally { await dash.cleanup(); }

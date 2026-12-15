@@ -44,7 +44,7 @@ data; Grok rows are an overview only.
 
 | Column | Meaning |
 |---|---|
-| status dot | `●` green healthy · `●` red unhealthy · `◌` yellow busy or cooling down (see below) · `⊘` red rate-limited · `⊘` grey disabled (row dimmed) |
+| status dot | `●` green healthy · `●` red unhealthy · `◌` yellow busy or in an account-wide cooldown (see below) · `⊘` red rate-limited · `⊘` grey disabled (row dimmed) |
 | `req` | Requests served by this account |
 | `s·n` | Bound sessions, and — when any are in flight — `sessions·in-flight` |
 | `5h` / `7d` | Utilisation of the 5-hour and 7-day windows |
@@ -61,9 +61,12 @@ one per model-scoped allowance (Claude) or named usage bucket (ChatGPT) with its
 utilisation and reset time, paid-extra state, whether the usage snapshot is
 fresh, stale or unavailable, and any global, requested-model or bucket cooldown
 with the time it ends. **A stale row is shown as unknown rather than as
-authoritative available capacity.** Every account the router is skipping for a
-cooldown, selected or not, has a yellow `◌` dot, and its `↻5h` cell shows the
-time left on that cooldown in yellow instead of the 5-hour reset. A group
+authoritative available capacity.** An account in a global cooldown, which the
+router skips for every model, has a yellow `◌` dot, selected or not, and its
+`↻5h` cell shows the time left on that cooldown in yellow instead of the 5-hour
+reset. A requested-model or bucket cooldown can last days while the account
+still serves other models, so it leaves the dot and the 5-hour reset alone and
+shows only in the selected account's rows. A group
 header that counts accounts with a full 7-day window also says when the first
 of them resets, e.g. `2 7d full · next ↻1d4h`.
 
