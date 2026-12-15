@@ -1542,8 +1542,19 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     const existing = pool.findById(id);
     const openAIExisting = openAIAccounts.find(account => account.id === id);
     if (!existing && !openAIExisting) {
-      const removedXai = removeAccountRecordById(id);
-      if (removedXai?.provider === "xai_subscription") {
+      // xAI accounts are not held in memory, so they are removed from the file
+      // this server was started with. Only an xAI record: any other record
+      // with this id there is not an account this server runs.
+      let removedXai: AccountRecord | null;
+      try {
+        removedXai = removeAccountRecordById(id, accountsFile, "xai_subscription");
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        logError("accounts", 0, `Failed to persist accounts.json: ${message}`);
+        res.status(500).json({ error: `Failed to persist accounts.json: ${message}` });
+        return;
+      }
+      if (removedXai) {
         res.json({ deleted: id, remaining: pool.getAll().length + openAIAccounts.length });
         return;
       }
