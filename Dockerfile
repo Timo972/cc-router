@@ -29,9 +29,9 @@ COPY --from=builder /app/dist ./dist
 
 # Drop root: the node:alpine base already ships an unprivileged `node` user (uid
 # 1000). Any RCE in the process is then non-root with no write access outside
-# the app dir. NOTE (Linux hosts): the mounted accounts.json must be
+# the app dir. NOTE (Linux hosts): the mounted ~/.cc-router directory must be
 # readable/writable by uid 1000, or set `user:` in docker-compose to match the
-# host owner — otherwise token-refresh writes will fail.
+# host owner. Otherwise token-refresh writes will fail.
 RUN chown -R node:node /app
 USER node
 
@@ -40,4 +40,6 @@ EXPOSE 3456
 # accounts.json is expected to be mounted at runtime via docker-compose volume
 # The container will exit with a clear error if it's not present
 ENTRYPOINT ["node", "dist/cli/index.js"]
-CMD ["start"]
+# Foreground: without it `start` asks for run preferences, or hands off to a
+# background daemon and exits, and either one stops the container.
+CMD ["start", "--foreground"]
