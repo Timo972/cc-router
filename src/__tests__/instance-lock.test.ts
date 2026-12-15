@@ -55,7 +55,7 @@ describe("instance lock", () => {
     const result = await acquireInstanceLock(accountsFile, 3456, deps({ isAlive: pid => pid === 2000, isCcRouter }));
 
     expect(result).toEqual({ acquired: false, holder: { pid: 2000, port: 4100, startedAt: "2026-12-15T09:00:00.000Z" } });
-    expect(isCcRouter).toHaveBeenCalledWith(2000, 4100);
+    expect(isCcRouter).toHaveBeenCalledWith(2000);
     // The holder's lock is left alone.
     expect(readInstanceRecord(instanceLockPath(accountsFile))?.pid).toBe(2000);
   });

@@ -143,8 +143,8 @@ export interface StopDeps {
   readPidRecord: () => PidRecord | null;
   removePid: () => void;
   isAlive: (pid: number) => boolean;
-  /** Is `pid` really cc-router (health on `port`, or its command line)? */
-  isCcRouter: (pid: number, port: number) => Promise<boolean>;
+  /** Is `pid` a cc-router proxy, by its command line? */
+  isCcRouter: (pid: number) => Promise<boolean>;
   /** POST /cc-router/shutdown; the PID the proxy named, or null. */
   requestShutdown: (port: number) => Promise<{ pid: number } | null>;
   kill: (pid: number, signal: NodeJS.Signals) => void;
@@ -158,7 +158,7 @@ const defaultStopDeps = (): StopDeps => ({
   readPidRecord: () => readPidRecord(),
   removePid,
   isAlive: isProcessAlive,
-  isCcRouter: (pid, port) => isCcRouterProcess(pid, port),
+  isCcRouter: pid => isCcRouterProcess(pid),
   requestShutdown: port => requestShutdown(port, readConfig().proxySecret),
   kill: (pid, signal) => process.kill(pid, signal),
   killByPort,
@@ -184,7 +184,7 @@ export async function stopDaemon(port = PROXY_PORT, deps: StopDeps = defaultStop
   let pid: number | null = null;
   const record = deps.readPidRecord();
   if (record !== null) {
-    if (deps.isAlive(record.pid) && await deps.isCcRouter(record.pid, record.port ?? port)) {
+    if (deps.isAlive(record.pid) && await deps.isCcRouter(record.pid)) {
       pid = record.pid;
     } else {
       deps.removePid(); // dead, or a recycled PID: never signal it
@@ -199,7 +199,14 @@ export async function stopDaemon(port = PROXY_PORT, deps: StopDeps = defaultStop
       if (left !== null && (left.pid === ack.pid || !deps.isAlive(left.pid))) deps.removePid();
       return true;
     }
-    pid = ack.pid; // it named itself, so it is safe to signal
+    // Accepted but still there. The reply names a PID, but only its command
+    // line proves what that number is here: a proxy in a container names its
+    // own PID 1, which on the host is init.
+    if (ack.pid === pid || await deps.isCcRouter(ack.pid)) {
+      pid = ack.pid;
+    } else {
+      deps.warn(`  ⚠ The proxy named PID ${ack.pid}, which is not a cc-router process on this machine; not signalling it.`);
+    }
   }
 
   if (pid === null) {

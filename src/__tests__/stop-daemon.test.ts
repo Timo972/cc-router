@@ -72,10 +72,22 @@ describe("stopDaemon", () => {
   });
 
   it("signals the PID the proxy named when it accepted but did not exit in time", async () => {
-    const w = world({ alive: [5151], ack: { pid: 5151 }, exitsAfterPolls: 10_000 });
+    const w = world({ alive: [5151], ccRouter: [5151], ack: { pid: 5151 }, exitsAfterPolls: 10_000 });
 
     expect(await stopDaemon(3456, w.deps)).toBe(true);
+    expect(w.deps.isCcRouter).toHaveBeenCalledWith(5151);
     expect(w.signals[0]).toEqual({ pid: 5151, signal: "SIGTERM" });
+  });
+
+  it("never signals a PID the proxy named that is not cc-router on this machine", async () => {
+    // A proxy in a container (host networking) names its own PID 1, which on
+    // the host is init. The reply is not proof of anything about that number.
+    const w = world({ alive: [1], ack: { pid: 1 }, exitsAfterPolls: 10_000 });
+
+    await stopDaemon(3456, w.deps);
+
+    expect(w.deps.isCcRouter).toHaveBeenCalledWith(1);
+    expect(w.signals).toEqual([]);
   });
 
   it("falls back to SIGTERM for a verified PID when the route is unavailable (older proxy)", async () => {
@@ -95,7 +107,7 @@ describe("stopDaemon", () => {
 
     expect(w.signals).toEqual([]);
     expect(w.deps.removePid).toHaveBeenCalled();
-    expect(w.deps.isCcRouter).toHaveBeenCalledWith(4242, 4100);
+    expect(w.deps.isCcRouter).toHaveBeenCalledWith(4242);
     expect(w.deps.killByPort).toHaveBeenCalledWith(4100);
   });
 

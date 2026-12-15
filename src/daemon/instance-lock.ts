@@ -36,8 +36,8 @@ export interface InstanceLockDeps {
   pid: number;
   now: () => Date;
   isAlive: (pid: number) => boolean;
-  /** Does `pid` answer health on `port`, or is its command line cc-router? */
-  isCcRouter: (pid: number, port: number) => Promise<boolean>;
+  /** Is `pid` a cc-router proxy, by its command line? */
+  isCcRouter: (pid: number) => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
 }
 
@@ -45,7 +45,7 @@ const defaultDeps = (): InstanceLockDeps => ({
   pid: process.pid,
   now: () => new Date(),
   isAlive: isProcessAlive,
-  isCcRouter: (pid, port) => isCcRouterProcess(pid, port),
+  isCcRouter: pid => isCcRouterProcess(pid),
   sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
 });
 
@@ -90,7 +90,7 @@ export async function findRunningInstance(
 ): Promise<InstanceRecord | null> {
   const holder = readInstanceRecord(instanceLockPath(accountsFile));
   if (holder === null || holder.pid === deps.pid || !deps.isAlive(holder.pid)) return null;
-  return await deps.isCcRouter(holder.pid, holder.port) ? holder : null;
+  return await deps.isCcRouter(holder.pid) ? holder : null;
 }
 
 /** How often a contested lock is re-examined before giving up. */
@@ -134,7 +134,7 @@ export async function acquireInstanceLock(
     // Our own PID in the lock is a leftover of an earlier run that had the
     // same PID (PID 1 in a restarted container): it cannot be alive.
     if (holder !== null && holder.pid !== deps.pid && deps.isAlive(holder.pid)
-      && await deps.isCcRouter(holder.pid, holder.port)) {
+      && await deps.isCcRouter(holder.pid)) {
       return { acquired: false, holder };
     }
 
