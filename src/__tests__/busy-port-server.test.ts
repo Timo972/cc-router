@@ -57,7 +57,9 @@ describe("busy port", () => {
 
     expect(code).toBe(1);
     expect(output).toContain("Port <port> is already in use");
-    expect(output).toContain(`PID ${process.pid}`); // this test holds the port
+    // The holder PID is a hint with a 1 s budget (startup-conflict tests cover
+    // it); a loaded machine may run out of it. If it is named, it is this test.
+    expect(output).toMatch(new RegExp(`already in use( by PID ${process.pid})? \\(EADDRINUSE\\)`));
     expect(output).toContain("cc-router stop");
     expect(output).not.toMatch(/^\s+at /m);
   }, 30_000);
