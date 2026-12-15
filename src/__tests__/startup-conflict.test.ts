@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeInstanceConflict, describePortInUse, startupConflictExitCode } from "../daemon/startup-conflict.js";
+import { describeInstanceConflict, describePortInUse, portHoldersWithin, startupConflictExitCode } from "../daemon/startup-conflict.js";
 
 describe("startupConflictExitCode", () => {
   it("fails a start from a terminal or script, so `cc-router start && claude` stops", () => {
@@ -40,5 +40,18 @@ describe("describeInstanceConflict", () => {
     expect(text).toContain("port 4100");
     expect(text).toContain("PID 4242");
     expect(text).toContain("cc-router stop");
+  });
+});
+
+describe("portHoldersWithin", () => {
+  it("returns the listing when it is quick", async () => {
+    await expect(portHoldersWithin(Promise.resolve([4242]), 500)).resolves.toEqual([4242]);
+  });
+
+  it("gives up on a slow or failing listing, so a busy port still exits promptly", async () => {
+    const started = Date.now();
+    await expect(portHoldersWithin(new Promise<number[]>(() => {}), 50)).resolves.toEqual([]);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    await expect(portHoldersWithin(Promise.reject(new Error("netstat missing")), 500)).resolves.toEqual([]);
   });
 });

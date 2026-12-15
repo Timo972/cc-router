@@ -41,3 +41,24 @@ export function describePortInUse(port: number, pids: number[]): string[] {
     "  Use --port <port> to pick another one, or run: cc-router stop",
   ];
 }
+
+/** How long a busy-port start may spend naming the listener before it exits. */
+export const PORT_HOLDER_LOOKUP_MS = 1_000;
+
+/**
+ * The listener PIDs for the busy-port message, or none if listing them fails
+ * or takes longer than `ms`. The PID is only a hint: a slow `netstat` must
+ * not hold up the exit a service manager is waiting for.
+ */
+export async function portHoldersWithin(
+  listing: Promise<number[]>,
+  ms: number = PORT_HOLDER_LOOKUP_MS,
+): Promise<number[]> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<number[]>(resolve => { timer = setTimeout(resolve, ms, []); });
+  try {
+    return await Promise.race([listing.catch(() => []), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
