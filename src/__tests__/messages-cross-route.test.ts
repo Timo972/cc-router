@@ -877,6 +877,83 @@ describe("mountMessagesCrossProviderRoute crash safety (F1)", () => {
     expect(activity.some(entry => entry.type === "error" && entry.statusCode === 502)).toBe(true);
   });
 
+  it("translates a pasted screenshot and Claude thinking history for an OpenAI model", async () => {
+    const forwardedBodies: OpenAIResponsesRequest[] = [];
+    const forward: ForwardOpenAI = async ({ body }) => {
+      forwardedBodies.push(body);
+      return crossSseResponse();
+    };
+    const { app } = mountWithPool([makeRuntimeAccount("openai-victor")], forward);
+
+    await withServer(app, async baseUrl => {
+      const res = await postMessages(baseUrl, {
+        model: "gpt-5",
+        messages: [
+          { role: "user", content: "hi" },
+          { role: "assistant", content: [{ type: "thinking", thinking: "hm", signature: "sig" }, { type: "text", text: "Hello." }] },
+          {
+            role: "user",
+            content: [
+              { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } },
+              { type: "text", text: "What is this?" },
+            ],
+          },
+        ],
+      });
+
+      expect(res.status).toBe(200);
+      await res.text();
+    });
+
+    expect(forwardedBodies[0]?.input.at(-1)).toEqual({
+      role: "user",
+      content: [
+        { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" },
+        { type: "input_text", text: "What is this?" },
+      ],
+    });
+  });
+
+  it("answers an untranslatable OpenAI-routed request with an Anthropic 400", async () => {
+    const forward = vi.fn<ForwardOpenAI>();
+    const { app } = mountWithPool([makeRuntimeAccount("openai-victor")], forward);
+
+    await withServer(app, async baseUrl => {
+      const res = await postMessages(baseUrl, { messages: [{ role: "user", content: 42 }] });
+
+      expect(res.status).toBe(400);
+      expect(await res.json()).toEqual({
+        type: "error",
+        error: {
+          type: "invalid_request_error",
+          message: "Each message content must be a string or an array of content blocks",
+        },
+      });
+    });
+
+    expect(forward).not.toHaveBeenCalled();
+  });
+
+  it("answers an unexpected handler failure with an Anthropic 500 instead of crashing", async () => {
+    const forward = vi.fn<ForwardOpenAI>();
+    const { app } = mountWithPool([makeRuntimeAccount("openai-victor")], forward, {
+      now: () => { throw new Error("clock exploded at C:\\secret\\path.ts"); },
+    });
+
+    await withServer(app, async baseUrl => {
+      const res = await postMessages(baseUrl, {});
+
+      expect(res.status).toBe(500);
+      expect(res.headers.get("content-type")).toContain("application/json");
+      const text = await res.text();
+      expect(JSON.parse(text)).toEqual({
+        type: "error",
+        error: { type: "api_error", message: "Internal proxy error" },
+      });
+      expect(text).not.toContain("secret");
+    });
+  });
+
   it("turns an upstream response.failed on a 200 SSE stream into a 502, not an empty success", async () => {
     const forward: ForwardOpenAI = async () => new Response(
       "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\"}}\n\n"

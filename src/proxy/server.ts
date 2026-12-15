@@ -62,6 +62,7 @@ import type { CodexLimitBucket, CodexRateWindow } from "../providers/openai/usag
 import { mountResponsesRoutes } from "./responses-server.js";
 import { mountMessagesCrossProviderRoute } from "./messages-cross-route.js";
 import { mountModelsRoute } from "./models-server.js";
+import { installProcessGuards } from "./process-guards.js";
 import type { ModelRoutingConfig } from "../protocol/model-ref.js";
 import chalk from "chalk";
 import { SessionRouter } from "./session-router.js";
@@ -653,6 +654,7 @@ export function createOpenAIPersister(
 }
 
 export async function startServer(opts: ServerOptions = {}): Promise<void> {
+  installProcessGuards();
   // Best effort and non-throwing: a telemetry runtime that cannot start just
   // leaves every later facade call inert.
   startTelemetryRuntime({ tracing: true, runtimeMode: runtimeMode() });
