@@ -40,6 +40,7 @@ import { loadGrokHealthSnapshots, type GrokAccountSnapshot } from "../providers/
 import { writePid, removePid, managesPidFile } from "../daemon/pid.js";
 import { acquireInstanceLock } from "../daemon/instance-lock.js";
 import { describeInstanceConflict, startupConflictExitCode } from "../daemon/startup-conflict.js";
+import { registerShutdownRoute, shutdownSignals } from "../daemon/shutdown.js";
 import type { Account, AccountRateLimits, AccountRecord } from "./types.js";
 import { isTokenOnly } from "./types.js";
 import { applyOpenAIAccountPatch, validateAccountPatchBody } from "./account-patch.js";
@@ -1958,6 +1959,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     next();
   }, proxy);
 
+  // ─── Local shutdown for `cc-router stop` (loopback only, behind the secret) ─
+  registerShutdownRoute(app, () => { void shutdown(); });
+
   // ─── Catch-all — forward everything else (LiteLLM UI, /v1/models, etc.) ──
   app.use("/", createProxyMiddleware<Request, ServerResponse>({
     target,
@@ -2117,8 +2121,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     for (const s of extraServers) s.close();
   });
 
-  process.on("SIGTERM", () => { void shutdown(); });
-  process.on("SIGINT", () => { void shutdown(); });
+  for (const signal of shutdownSignals()) process.on(signal, () => { void shutdown(); });
 
   {
     // Write PID and port for daemon/service process management

@@ -1,6 +1,7 @@
-// Child-process fixture for the one-proxy-per-accounts-file lock: temporary
-// HOME and fake credentials. Loopback requests (the lock's health probe) are
-// real; anything upstream fails fast instead of leaving the machine.
+// Child-process fixture for proxy lifecycle tests (instance lock, shutdown
+// route): temporary HOME and fake credentials. Loopback requests (the lock's
+// health probe) are real; anything upstream fails fast instead of leaving the
+// machine.
 import express from "express";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";

@@ -1,0 +1,120 @@
+import { describe, expect, it, vi } from "vitest";
+import { stopDaemon, type StopDeps } from "../daemon/launcher.js";
+import type { PidRecord } from "../daemon/pid.js";
+
+/**
+ * A fake process table. `exitsAfterPolls` is how many liveness checks a
+ * process survives after it was asked (HTTP or SIGTERM) to stop.
+ */
+function world(options: {
+  record?: PidRecord | null;
+  alive?: number[];
+  ccRouter?: number[];
+  ack?: { pid: number } | null;
+  exitsAfterPolls?: number;
+  immortal?: boolean;
+}) {
+  const alive = new Set(options.alive ?? []);
+  let record = options.record ?? null;
+  let stopping = false;
+  let polls = options.exitsAfterPolls ?? 0;
+  let clock = 0;
+  const signals: Array<{ pid: number; signal: string }> = [];
+
+  const deps: StopDeps = {
+    readPidRecord: () => record,
+    removePid: vi.fn(() => { record = null; }),
+    isAlive: pid => {
+      if (!alive.has(pid)) return false;
+      if (stopping && !options.immortal) {
+        if (polls-- <= 0) { alive.delete(pid); return false; }
+      }
+      return true;
+    },
+    isCcRouter: vi.fn(async (pid: number) => (options.ccRouter ?? []).includes(pid)),
+    requestShutdown: vi.fn(async () => {
+      if (options.ack) stopping = true;
+      return options.ack ?? null;
+    }),
+    kill: vi.fn((pid: number, signal: NodeJS.Signals) => {
+      signals.push({ pid, signal });
+      stopping = true;
+      if (signal === "SIGKILL" && !options.immortal) alive.delete(pid);
+    }),
+    killByPort: vi.fn(async () => false),
+    sleep: async (ms: number) => { clock += ms; },
+    now: () => clock,
+    warn: () => {},
+  };
+  return { deps, signals, alive, record: () => record };
+}
+
+describe("stopDaemon", () => {
+  it("asks the proxy to shut down over HTTP and waits for that PID to exit", async () => {
+    const w = world({
+      record: { pid: 4242, port: 4100 }, alive: [4242], ccRouter: [4242],
+      ack: { pid: 4242 }, exitsAfterPolls: 3,
+    });
+
+    expect(await stopDaemon(4100, w.deps)).toBe(true);
+
+    expect(w.deps.requestShutdown).toHaveBeenCalledWith(4100);
+    expect(w.signals).toEqual([]); // no TerminateProcess on Windows, no SIGTERM
+    expect(w.record()).toBeNull();
+  });
+
+  it("stops a foreground proxy without a PID file through the same route", async () => {
+    const w = world({ alive: [5151], ack: { pid: 5151 }, exitsAfterPolls: 1 });
+
+    expect(await stopDaemon(3456, w.deps)).toBe(true);
+    expect(w.signals).toEqual([]);
+    expect(w.deps.killByPort).not.toHaveBeenCalled();
+  });
+
+  it("signals the PID the proxy named when it accepted but did not exit in time", async () => {
+    const w = world({ alive: [5151], ack: { pid: 5151 }, exitsAfterPolls: 10_000 });
+
+    expect(await stopDaemon(3456, w.deps)).toBe(true);
+    expect(w.signals[0]).toEqual({ pid: 5151, signal: "SIGTERM" });
+  });
+
+  it("falls back to SIGTERM for a verified PID when the route is unavailable (older proxy)", async () => {
+    const w = world({ record: { pid: 4242, port: 4100 }, alive: [4242], ccRouter: [4242], ack: null, exitsAfterPolls: 2 });
+
+    expect(await stopDaemon(4100, w.deps)).toBe(true);
+    expect(w.signals).toEqual([{ pid: 4242, signal: "SIGTERM" }]);
+    expect(w.record()).toBeNull();
+  });
+
+  it("never signals a recycled PID: the PID file is dropped as stale", async () => {
+    // The daemon died without cleanup and the OS gave its PID to another
+    // program. The old code only checked that the PID was alive, then killed it.
+    const w = world({ record: { pid: 4242, port: 4100 }, alive: [4242], ccRouter: [], ack: null });
+
+    await stopDaemon(4100, w.deps);
+
+    expect(w.signals).toEqual([]);
+    expect(w.deps.removePid).toHaveBeenCalled();
+    expect(w.deps.isCcRouter).toHaveBeenCalledWith(4242, 4100);
+    expect(w.deps.killByPort).toHaveBeenCalledWith(4100);
+  });
+
+  it("drops a PID file whose process is gone and kills by port", async () => {
+    const w = world({ record: { pid: 4242 }, alive: [], ack: null });
+
+    await stopDaemon(3456, w.deps);
+
+    expect(w.deps.isCcRouter).not.toHaveBeenCalled();
+    expect(w.deps.removePid).toHaveBeenCalled();
+    expect(w.deps.killByPort).toHaveBeenCalledWith(3456);
+    expect(w.signals).toEqual([]);
+  });
+
+  it("keeps the PID file when the process survives even SIGKILL", async () => {
+    const w = world({ record: { pid: 4242, port: 4100 }, alive: [4242], ccRouter: [4242], ack: null, immortal: true });
+
+    expect(await stopDaemon(4100, w.deps)).toBe(false);
+    expect(w.signals.map(s => s.signal)).toEqual(["SIGTERM", "SIGKILL"]);
+    expect(w.record()).not.toBeNull();
+  });
+});

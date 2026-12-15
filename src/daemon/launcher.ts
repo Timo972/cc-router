@@ -4,10 +4,12 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import chalk from "chalk";
 import { ACCOUNTS_PATH, LOG_PATH, PROXY_PORT } from "../config/paths.js";
-import { ensureConfigDir } from "../config/manager.js";
-import { writePid, getRunningPid, isProcessAlive, removePid, isProxyRunning } from "./pid.js";
+import { ensureConfigDir, readConfig } from "../config/manager.js";
+import { writePid, isProcessAlive, removePid, isProxyRunning, readPidRecord, type PidRecord } from "./pid.js";
 import { isWindows } from "../utils/platform.js";
 import { findRunningInstance } from "./instance-lock.js";
+import { isCcRouterProcess } from "./process-identity.js";
+import { requestShutdown } from "./shutdown.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -91,37 +93,108 @@ export async function launchDaemon(opts: LaunchOptions = {}): Promise<boolean> {
   }
 }
 
-/** Stop the cc-router daemon process. */
-export async function stopDaemon(port = PROXY_PORT): Promise<boolean> {
-  // Try PID-based stop first
-  const pid = getRunningPid();
-  if (pid !== null) {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      // Already dead
-      removePid();
+export interface StopDeps {
+  readPidRecord: () => PidRecord | null;
+  removePid: () => void;
+  isAlive: (pid: number) => boolean;
+  /** Is `pid` really cc-router (health on `port`, or its command line)? */
+  isCcRouter: (pid: number, port: number) => Promise<boolean>;
+  /** POST /cc-router/shutdown; the PID the proxy named, or null. */
+  requestShutdown: (port: number) => Promise<{ pid: number } | null>;
+  kill: (pid: number, signal: NodeJS.Signals) => void;
+  killByPort: (port: number) => Promise<boolean>;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+  warn: (message: string) => void;
+}
+
+const defaultStopDeps = (): StopDeps => ({
+  readPidRecord: () => readPidRecord(),
+  removePid,
+  isAlive: isProcessAlive,
+  isCcRouter: (pid, port) => isCcRouterProcess(pid, port),
+  requestShutdown: port => requestShutdown(port, readConfig().proxySecret),
+  kill: (pid, signal) => process.kill(pid, signal),
+  killByPort,
+  sleep,
+  now: Date.now,
+  warn: message => console.log(chalk.yellow(message)),
+});
+
+/** How long a proxy gets to save its tokens and exit, per step. */
+const GRACEFUL_STOP_MS = 5_000;
+
+/**
+ * Stop the cc-router proxy on `port`.
+ *
+ * 1. Ask it over loopback HTTP to run its own shutdown. That is the only
+ *    graceful path on Windows, where a "signal" is TerminateProcess.
+ * 2. Otherwise signal the PID from the PID file, but only once it is proven
+ *    to be cc-router: a PID file outlives its process and the OS reuses the
+ *    number, so "alive" alone used to be enough to kill an unrelated program.
+ * 3. Otherwise kill whatever listens on the port.
+ */
+export async function stopDaemon(port = PROXY_PORT, deps: StopDeps = defaultStopDeps()): Promise<boolean> {
+  let pid: number | null = null;
+  const record = deps.readPidRecord();
+  if (record !== null) {
+    if (deps.isAlive(record.pid) && await deps.isCcRouter(record.pid, record.port ?? port)) {
+      pid = record.pid;
+    } else {
+      deps.removePid(); // dead, or a recycled PID: never signal it
+    }
+  }
+
+  const ack = await deps.requestShutdown(port);
+  if (ack !== null) {
+    if (await waitForExit(ack.pid, GRACEFUL_STOP_MS, deps)) {
+      // The proxy removes its own PID file; clear what a crash would leave.
+      const left = deps.readPidRecord();
+      if (left !== null && (left.pid === ack.pid || !deps.isAlive(left.pid))) deps.removePid();
       return true;
     }
+    pid = ack.pid; // it named itself, so it is safe to signal
+  }
 
-    // Wait for graceful shutdown (up to 5s)
-    const died = await waitForDeath(pid, 5_000);
-    if (!died) {
-      // Force kill
-      try { process.kill(pid, "SIGKILL"); } catch { /* already dead */ }
-      // Verify it actually died
-      await new Promise(r => setTimeout(r, 500));
-      if (isProcessAlive(pid)) {
-        console.log(chalk.yellow(`  ⚠ Could not kill process ${pid}`));
-        return false; // don't remove PID file — process is still alive
-      }
-    }
-    removePid();
+  if (pid === null) {
+    // Fallback: kill by port (handles foreground processes or legacy PM2)
+    return deps.killByPort(port);
+  }
+
+  try {
+    deps.kill(pid, "SIGTERM");
+  } catch {
+    // Already dead
+    deps.removePid();
     return true;
   }
 
-  // Fallback: kill by port (handles foreground processes or legacy PM2)
-  return killByPort(port);
+  // Wait for graceful shutdown
+  if (!await waitForExit(pid, GRACEFUL_STOP_MS, deps)) {
+    // Force kill
+    try { deps.kill(pid, "SIGKILL"); } catch { /* already dead */ }
+    // Verify it actually died
+    await deps.sleep(POST_KILL_GRACE_MS);
+    if (deps.isAlive(pid)) {
+      deps.warn(`  ⚠ Could not kill process ${pid}`);
+      return false; // keep the PID file: the process is still alive
+    }
+  }
+  deps.removePid();
+  return true;
+}
+
+async function waitForExit(
+  pid: number,
+  timeoutMs: number,
+  deps: Pick<StopDeps, "isAlive" | "sleep" | "now">,
+): Promise<boolean> {
+  const deadline = deps.now() + timeoutMs;
+  while (deps.isAlive(pid)) {
+    if (deps.now() >= deadline) return false;
+    await deps.sleep(DEATH_POLL_MS);
+  }
+  return true;
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -137,15 +210,6 @@ export async function waitForHealth(port: number, timeoutMs: number): Promise<bo
       if (res.ok) return true;
     } catch { /* not ready yet */ }
     await sleep(300);
-  }
-  return false;
-}
-
-async function waitForDeath(pid: number, timeoutMs: number): Promise<boolean> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (!isProcessAlive(pid)) return true;
-    await sleep(200);
   }
   return false;
 }
