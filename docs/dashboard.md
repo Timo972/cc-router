@@ -120,7 +120,7 @@ With **ACCOUNTS** focused:
 | Key | Action |
 |---|---|
 | `e` | Enable/disable the selected account |
-| `a` / `o` / `g` | Enable/disable *every* Claude / ChatGPT / Grok account at once |
+| `a` / `o` / `g` | Enable/disable *every* Claude / ChatGPT / Grok account at once; disabling asks for `y`/`n` first |
 | `w` / `s` | Set the selected account's 7-day / 5-hour cap |
 | `d` | Delete the selected account |
 | `l` | Re-authenticate the selected account (Claude or ChatGPT) — the dashboard hands over to the sign-in flow and returns afterwards |

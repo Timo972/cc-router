@@ -804,7 +804,8 @@ type Focus = "logs" | "accounts" | "models";
 interface PendingReset { requestId: string; maybeSubmitted: boolean }
 interface ResetSession { inFlight: boolean; pendingIds: Map<string, PendingReset> }
 
-type Mode = "view" | "editSession" | "editWeekly" | "confirmDelete" | "confirmReset";
+type Mode = "view" | "editSession" | "editWeekly" | "confirmDelete" | "confirmReset" | "confirmProvider";
+type ProviderId = "anthropic_subscription" | "openai_subscription" | "xai_subscription";
 
 // ─── Dashboard component ──────────────────────────────────────────────────────
 
@@ -1019,6 +1020,12 @@ function LiveDashboard({
   const [focus, setFocus] = useState<Focus>("logs");
   const [mode, setMode] = useState<Mode>("view");
   const [resetTarget, setResetTarget] = useState<string | null>(null);
+  // The account a delete confirmation or cap edit was opened for. Rows
+  // re-sort under an open prompt (an account reaching its limit moves last),
+  // so `y` / Enter must act on this id, never on whatever row is selected then.
+  const [actionTarget, setActionTarget] = useState<string | null>(null);
+  // The provider-wide disable awaiting y/n, fixed when the prompt opened.
+  const [providerTarget, setProviderTarget] = useState<{ provider: ProviderId; label: string; count: number } | null>(null);
   // The Claude offer as it stood when the confirmation opened: what is shown
   // and what is sent, however polls move the live grant meanwhile.
   const [resetOffer, setResetOffer] = useState<LimitResetsView | null>(null);
@@ -1148,6 +1155,17 @@ function LiveDashboard({
   const selectedAccountInfo = selectedAccount
     ? accountInfo[`${selectedAccount.provider ?? "anthropic_subscription"}:${selectedAccount.id}`]
     : undefined;
+  // Pin the highlighted row by id while ACCOUNTS has focus. Until an arrow
+  // key moves it, the selection is "row 0", and rows re-sort whenever an
+  // account enters or leaves its limit or the fleet changes: unpinned, the
+  // selection could slide to another account between seeing a row and
+  // pressing a key on it.
+  const selectedAccountShownId = selectedAccount?.id ?? null;
+  useEffect(() => {
+    if (focus === "accounts" && selectedAccountShownId !== null && selectedAccountShownId !== selectedAccountId) {
+      setSelectedAccountId(selectedAccountShownId);
+    }
+  }, [focus, selectedAccountShownId, selectedAccountId]);
 
   // Same follow-scroll for the accounts window: when the fitting controller
   // shrinks the list below the fleet size, the selected account must stay on
@@ -1200,24 +1218,36 @@ function LiveDashboard({
   // drops their sticky bindings on disable. The cap keys below never had a
   // provider check; this one was left behind after the endpoint gained OpenAI
   // support, so the dashboard was refusing an operation the server had.
-  const doToggleEnabled = useCallback(async () => {
-    if (!selectedAccount) return;
-    if (isXaiAccount(selectedAccount)) {
+  // Every account action takes the account or id it was started for: the
+  // selection can move between the keypress and the request settling.
+  const doToggleEnabled = useCallback(async (account: AccountStat) => {
+    if (isXaiAccount(account)) {
       showBanner("Grok is read-only here — use grok login / grok logout", "yellow");
       return;
     }
-    const newValue = !(selectedAccount.enabled !== false);
+    const id = account.id;
+    const newValue = !(account.enabled !== false);
     try {
-      await api.patch(selectedAccount.id, { enabled: newValue });
-      showBanner(`${selectedAccount.id} → ${newValue ? "enabled" : "disabled"}`, newValue ? "green" : "yellow");
+      await api.patch(id, { enabled: newValue });
+      showBanner(`${id} → ${newValue ? "enabled" : "disabled"}`, newValue ? "green" : "yellow");
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
-  }, [selectedAccount, api, showBanner]);
+  }, [api, showBanner]);
 
-  const doToggleProvider = useCallback(async (
-    provider: "anthropic_subscription" | "openai_subscription" | "xai_subscription",
-  ) => {
+  const doSetProviderEnabled = useCallback(async (provider: ProviderId, label: string, enabled: boolean) => {
+    try {
+      await api.setProviderEnabled(provider, enabled);
+      showBanner(`${label} accounts → ${enabled ? "enabled" : "disabled"}`, enabled ? "green" : "yellow");
+    } catch (err) {
+      showBanner(`Error: ${errMsg(err)}`, "red");
+    }
+  }, [api, showBanner]);
+
+  // a / o / g: enabling a partly disabled provider acts at once; disabling
+  // every account of a provider is one keystroke away from stopping all its
+  // traffic, so it waits for a y/n confirmation first.
+  const doToggleProvider = useCallback((provider: ProviderId) => {
     const providerStatus = provider === "anthropic_subscription"
       ? data.operational?.providers.anthropic
       : provider === "openai_subscription"
@@ -1232,35 +1262,34 @@ function LiveDashboard({
     }
 
     const enabled = providerStatus.enabled < providerStatus.accounts;
-    try {
-      await api.setProviderEnabled(provider, enabled);
-      showBanner(`${label} accounts → ${enabled ? "enabled" : "disabled"}`, enabled ? "green" : "yellow");
-    } catch (err) {
-      showBanner(`Error: ${errMsg(err)}`, "red");
+    if (enabled) {
+      void doSetProviderEnabled(provider, label, true);
+      return;
     }
-  }, [api, data.operational, showBanner]);
+    setProviderTarget({ provider, label, count: providerStatus.accounts });
+    setMode("confirmProvider");
+  }, [data.operational, doSetProviderEnabled, showBanner]);
 
-  const doSetLimit = useCallback(async (field: "sessionLimitPercent" | "weeklyLimitPercent", value: number) => {
-    if (!selectedAccount) return;
+  const doSetLimit = useCallback(async (id: string, field: "sessionLimitPercent" | "weeklyLimitPercent", value: number) => {
     try {
-      await api.patch(selectedAccount.id, { [field]: value });
+      await api.patch(id, { [field]: value });
       const label = field === "sessionLimitPercent" ? "5h cap" : "7d cap";
-      showBanner(`${selectedAccount.id} → ${label} = ${value}%`, "green");
+      showBanner(`${id} → ${label} = ${value}%`, "green");
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
-  }, [selectedAccount, api, showBanner]);
+  }, [api, showBanner]);
 
-  const doDelete = useCallback(async () => {
-    if (!selectedAccount) return;
+  /** `neighbourId`: the row to select once the account is gone. */
+  const doDelete = useCallback(async (id: string, neighbourId: string | null) => {
     try {
-      await api.remove(selectedAccount.id);
-      showBanner(`Removed ${selectedAccount.id}`, "yellow");
-      setSelectedAccountId(null);
+      await api.remove(id);
+      showBanner(`Removed ${id}`, "yellow");
+      setSelectedAccountId(neighbourId);
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
-  }, [selectedAccount, api, showBanner]);
+  }, [api, showBanner]);
 
   const doLoadModels = useCallback(async () => {
     try {
@@ -1469,18 +1498,22 @@ function LiveDashboard({
       if (key.escape) {
         setMode("view");
         setEditBuffer("");
+        setActionTarget(null);
         return;
       }
       if (key.return) {
         const parsed = parseInt(editBuffer, 10);
-        if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 100) {
-          const field = mode === "editSession" ? "sessionLimitPercent" as const : "weeklyLimitPercent" as const;
-          void doSetLimit(field, parsed);
-        } else {
+        if (Number.isNaN(parsed) || parsed < 0 || parsed > 100) {
           showBanner("Invalid: enter a number 0–100", "red");
+        } else if (actionTarget === null || !orderedAccounts.some(a => a.id === actionTarget)) {
+          showBanner(`${actionTarget ?? "The account"} is no longer listed; nothing changed`, "yellow");
+        } else {
+          const field = mode === "editSession" ? "sessionLimitPercent" as const : "weeklyLimitPercent" as const;
+          void doSetLimit(actionTarget, field, parsed);
         }
         setMode("view");
         setEditBuffer("");
+        setActionTarget(null);
         return;
       }
       if (key.backspace || key.delete) {
@@ -1512,13 +1545,30 @@ function LiveDashboard({
 
     // ── Confirm delete (y/n) ────────────────────────────────────────────
     if (mode === "confirmDelete") {
+      setMode("view");
+      setActionTarget(null);
       if (input === "y" || input === "Y") {
-        void doDelete();
-        setMode("view");
+        const index = actionTarget === null ? -1 : orderedAccounts.findIndex(a => a.id === actionTarget);
+        if (actionTarget === null || index < 0) {
+          showBanner(`${actionTarget ?? "The account"} is no longer listed; nothing deleted`, "yellow");
+          return;
+        }
+        const neighbour = orderedAccounts[index + 1] ?? orderedAccounts[index - 1];
+        void doDelete(actionTarget, neighbour?.id ?? null);
       } else {
-        setMode("view");
         showBanner("Delete cancelled", "gray");
       }
+      return;
+    }
+
+    if (mode === "confirmProvider") {
+      if ((input === "y" || input === "Y") && providerTarget) {
+        void doSetProviderEnabled(providerTarget.provider, providerTarget.label, false);
+      } else {
+        showBanner("Cancelled, nothing disabled", "gray");
+      }
+      setProviderTarget(null);
+      setMode("view");
       return;
     }
 
@@ -1594,23 +1644,25 @@ function LiveDashboard({
       }
 
       // Account actions (only when focus = accounts)
-      if (input === "e") { void doToggleEnabled(); return; }
-      if (input === "a") { void doToggleProvider("anthropic_subscription"); return; }
-      if (input === "o") { void doToggleProvider("openai_subscription"); return; }
-      if (input === "g") { void doToggleProvider("xai_subscription"); return; }
+      if (input === "e") { if (selectedAccount) void doToggleEnabled(selectedAccount); return; }
+      if (input === "a") { doToggleProvider("anthropic_subscription"); return; }
+      if (input === "o") { doToggleProvider("openai_subscription"); return; }
+      if (input === "g") { doToggleProvider("xai_subscription"); return; }
       if (input === "w") {
-        if (selectedAccount && isXaiAccount(selectedAccount)) {
+        if (!selectedAccount) return;
+        if (isXaiAccount(selectedAccount)) {
           showBanner("Grok has no 7d cap in cc-router", "yellow");
           return;
         }
-        setMode("editWeekly"); setEditBuffer(""); return;
+        setActionTarget(selectedAccount.id); setMode("editWeekly"); setEditBuffer(""); return;
       }
       if (input === "s") {
-        if (selectedAccount && isXaiAccount(selectedAccount)) {
+        if (!selectedAccount) return;
+        if (isXaiAccount(selectedAccount)) {
           showBanner("Grok has no 5h cap in cc-router", "yellow");
           return;
         }
-        setMode("editSession"); setEditBuffer(""); return;
+        setActionTarget(selectedAccount.id); setMode("editSession"); setEditBuffer(""); return;
       }
       // Also provider-agnostic: `DELETE /cc-router/accounts/:id` removes an
       // OpenAI account through `deleteOpenAIAccountTransaction`, which is the
@@ -1618,11 +1670,12 @@ function LiveDashboard({
       // the CLI for something the dashboard can do was left over from before
       // that existed.
       if (input === "d") {
-        if (selectedAccount && isXaiAccount(selectedAccount)) {
+        if (!selectedAccount) return;
+        if (isXaiAccount(selectedAccount)) {
           showBanner("Grok accounts live in ~/.grok — run grok logout", "yellow");
           return;
         }
-        setMode("confirmDelete"); return;
+        setActionTarget(selectedAccount.id); setMode("confirmDelete"); return;
       }
       // l = re-authenticate the selection. Like `n`, the sign-in flow runs in
       // the outer loop after Ink unmounts, so without a handler this is a no-op.
@@ -1722,19 +1775,19 @@ function LiveDashboard({
           can end up below the viewport clip in a short pane — an armed,
           invisible destructive confirmation. Here they are visible in any
           pane of three rows or more. */}
-      {mode === "editWeekly" && selectedAccount && (
+      {mode === "editWeekly" && actionTarget && (
         <Box paddingLeft={2}>
           <Text color="cyan">Set 7d cap for </Text>
-          <Text color="white" bold>{selectedAccount.id}</Text>
+          <Text color="white" bold>{actionTarget}</Text>
           <Text color="cyan"> (0–100%): </Text>
           <Text color="white" bold>{editBuffer}</Text>
           <Text color="gray">█  [Enter] save  [Esc] cancel</Text>
         </Box>
       )}
-      {mode === "editSession" && selectedAccount && (
+      {mode === "editSession" && actionTarget && (
         <Box paddingLeft={2}>
           <Text color="cyan">Set 5h cap for </Text>
-          <Text color="white" bold>{selectedAccount.id}</Text>
+          <Text color="white" bold>{actionTarget}</Text>
           <Text color="cyan"> (0–100%): </Text>
           <Text color="white" bold>{editBuffer}</Text>
           <Text color="gray">█  [Enter] save  [Esc] cancel</Text>
@@ -1747,9 +1800,14 @@ function LiveDashboard({
             : `Redeem 1 reset for "${resetTarget}"?  [y] yes  [n/Esc] cancel`}</Text>
         </Box>
       )}
-      {mode === "confirmDelete" && selectedAccount && (
+      {mode === "confirmDelete" && actionTarget && (
         <Box paddingLeft={2}>
-          <Text color="red" bold>Delete "{selectedAccount.id}"?  [y] yes  [n/Esc] cancel</Text>
+          <Text color="red" bold>Delete "{actionTarget}"?  [y] yes  [n/Esc] cancel</Text>
+        </Box>
+      )}
+      {mode === "confirmProvider" && providerTarget && (
+        <Box paddingLeft={2}>
+          <Text color="red" bold>{`Disable all ${providerTarget.count} ${providerTarget.label} accounts?  [y] yes  [n/Esc] cancel`}</Text>
         </Box>
       )}
 
