@@ -854,3 +854,89 @@ describe("saving refreshed credentials", () => {
     expect(hasPendingAnthropicCredentialWrite(account)).toBe(false);
   });
 });
+
+// ─── re-authentication state on disk ─────────────────────────────────────────
+
+describe("persisting authExpired", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function invalidGrantResponse(): Response {
+    return {
+      ok: false,
+      status: 400,
+      text: async () => '{"error":"invalid_grant","error_description":"Refresh token expired"}',
+    } as Response;
+  }
+
+  it("writes a terminal rejection to disk so a restart does not post the dead token again", async () => {
+    const account = makeAccount(Date.now() - 60_000);
+    const pool = new TokenPool([account]);
+    let written: AccountRecord[] = [];
+    const persist = vi.fn((accounts: Account[]) => { written = serialize(accounts); });
+    vi.mocked(fetch).mockResolvedValueOnce(invalidGrantResponse());
+
+    expect(await refreshAccountIfCurrent(account, pool, { persist })).toBe(false);
+
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(written[0]).toMatchObject({ id: account.id, authExpired: true });
+    const [restored] = deserialize(written);
+    expect(restored).toMatchObject({ healthy: false, authExpired: true });
+    expect(needsRefresh(restored!)).toBe(false);
+  });
+
+  it("does not write anything for a transient failure", async () => {
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    const persist = vi.fn();
+    vi.mocked(fetch).mockResolvedValueOnce({ ok: false, status: 503, text: async () => "" } as Response);
+
+    expect(await refreshAccountIfCurrent(account, pool, { persist })).toBe(false);
+    expect(persist).not.toHaveBeenCalled();
+  });
+
+  it("retries the write of a terminal rejection that failed to save", async () => {
+    vi.useFakeTimers();
+    const account = makeAccount(Date.now() - 60_000);
+    const pool = new TokenPool([account]);
+    let written: AccountRecord[] = [];
+    const persist = vi.fn((accounts: Account[]) => {
+      if (persist.mock.calls.length === 1) throw new Error("EPERM");
+      written = serialize(accounts);
+    });
+    vi.mocked(fetch).mockResolvedValueOnce(invalidGrantResponse());
+
+    await refreshAccountIfCurrent(account, pool, { persist });
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(persist).toHaveBeenCalledTimes(2);
+    expect(written[0]).toMatchObject({ authExpired: true });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears the stored flag once a refresh succeeds again", async () => {
+    const account = makeAccount(Date.now() + 5 * 60 * 1000);
+    account.authExpired = true;
+    account.healthy = false;
+    const pool = new TokenPool([account]);
+    let written: AccountRecord[] = [];
+    vi.mocked(fetch).mockResolvedValueOnce(successfulRefreshResponse("REVIVED"));
+
+    expect(await refreshAccountIfCurrent(account, pool, {
+      persist: accounts => { written = serialize(accounts); },
+    })).toBe(true);
+
+    expect(account.authExpired).toBe(false);
+    expect(written[0]).not.toHaveProperty("authExpired");
+    expect(deserialize(written)[0]).toMatchObject({ healthy: true, authExpired: false });
+  });
+});

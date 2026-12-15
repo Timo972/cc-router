@@ -350,12 +350,16 @@ async function performOwnedRefresh(
 ): Promise<boolean> {
   if (pool.findById(account.id) !== account) return false;
 
+  const wasAuthExpired = account.authExpired === true;
   const ok = await (options.refresh ?? refreshAccountToken)(account);
   if (pool.findById(account.id) !== account) return false;
   // A rotation has to reach disk, because the old refresh token is already
-  // invalid. A failed save never turns a successful refresh into a failure;
-  // see persistCredentials.
-  if (ok) persistCredentials(account, pool, options.persist ?? saveAccounts);
+  // invalid. So does a new terminal rejection: kept only in memory, it was
+  // lost on restart and the dead token was posted again. A failed save never
+  // turns a successful refresh into a failure; see persistCredentials.
+  if (ok || (!wasAuthExpired && account.authExpired === true)) {
+    persistCredentials(account, pool, options.persist ?? saveAccounts);
+  }
   return ok;
 }
 
