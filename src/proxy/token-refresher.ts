@@ -36,6 +36,13 @@ const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const ACCESS_TOKEN_EXPIRY_SKEW_MS = 60_000;
 
 /**
+ * The provisional lifetime of a token granted without a usable `expires_in`:
+ * inside the refresh window, so the next check renews it, and still longer
+ * than one check interval before requests would have to wait for it.
+ */
+const UNKNOWN_LIFETIME_MS = REFRESH_BUFFER_MS - ACCESS_TOKEN_EXPIRY_SKEW_MS;
+
+/**
  * An upstream 401 this soon after a successful refresh is not taken as proof
  * that the new token is bad: the request may have carried the previous token,
  * or the 401 has another cause. Rotating again would not help.
@@ -217,8 +224,10 @@ function isTerminalAuthFailure(status: number, body: string): boolean {
 }
 
 /**
- * Book a failed refresh. Only a terminal rejection, or a failure once the
- * access token has actually expired, takes the account out of rotation.
+ * Book a failed refresh. Only a terminal rejection, or a failure while the
+ * access token cannot serve requests (expired, or answered with 401), takes
+ * the account out of rotation. The loop retries an unhealthy account on every
+ * tick, and a successful refresh puts it back.
  *
  * Any failure used to. Because `needsRefresh` stays false until the refresh
  * window, the loop then skipped the account and the pool refused it, so a
@@ -245,7 +254,13 @@ function markRefreshFailure(account: Account, terminal: boolean, now: number = D
     failures,
     until: now + Math.min(REFRESH_RETRY_BASE_MS * 2 ** (failures - 1), REFRESH_RETRY_MAX_MS),
   });
-  if (account.tokens.expiresAt <= now) account.healthy = false;
+  // A rejected token left in rotation went out on every new request and came
+  // back 401 while other accounts were free.
+  if (accessTokenUnusable(account, now)) account.healthy = false;
+}
+
+function inRefreshBackoff(account: Account, now: number = Date.now()): boolean {
+  return (refreshBackoff.get(account)?.until ?? 0) > now;
 }
 
 export interface NeedsRefreshOptions {
@@ -270,7 +285,7 @@ export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}
   // An expired token, or an account a failed refresh took out of rotation,
   // has nothing to fall back on, so it is always due.
   if (!account.healthy || account.tokens.expiresAt <= now) return true;
-  if (!options.ignoreBackoff && (refreshBackoff.get(account)?.until ?? 0) > now) return false;
+  if (!options.ignoreBackoff && inRefreshBackoff(account, now)) return false;
   return accessTokenRejected(account) || (account.tokens.expiresAt - now) < REFRESH_BUFFER_MS;
 }
 
@@ -282,6 +297,16 @@ export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}
  */
 export function accessTokenNeedsReplacement(account: Account, now: number = Date.now()): boolean {
   return account.tokens.expiresAt - now <= ACCESS_TOKEN_EXPIRY_SKEW_MS || accessTokenRejected(account);
+}
+
+/**
+ * True when the current access token cannot serve a request at all: it has
+ * expired, or Anthropic answered it with 401. Unlike
+ * `accessTokenNeedsReplacement`, a token in its last minute still counts as
+ * usable.
+ */
+export function accessTokenUnusable(account: Account, now: number = Date.now()): boolean {
+  return account.tokens.expiresAt <= now || accessTokenRejected(account);
 }
 
 function accessTokenRejected(account: Account): boolean {
@@ -296,8 +321,10 @@ function accessTokenRejected(account: Account): boolean {
  * A 401 within MIN_UPSTREAM_401_REFRESH_INTERVAL_MS of the last successful
  * refresh is now ignored. Otherwise the token is marked rejected, so requests
  * routed to the account wait (bounded) for its replacement instead of sending
- * it again, and a refresh starts or is joined, unless the account is pausing
- * after a transient failure.
+ * it again, and a refresh starts or is joined. While the account is pausing
+ * after a transient failure no refresh starts; the account leaves rotation
+ * instead, so new requests stop getting the known-bad token, and the loop
+ * retries it.
  */
 export function refreshAfterUpstream401(
   account: Account,
@@ -307,6 +334,12 @@ export function refreshAfterUpstream401(
   if (account.authExpired || isTokenOnly(account.tokens)) return Promise.resolve(false);
   if (Date.now() - account.lastRefresh < MIN_UPSTREAM_401_REFRESH_INTERVAL_MS) return Promise.resolve(false);
   rejectedAccessTokens.set(account, account.tokens.accessToken);
+  // Checked before `needsRefresh`, which ignores the pause for an unhealthy
+  // account: a burst of 401s must not post once each.
+  if (inRefreshBackoff(account)) {
+    account.healthy = false;
+    return Promise.resolve(false);
+  }
   if (!needsRefresh(account)) return Promise.resolve(false);
   return refreshAccountIfCurrent(account, pool, options);
 }
@@ -406,13 +439,16 @@ async function performOwnedRefresh(
   if (pool.findById(account.id) !== account) return false;
 
   const wasAuthExpired = account.authExpired === true;
+  const refreshTokenBefore = account.tokens.refreshToken;
   const ok = await (options.refresh ?? refreshAccountToken)(account);
   if (pool.findById(account.id) !== account) return false;
   // A rotation has to reach disk, because the old refresh token is already
-  // invalid. So does a new terminal rejection: kept only in memory, it was
-  // lost on restart and the dead token was posted again. A failed save never
-  // turns a successful refresh into a failure; see persistCredentials.
-  if (ok || (!wasAuthExpired && account.authExpired === true)) {
+  // invalid; that includes a refresh that failed after the server rotated it.
+  // So does a new terminal rejection: kept only in memory, it was lost on
+  // restart and the dead token was posted again. A failed save never turns a
+  // successful refresh into a failure; see persistCredentials.
+  const rotated = account.tokens.refreshToken !== refreshTokenBefore;
+  if (ok || rotated || (!wasAuthExpired && account.authExpired === true)) {
     persistCredentials(account, pool, options.persist ?? saveAccounts);
   }
   return ok;
@@ -446,43 +482,76 @@ export function refreshAccountIfCurrent(
   return operation;
 }
 
+interface ParsedRefreshResponse {
+  /** A new refresh token from the payload, whatever else the payload lacks. */
+  rotatedRefreshToken?: string;
+  /** The full new credential set, or null when the payload grants no access token. */
+  tokens: OAuthTokens | null;
+  /** False when `expires_in` was unusable and `tokens.expiresAt` is provisional. */
+  expiryKnown: boolean;
+}
+
 /**
- * Validate a 200 from the token endpoint into the credentials it grants,
- * before anything on the account changes. Returns null for a payload that
- * cannot be used.
+ * `expires_in` as an absolute expiry, or undefined when it is not a positive
+ * number of seconds. A numeric string counts: the code before validation
+ * computed `now + "28800" * 1000` and kept the token, so rejecting one was a
+ * regression that threw a rotated refresh token away.
+ */
+function expiryFrom(expiresIn: unknown, now: number): number | undefined {
+  const seconds = typeof expiresIn === "string" && expiresIn.trim() !== "" ? Number(expiresIn) : expiresIn;
+  if (typeof seconds !== "number" || !Number.isFinite(seconds) || seconds <= 0) return undefined;
+  const expiresAt = now + seconds * 1000;
+  return Number.isFinite(expiresAt) ? expiresAt : undefined;
+}
+
+/**
+ * Read a 200 from the token endpoint into the credentials it grants, before
+ * anything on the account changes.
  *
  * Writing an unvalidated payload through did two kinds of damage: a missing
  * `scope` threw after the new refresh token was already in memory, so the
  * rotation was never saved; and a missing `refresh_token` set it to
  * undefined, which silently turned the account into a token-only credential
  * that dies at expiry.
+ *
+ * Rejecting the whole payload over a bad field did a third: once the server
+ * answers 200 with a new refresh token it has revoked the old one, so the
+ * next refresh got invalid_grant and the account needed a new sign-in. A new
+ * refresh token is therefore always reported, and an unusable lifetime only
+ * makes the new access token due for the next refresh check instead of
+ * discarding it.
  */
-function parseRefreshResponse(payload: unknown, current: OAuthTokens, now: number): OAuthTokens | null {
-  if (typeof payload !== "object" || payload === null) return null;
+function parseRefreshResponse(payload: unknown, current: OAuthTokens, now: number): ParsedRefreshResponse {
+  if (typeof payload !== "object" || payload === null) return { tokens: null, expiryKnown: false };
   const data = payload as Partial<Record<keyof RefreshResponse, unknown>>;
-  if (typeof data.access_token !== "string" || data.access_token.length === 0) return null;
-  // A lifetime that is not a positive finite number would leave `expiresAt`
-  // NaN, already due, or Infinity, and each strands the account in its own way.
-  if (typeof data.expires_in !== "number" || !Number.isFinite(data.expires_in) || data.expires_in <= 0) {
-    return null;
+  const rotatedRefreshToken = typeof data.refresh_token === "string" && data.refresh_token.length > 0
+    ? data.refresh_token
+    : undefined;
+  if (typeof data.access_token !== "string" || data.access_token.length === 0) {
+    return { ...(rotatedRefreshToken ? { rotatedRefreshToken } : {}), tokens: null, expiryKnown: false };
   }
-  const expiresAt = now + data.expires_in * 1000;
-  if (!Number.isFinite(expiresAt)) return null;
 
+  const expiresAt = expiryFrom(data.expires_in, now);
   // The refresh token normally rotates. When none comes back, the current one
   // is still the one the server knows, so it is kept rather than dropped.
-  const refreshToken = typeof data.refresh_token === "string" && data.refresh_token.length > 0
-    ? data.refresh_token
-    : current.refreshToken;
+  const refreshToken = rotatedRefreshToken ?? current.refreshToken;
   // A refresh grant cannot widen the scopes, and an omitted `scope` means the
   // ones originally granted (RFC 6749, section 5.1).
   const scopes = typeof data.scope === "string" ? data.scope.split(/\s+/).filter(Boolean) : [];
 
   return {
-    accessToken: data.access_token,
-    ...(refreshToken ? { refreshToken } : {}),
-    expiresAt,
-    scopes: scopes.length > 0 ? scopes : current.scopes,
+    ...(rotatedRefreshToken ? { rotatedRefreshToken } : {}),
+    tokens: {
+      accessToken: data.access_token,
+      ...(refreshToken ? { refreshToken } : {}),
+      // An unknown lifetime gets a provisional one inside the refresh window:
+      // the next loop check refreshes again with the new refresh token, and
+      // requests keep using the new access token meanwhile. Counting it as
+      // expired would make every request wait for a refresh of its own.
+      expiresAt: expiresAt ?? now + UNKNOWN_LIFETIME_MS,
+      scopes: scopes.length > 0 ? scopes : current.scopes,
+    },
+    expiryKnown: expiresAt !== undefined,
   };
 }
 
@@ -531,12 +600,20 @@ async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<
   }
 
   const now = Date.now();
-  const tokens = parseRefreshResponse(payload, account.tokens, now);
+  const { rotatedRefreshToken, tokens, expiryKnown } = parseRefreshResponse(payload, account.tokens, now);
   if (!tokens) {
+    // The old refresh token is already revoked: keep the new one even though
+    // this refresh brought no access token. performOwnedRefresh saves it.
+    if (rotatedRefreshToken) account.tokens.refreshToken = rotatedRefreshToken;
     logRefresh(account.id, false);
-    console.error("  Error: the token endpoint answered 200 without usable credentials");
+    console.error("  Error: the token endpoint answered 200 without an access token");
     markRefreshFailure(account, false, now);
     return false;
+  }
+  if (!expiryKnown) {
+    console.error(
+      `  Account ${account.id}: the token endpoint answered without a usable expires_in; the new token will be refreshed again on the next check.`,
+    );
   }
 
   // CRITICAL: the refresh token ROTATES, so the new credentials replace the

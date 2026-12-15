@@ -92,6 +92,80 @@ describe("Anthropic unified rate-limit status", () => {
     expect(limited.rateLimits.status).toBe("allowed");
   });
 
+  it.each(["allowed", "allowed_warning"])(
+    "reads `rejected` with overage status `%s` as allowed: the request ran on paid extra usage",
+    overageStatus => {
+      const account = makeAccount("a");
+      applyRateLimitHeaders(account, {
+        "anthropic-ratelimit-unified-status": "rejected",
+        "anthropic-ratelimit-unified-overage-status": overageStatus,
+      });
+      expect(account.rateLimits.status).toBe("allowed");
+    },
+  );
+
+  it("reads `rejected` with a rejected overage status as rate limited", () => {
+    const account = makeAccount("a");
+    applyRateLimitHeaders(account, {
+      "anthropic-ratelimit-unified-status": "rejected",
+      "anthropic-ratelimit-unified-overage-status": "rejected",
+    });
+    expect(account.rateLimits.status).toBe("rate_limited");
+  });
+
+  describe("an account on paid extra usage", () => {
+    const nowMs = Date.now();
+    const resetSec = Math.floor(nowMs / 1_000) + 3 * 60 * 60;
+
+    /** Spent 5-hour window, extra usage enabled: the pool routes here on purpose. */
+    function makePaidAccount(): Account {
+      const account = makeAccount("paid");
+      account.rateLimits.usage = {
+        fiveHour: { utilization: 1, resetAt: resetSec },
+        modelLimits: [],
+        extraUsage: { enabled: true, spendLimitReached: false },
+        fetchedAt: nowMs - 1_000,
+        fetchStatus: "fresh",
+      };
+      return account;
+    }
+
+    function spentWindowHeaders(): Record<string, string> {
+      return { ...unifiedHeaders("rejected", resetSec), "anthropic-ratelimit-unified-5h-utilization": "1" };
+    }
+
+    it.each(["allowed", "allowed_warning"])(
+      "stays in rotation after a 200 with overage status `%s`",
+      overageStatus => {
+        const paid = makePaidAccount();
+        const pool = new TokenPool([paid], { now: () => nowMs });
+        expect(pool.getNext()).toBe(paid);
+
+        applyRateLimitHeaders(paid, {
+          ...spentWindowHeaders(),
+          "anthropic-ratelimit-unified-overage-status": overageStatus,
+        });
+
+        expect(pool.getNext()).toBe(paid);
+      },
+    );
+
+    it("is not benched by the header status alone, while a 429 cooldown still benches it", () => {
+      const paid = makePaidAccount();
+      const pool = new TokenPool([paid], { now: () => nowMs });
+
+      // A response without the overage header still reads as limited...
+      applyRateLimitHeaders(paid, spentWindowHeaders());
+      expect(paid.rateLimits.status).toBe("rate_limited");
+      // ...but extra usage covers the account, so the pool keeps routing it.
+      expect(pool.getNext()).toBe(paid);
+
+      // A real 429 benches it through its cooldown.
+      pool.setCooldown("paid", 60_000);
+      expect(() => pool.getNext()).toThrow(NoEligibleAccountError);
+    });
+  });
+
   it("counts a rejected account as unavailable in the allowance view", () => {
     const now = Date.now();
     const account = makeAccount("a");
