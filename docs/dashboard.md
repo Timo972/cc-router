@@ -241,11 +241,14 @@ process-local counters, its journal survives service restarts.
 | `t` | Return to the current date |
 | `1` / `2` / `3` | Toggle Claude / OpenAI / Grok |
 | `m` | Toggle provider/model stacks |
-| `l` | Inspect full model names; up/down browses, `l` returns |
+| `s` | Switch the bar chart and daily grid between tokens and API-equivalent spend |
+| `i` | Cycle all / input only / output only |
+| `l` | Show each model's full name with its input, output, cache and spend for the period; up/down browses, `l` returns |
 | `g` | Toggle day-grid focus; on short terminals switch chart/grid |
 | Arrow keys in day-grid focus | Move a day vertically or a week horizontally |
-| `?` | Show all keyboard controls, including in narrow terminals |
-| `q` | Quit and restore terminal input |
+| `?` | Show all keyboard controls, including in narrow terminals; `?` again returns |
+| `Esc` | Close the help or model list; otherwise quit |
+| `q` / `Ctrl+C` | Quit and restore terminal input |
 
 All filters update the same report, including costs. The view polls every five
 seconds without overlapping requests. Small terminals show a compact summary
