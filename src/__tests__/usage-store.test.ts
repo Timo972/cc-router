@@ -45,12 +45,16 @@ it("rejects competing writers but allows read-only snapshots", () => {
   expect(UsageStore.read(dir).deltas).toHaveLength(1);
   store.close(); expect(open(dir).snapshot().deltas).toHaveLength(1);
 });
-it("recovers demonstrably dead local writer claims, not foreign claims", () => {
+it("recovers demonstrably dead writer claims from any host, not live ones", () => {
   const dir = directory(); const store = open(dir); store.close();
   const claim = `writer.${Buffer.from(hostname()).toString("hex")}.2147483647.dead.lock`;
   mkdirSync(join(dir, claim));
   const recovered = open(dir); expect(recovered.snapshot().warnings.join(" ")).toMatch(/unclean|dead|recover/i); recovered.close();
+  // macOS renames the host when the network changes: a dead PID is dead whatever host wrote the claim.
   mkdirSync(join(dir, `writer.${Buffer.from("other-host").toString("hex")}.2147483647.foreign.lock`));
+  open(dir).close(); expect(readdirSync(dir).filter(entry => entry.startsWith("writer."))).toEqual([]);
+  // A claim from before heartbeats cannot show that a live PID is a reused one, so it still blocks.
+  mkdirSync(join(dir, `writer.${Buffer.from("other-host").toString("hex")}.${process.pid}.foreign.lock`));
   expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
 });
 it("offline reads never repair a torn tail; writer recovery is visible after restart", () => {
@@ -370,4 +374,50 @@ it("fails the store and records the unsynced span when a deferred fsync fails", 
   expect(store.snapshot().health.status).toBe("degraded");
   expect(store.snapshot().gaps?.some(gap => gap.start === a.ts)).toBe(true);
   expect(() => store.observe({ ...a, attemptId: "b" })).toThrow(/failed|reopen/i);
+});
+
+function claim(dir: string, pid: number, ageMs = 0, host = "other-host"): string {
+  const path = join(dir, `writer.${Buffer.from(host).toString("hex")}.${pid}.${pid}-fixture.hb.lock`); mkdirSync(path);
+  const at = new Date(Date.now() - ageMs); fs.utimesSync(path, at, at); return path;
+}
+const writerClaims = (dir: string) => readdirSync(dir).filter(entry => entry.startsWith("writer."));
+it("treats a heartbeating claim as stale once its PID is gone or its heartbeat is old, on any host", () => {
+  const dir = directory(); open(dir).close(); const realKill = process.kill.bind(process);
+  const kill = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
+    if (pid === 4242) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" }); return realKill(pid, signal);
+  }) as typeof process.kill);
+  try {
+    claim(dir, 2147483647); let store = open(dir); expect(store.snapshot().warnings.join(" ")).toMatch(/unclean/i); store.close();
+    // EPERM: the PID belongs to another user, perhaps a reused one. It owns the claim only while it heartbeats.
+    const inaccessible = claim(dir, 4242); expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
+    const old = new Date(Date.now() - 31_000); fs.utimesSync(inaccessible, old, old);
+    expect(UsageStore.read(dir).health.status).toBe("degraded");
+    open(dir).close(); expect(writerClaims(dir)).toEqual([]);
+    // A live PID with an old heartbeat is a reused PID or a hung writer.
+    claim(dir, process.pid, 31_000, hostname()); store = open(dir); expect(store.snapshot().warnings.join(" ")).toMatch(/unclean/i); store.close();
+    claim(dir, process.pid); expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
+  } finally { kill.mockRestore(); }
+});
+it("refreshes the owner's heartbeat and fences the owner whose stale claim another writer took over", () => {
+  vi.useFakeTimers();
+  try {
+    const dir = directory(); const owner = open(dir); const ownerClaim = join(dir, writerClaims(dir)[0]!);
+    vi.advanceTimersByTime(60_000);
+    expect(Date.now() - statSync(ownerClaim).mtimeMs).toBeLessThanOrEqual(10_000);
+    expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
+    const stalled = new Date(Date.now() - 31_000); fs.utimesSync(ownerClaim, stalled, stalled);
+    const successor = open(dir); successor.observe(observation(successor, { complete: true }));
+    expect(() => vi.advanceTimersByTime(10_000)).not.toThrow();
+    expect(owner.snapshot().health.status).toBe("degraded");
+    expect(() => owner.observe(observation(owner, { attemptId: "late" }))).toThrow(/failed|reopen/i);
+    expect(() => owner.close()).not.toThrow(); successor.close();
+    expect(UsageStore.read(dir).deltas).toHaveLength(1);
+  } finally { vi.useRealTimers(); }
+});
+it("refuses to compact over the generation of a writer that took over its stale claim", () => {
+  const dir = directory(); const owner = open(dir); owner.observe(observation(owner, { complete: true }));
+  const ownerClaim = join(dir, writerClaims(dir)[0]!); const stalled = new Date(Date.now() - 31_000); fs.utimesSync(ownerClaim, stalled, stalled);
+  const successor = open(dir); const manifest = readFileSync(join(dir, "manifest.json"), "utf8");
+  expect(() => owner.compact()).toThrow(/failed|reopen/i); expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe(manifest);
+  successor.compact(); expect(UsageStore.read(dir).aggregates[0]?.tokens.input).toBe(40);
 });
