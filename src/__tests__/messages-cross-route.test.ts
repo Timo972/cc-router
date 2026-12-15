@@ -614,6 +614,30 @@ describe("mountMessagesCrossProviderRoute", () => {
     expect(activity).toContainEqual(expect.objectContaining({ type: "error", statusCode: 502 }));
   });
 
+  it("relays Codex's `error` then `response.failed` as a single Anthropic error event", async () => {
+    const forward: ForwardOpenAI = async () => new Response(
+      "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5.5\"}}\n\n"
+      + "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Par\"}\n\n"
+      + "data: {\"type\":\"error\",\"code\":\"rate_limit_exceeded\",\"message\":\"usage limit reached\"}\n\n"
+      + "data: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_1\",\"error\":{\"code\":\"server_error\",\"message\":\"response failed\"}}}\n\n",
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+    const { app, activity } = mountWithPool([makeRuntimeAccount("openai-victor")], forward);
+
+    await withServer(app, async baseUrl => {
+      const res = await postMessages(baseUrl, { stream: true });
+      const events = readAsAnthropicSdk(await res.text());
+
+      expect(events.filter(message => message.event === "error")).toEqual([{
+        event: "error",
+        data: { type: "error", error: { type: "rate_limit_error", message: "usage limit reached" } },
+      }]);
+      expect(events.at(-1)?.event).toBe("error");
+    });
+
+    expect(activity).toContainEqual(expect.objectContaining({ type: "error", statusCode: 502 }));
+  });
+
   it("names the protocol error event written for a broken tool call stream", async () => {
     const forward: ForwardOpenAI = async () => new Response(
       `data: ${JSON.stringify({
