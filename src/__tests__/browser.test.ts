@@ -6,7 +6,13 @@ describe("browserCommandFor", () => {
   it("maps platforms to their opener", () => {
     expect(browserCommandFor("darwin", "https://x")).toEqual({ command: "open", args: ["https://x"] });
     expect(browserCommandFor("linux", "https://x")).toEqual({ command: "xdg-open", args: ["https://x"] });
-    expect(browserCommandFor("win32", "https://x")).toEqual({ command: "cmd", args: ["/c", "start", "", "https://x"] });
+  });
+
+  it("starts cmd.exe by full path on Windows, never one in the current directory", () => {
+    expect(browserCommandFor("win32", "https://x", { ComSpec: "D:\\Win\\system32\\cmd.exe" }))
+      .toEqual({ command: "D:\\Win\\system32\\cmd.exe", args: ["/c", "start", "", "https://x"] });
+    expect(browserCommandFor("win32", "https://x", { SystemRoot: "C:\\Windows" }))
+      .toEqual({ command: "C:\\Windows\\System32\\cmd.exe", args: ["/c", "start", "", "https://x"] });
   });
 });
 

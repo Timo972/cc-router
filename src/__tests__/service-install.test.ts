@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { installService, type ServiceDeps } from "../daemon/service.js";
+import { windowsSystemTool } from "../utils/windows-tools.js";
+
+const REG = windowsSystemTool("reg.exe");
 
 /**
  * Every platform branch of `installService`, with the platform, the file
@@ -47,7 +50,7 @@ describe("installService on Windows", () => {
 
     await installService(false, 4100, deps);
 
-    const reg = events.find(e => e.startsWith("reg add"));
+    const reg = events.find(e => e.startsWith(`${REG} add`));
     expect(reg).toBeDefined();
     expect(events.indexOf("launchDaemon")).toBeGreaterThan(events.indexOf(reg!));
     expect(deps.launchDaemon).toHaveBeenCalledWith({ port: 4100, serverMode: false });
@@ -58,7 +61,7 @@ describe("installService on Windows", () => {
 
     await installService(true, 4100, deps);
 
-    const reg = events.find(e => e.startsWith("reg add"))!;
+    const reg = events.find(e => e.startsWith(`${REG} add`))!;
     expect(reg).toContain("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run /v CC-Router /t REG_SZ /d ");
     // The launcher runs `start --background-service`, which hands off to the
     // detached, windowless daemon and exits: no console window holds the proxy.

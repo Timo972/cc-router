@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isCcRouterProcess, isProxyCommandLine, readCommandLine, type ProcessIdentityDeps } from "../daemon/process-identity.js";
+import { windowsPowerShell } from "../utils/windows-tools.js";
 
 function deps(overrides: Partial<ProcessIdentityDeps> & { commands?: Record<string, string> } = {}) {
   const calls: Array<{ file: string; args: string[] }> = [];
@@ -42,12 +43,13 @@ describe("readCommandLine", () => {
   it("asks CIM through PowerShell on Windows with an argument array", async () => {
     const { deps: d, calls } = deps({
       platform: "win32",
-      commands: { "powershell.exe": "\"C:\\Program Files\\nodejs\\node.exe\" C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@timo972\\cc-router\\dist\\cli\\index.js start --foreground\r\n" },
+      commands: { [windowsPowerShell()]: "\"C:\\Program Files\\nodejs\\node.exe\" C:\\Users\\me\\AppData\\Roaming\\npm\\node_modules\\@timo972\\cc-router\\dist\\cli\\index.js start --foreground\r\n" },
     });
 
     expect(await readCommandLine(4242, d)).toContain("@timo972\\cc-router");
     expect(calls).toHaveLength(1);
-    expect(calls[0]!.file).toBe("powershell.exe");
+    // By full path: a powershell.exe in the current directory must never run.
+    expect(calls[0]!.file).toBe(windowsPowerShell());
     expect(calls[0]!.args.at(-1)).toBe("(Get-CimInstance Win32_Process -Filter 'ProcessId=4242').CommandLine");
   });
 
@@ -59,7 +61,7 @@ describe("readCommandLine", () => {
   });
 
   it("never builds a query from something that is not a PID", async () => {
-    const { deps: d, calls } = deps({ platform: "win32", commands: { "powershell.exe": "x" } });
+    const { deps: d, calls } = deps({ platform: "win32", commands: { [windowsPowerShell()]: "x" } });
 
     expect(await readCommandLine(Number.NaN, d)).toBeNull();
     expect(await readCommandLine(-1, d)).toBeNull();
@@ -101,7 +103,7 @@ describe("isCcRouterProcess", () => {
   });
 
   it("rejects a recycled PID that now belongs to another program", async () => {
-    const { deps: d } = deps({ platform: "win32", commands: { "powershell.exe": "C:\\Windows\\system32\\svchost.exe -k netsvcs" } });
+    const { deps: d } = deps({ platform: "win32", commands: { [windowsPowerShell()]: "C:\\Windows\\system32\\svchost.exe -k netsvcs" } });
 
     expect(await isCcRouterProcess(4242, d)).toBe(false);
   });

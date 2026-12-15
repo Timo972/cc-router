@@ -18,6 +18,7 @@ import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
 import { isMacos, isWindows, detectPlatform } from "../utils/platform.js";
 import { CONFIG_DIR } from "../config/paths.js";
+import { windowsSystemTool } from "../utils/windows-tools.js";
 
 const execFileP = promisify(execFile);
 
@@ -63,10 +64,10 @@ export async function checkMitmproxyInstalled(): Promise<boolean> {
     await execFileP("which", ["mitmdump"]);
     return true;
   } catch {
-    // On Windows, "which" doesn't exist — try "where"
+    // On Windows, "which" doesn't exist, so try where.exe
     if (isWindows()) {
       try {
-        await execFileP("where", ["mitmdump"]);
+        await execFileP(windowsSystemTool("where.exe"), ["mitmdump"]);
         return true;
       } catch {
         return false;
@@ -188,7 +189,7 @@ export async function installCaCert(): Promise<boolean> {
       ]);
     } else if (isWindows()) {
       // certutil on Windows
-      await execFileP("certutil", ["-addstore", "root", CA_PATH]);
+      await execFileP(windowsSystemTool("certutil.exe"), ["-addstore", "root", CA_PATH]);
     } else {
       // Linux (Debian/Ubuntu)
       const destDir = "/usr/local/share/ca-certificates";
@@ -218,7 +219,7 @@ export async function removeCaCert(): Promise<boolean> {
       await execFileP("sudo", ["security", "remove-trusted-cert", "-d", CA_PATH]);
     } else if (isWindows()) {
       // Delete by subject CN ("mitmproxy") from the root store.
-      await execFileP("certutil", ["-delstore", "root", "mitmproxy"]);
+      await execFileP(windowsSystemTool("certutil.exe"), ["-delstore", "root", "mitmproxy"]);
     } else {
       const destFile = join("/usr/local/share/ca-certificates", "mitmproxy.crt");
       await execFileP("sudo", ["rm", "-f", destFile]);
@@ -411,7 +412,7 @@ function readPid(): number | null {
 /** Resolve the absolute path to mitmdump so launchd/systemd can find it. */
 async function resolveMitmdumpPath(): Promise<string> {
   try {
-    const cmd = isWindows() ? "where" : "which";
+    const cmd = isWindows() ? windowsSystemTool("where.exe") : "which";
     const { stdout } = await execFileP(cmd, ["mitmdump"]);
     return stdout.trim().split("\n")[0]!;
   } catch {
@@ -613,7 +614,7 @@ async function installInterceptorWindows(mitmdumpPath: string, target: string, s
   const cmd = `cmd /c "set CC_ROUTER_TARGET=${target} && ${secretEnv}"${mitmdumpPath}" --mode local:${processName} -s "${ADDON_PATH}" --set connection_strategy=lazy --quiet"`;
 
   try {
-    await execFileP("reg", [
+    await execFileP(windowsSystemTool("reg.exe"), [
       "add", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/t", "REG_SZ",
@@ -629,7 +630,7 @@ async function installInterceptorWindows(mitmdumpPath: string, target: string, s
 
 async function uninstallInterceptorWindows(): Promise<void> {
   try {
-    await execFileP("reg", [
+    await execFileP(windowsSystemTool("reg.exe"), [
       "delete", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/f",
@@ -639,7 +640,7 @@ async function uninstallInterceptorWindows(): Promise<void> {
 
 function isInterceptorWindowsServiceInstalled(): boolean {
   try {
-    execFileSync("reg", ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
+    execFileSync(windowsSystemTool("reg.exe"), ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
     return true;
   } catch {
     return false;

@@ -11,6 +11,7 @@ import { resolveCliEntry } from "./cli-entry.js";
 import { launchDaemon, type LaunchOptions } from "./launcher.js";
 import { rotateLogIfLarge } from "./log-rotation.js";
 import { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
+import { windowsSystemTool } from "../utils/windows-tools.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -409,7 +410,7 @@ async function installWindows(serverMode: boolean, port: number, deps: ServiceDe
   const cmd = buildWindowsAutostartCommand(serverMode, buildWindowsCommand(port, deps.unitEnv()));
 
   try {
-    await deps.run("reg", [
+    await deps.run(windowsSystemTool("reg.exe"), [
       "add", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/t", "REG_SZ",
@@ -429,7 +430,7 @@ async function installWindows(serverMode: boolean, port: number, deps: ServiceDe
 
 async function uninstallWindows(): Promise<void> {
   try {
-    await execFileAsync("reg", [
+    await execFileAsync(windowsSystemTool("reg.exe"), [
       "delete", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/f",
@@ -444,7 +445,7 @@ async function uninstallWindows(): Promise<void> {
 
 function isWindowsServiceInstalled(): boolean {
   try {
-    execFileSync("reg", ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
+    execFileSync(windowsSystemTool("reg.exe"), ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
     return true;
   } catch {
     return false;
