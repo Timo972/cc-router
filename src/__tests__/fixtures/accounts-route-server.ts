@@ -10,7 +10,7 @@ globalThis.fetch = async () => {
 };
 
 const listen = express.application.listen;
-express.application.listen = function (...args: Parameters<typeof listen>) {
+express.application.listen = function (this: express.Application, ...args: Parameters<typeof listen>) {
   const server = listen.apply(this, args) as Server;
   server.once("listening", () => process.send?.({ port: (server.address() as AddressInfo).port }));
   return server;
