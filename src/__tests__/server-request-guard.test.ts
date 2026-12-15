@@ -14,6 +14,8 @@ import { afterEach, expect, it } from "vitest";
  * credentials, no upstream I/O beyond a local stand-in for LiteLLM).
  */
 
+// Each test forks a tsx child; give it the same headroom as the other fixture
+// tests, since startup alone can take seconds on a loaded CI machine.
 const cleanup: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
@@ -108,7 +110,7 @@ it("local mode answers loopback names only and refuses cross-site management cal
   expect((await send(port, "/cc-router/refresh", { host: local, origin: "https://attacker.example" }, "POST")).status).toBe(403);
   expect((await send(port, "/cc-router/refresh", { host: local, "sec-fetch-site": "cross-site" }, "POST")).status).toBe(403);
   expect((await send(port, "/cc-router/accounts/fixture/reset-usage", { host: local, origin: "null" }, "POST")).status).toBe(403);
-});
+}, 30_000);
 
 it("server mode skips the Host check, keeps the cross-site check, and never forwards the secret", async () => {
   const upstreamHeaders: IncomingHttpHeaders[] = [];
@@ -148,4 +150,4 @@ it("server mode skips the Host check, keeps the cross-site check, and never forw
   expect(upstreamHeaders[1]!.authorization).toBe("Basic dXNlcjpwYXNz");
   expect(upstreamHeaders[1]!["x-api-key"]).toBeUndefined();
   expect(JSON.stringify(upstreamHeaders)).not.toContain(secret);
-});
+}, 30_000);
