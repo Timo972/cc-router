@@ -290,6 +290,40 @@ describe("openAIStreamEventToAnthropicEvents", () => {
     ]);
   });
 
+  it.each([
+    [
+      "a response.failed for an overloaded backend",
+      { type: "response.failed", response: { id: "resp_1", error: { code: "server_is_overloaded", message: "Our servers are busy" } } },
+      { type: "overloaded_error", message: "Our servers are busy" },
+    ],
+    [
+      "a response.failed for a rate limit",
+      { type: "response.failed", response: { id: "resp_1", error: { code: "rate_limit_exceeded", message: "Slow down" } } },
+      { type: "rate_limit_error", message: "Slow down" },
+    ],
+    [
+      "a response.failed without details",
+      { type: "response.failed", response: { id: "resp_1" } },
+      { type: "api_error", message: "Response failed" },
+    ],
+    [
+      "a top-level error event",
+      { type: "error", code: "server_error", message: "Something broke" },
+      { type: "api_error", message: "Something broke" },
+    ],
+    [
+      "an error event with a nested error object",
+      { type: "error", error: { type: "usage_limit_reached", message: "Usage limit reached" } },
+      { type: "rate_limit_error", message: "Usage limit reached" },
+    ],
+  ])("turns %s into an Anthropic error event", (_name, event, error) => {
+    const normalizer = createOpenAIStreamToAnthropicNormalizer();
+    normalizer.convert({ type: "response.created", response: { id: "resp_1", model: "gpt-5" } });
+    normalizer.convert({ type: "response.output_text.delta", delta: "Par" });
+
+    expect(normalizer.convert(event as never)).toEqual([{ type: "error", error }]);
+  });
+
   it("rejects streamed function calls without a call_id", () => {
     const normalizer = createOpenAIStreamToAnthropicNormalizer();
     normalizer.convert({ type: "response.created", response: { id: "resp_invalid" } });

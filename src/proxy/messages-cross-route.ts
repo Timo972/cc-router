@@ -2,7 +2,7 @@ import type { UsageRuntime } from "../usage/runtime.js";
 import express from "express";
 import type { Express, NextFunction, Request, Response } from "express";
 import { selectRoute } from "../providers/route-selector.js";
-import { anthropicToOpenAIResponses } from "../protocol/anthropic-to-openai.js";
+import { AnthropicConversionError, anthropicToOpenAIResponses } from "../protocol/anthropic-to-openai.js";
 import { openAIResponseToAnthropicMessage } from "../protocol/openai-response-to-anthropic.js";
 import { OpenAIProtocolError } from "../protocol/openai-function-call.js";
 import { createOpenAIStreamToAnthropicNormalizer } from "../protocol/openai-stream-to-anthropic.js";
@@ -13,6 +13,7 @@ import type {
   OpenAIFunctionCall,
   OpenAIResponseCompleted,
   OpenAIResponseOutputItem,
+  OpenAIResponsesRequest,
 } from "../protocol/openai-responses-types.js";
 import {
   terminalResponsePayload,
@@ -39,6 +40,7 @@ import {
   type OpenAIRelayReport,
 } from "./openai-ingress.js";
 import { waitForWritable } from "./transport-timing.js";
+import { logError } from "./logger.js";
 
 declare module "express-serve-static-core" {
   interface Request {
@@ -571,12 +573,15 @@ export function mountMessagesCrossProviderRoute(
   app.post(
     "/v1/messages",
     express.json({
-      limit: "10mb",
+      // The Anthropic API accepts 32 MB, and this parser also buffers every
+      // Claude-bound request, so a lower cap 413s long sessions with
+      // screenshots. Same limit as /v1/responses.
+      limit: "32mb",
       verify: (req, _res, buf) => {
         (req as Request)._ccRawBody = Buffer.from(buf);
       },
     }),
-    async (req: Request, res: Response, next: NextFunction) => {
+    answerFailuresAsAnthropicErrors(async (req: Request, res: Response, next: NextFunction) => {
       if (!isAnthropicMessagesRequest(req.body)) {
         res.status(400).json({
           type: "error",
@@ -596,7 +601,21 @@ export function mountMessagesCrossProviderRoute(
         return;
       }
 
-      const body = anthropicToOpenAIResponses(req.body, opts.modelRouting);
+      let body: OpenAIResponsesRequest;
+      try {
+        body = anthropicToOpenAIResponses(req.body, opts.modelRouting);
+      } catch (error) {
+        res.status(400).json({
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            message: error instanceof AnthropicConversionError
+              ? error.message
+              : "The request could not be translated for the OpenAI route",
+          },
+        });
+        return;
+      }
       const requestedStream = req.body.stream === true;
 
       await runOpenAIIngress({
@@ -629,6 +648,29 @@ export function mountMessagesCrossProviderRoute(
         relay: (upstream, res, entry, report) =>
           sendOpenAIAsAnthropic(upstream, res, requestedStream, entry, report, now),
       });
-    },
+    }),
   );
+}
+
+/**
+ * Express 4 drops the promise an async handler returns, so a throw inside one
+ * is an unhandled rejection that ends the whole daemon. Answer it as an
+ * Anthropic `api_error` instead (or just end a response already under way).
+ */
+function answerFailuresAsAnthropicErrors(
+  handler: (req: Request, res: Response, next: NextFunction) => Promise<void>,
+): (req: Request, res: Response, next: NextFunction) => void {
+  return (req, res, next) => {
+    handler(req, res, next).catch((error: unknown) => {
+      logError("proxy", 500, `${req.path} (OpenAI route) failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      if (res.headersSent) {
+        if (!res.writableEnded) res.end();
+        return;
+      }
+      res.status(500).json({
+        type: "error",
+        error: { type: "api_error", message: "Internal proxy error" },
+      });
+    });
+  };
 }
