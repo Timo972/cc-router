@@ -23,6 +23,7 @@ vi.mock("../config/manager.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../config/manager.js")>()),
   accountsFileExists: () => true,
   readConfig: () => ({}),
+  readConfigStrict: () => ({}),
   writeConfig: mocks.writeConfig,
 }));
 
