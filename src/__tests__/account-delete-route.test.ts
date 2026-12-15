@@ -55,7 +55,14 @@ describe("removeAccountRecordById restricted to one provider", () => {
   });
 });
 
-it("deletes xAI accounts from the server's own accounts file and nothing else", { timeout: 60_000 }, async () => {
+/**
+ * Start the accounts fixture server on its own accounts file (`--accounts`)
+ * in a temporary home, run `use`, then stop it.
+ */
+async function withAccountsServer(
+  records: { custom: AccountRecord[]; defaultFile?: AccountRecord[] },
+  use: (server: { port: number; customPath: string; defaultPath: string }) => Promise<void>,
+): Promise<void> {
   const home = tempDir("ccr-delete-route-");
   mkdirSync(join(home, ".cc-router"));
   const defaultPath = join(home, ".cc-router", "accounts.json");
@@ -64,10 +71,8 @@ it("deletes xAI accounts from the server's own accounts file and nothing else", 
   mkdirSync(customDir);
   const customPath = join(customDir, "accounts.json");
 
-  // The default file describes a different pool than the one this server runs.
-  writeFileSync(defaultPath, JSON.stringify([anthropic("other-claude"), xai("other-grok"), xai("grok-custom")], null, 2));
-  const defaultBefore = readFileSync(defaultPath, "utf-8");
-  writeFileSync(customPath, JSON.stringify([anthropic("fixture"), xai("grok-custom")], null, 2));
+  if (records.defaultFile) writeFileSync(defaultPath, JSON.stringify(records.defaultFile, null, 2));
+  writeFileSync(customPath, JSON.stringify(records.custom, null, 2));
   writeFileSync(configPath, JSON.stringify({ proxySecret: "fixture-router-secret" }));
 
   const { ACCOUNTS_PATH: _inherited, ...env } = process.env;
@@ -90,11 +95,34 @@ it("deletes xAI accounts from the server's own accounts file and nothing else", 
       once(child, "message"),
       exited.then(() => { throw new Error(`Accounts fixture exited: ${output}`); }),
     ]) as [{ port: number }];
-    const remove = (id: string) => fetch(`http://127.0.0.1:${port}/cc-router/accounts/${id}`, {
-      method: "DELETE",
-      headers: { authorization: "Bearer fixture-router-secret" },
-      signal: AbortSignal.timeout(10_000),
-    });
+    await use({ port, customPath, defaultPath });
+  } finally {
+    child.kill();
+    await exited;
+  }
+}
+
+function deleteAccount(port: number, id: string, provider?: string): Promise<Response> {
+  const query = provider === undefined ? "" : `?provider=${provider}`;
+  return fetch(`http://127.0.0.1:${port}/cc-router/accounts/${id}${query}`, {
+    method: "DELETE",
+    headers: { authorization: "Bearer fixture-router-secret" },
+    signal: AbortSignal.timeout(10_000),
+  });
+}
+
+const storedAccounts = (path: string) =>
+  (JSON.parse(readFileSync(path, "utf-8")) as AccountRecord[]).map(r => `${r.provider}:${r.id}`);
+
+it("deletes xAI accounts from the server's own accounts file and nothing else", { timeout: 60_000 }, async () => {
+  // The default file describes a different pool than the one this server runs.
+  const records = {
+    defaultFile: [anthropic("other-claude"), xai("other-grok"), xai("grok-custom")],
+    custom: [anthropic("fixture"), xai("grok-custom")],
+  };
+  await withAccountsServer(records, async ({ port, customPath, defaultPath }) => {
+    const defaultBefore = readFileSync(defaultPath, "utf-8");
+    const remove = (id: string) => deleteAccount(port, id);
 
     // Only in the default file, as Claude: another pool's credential.
     expect((await remove("other-claude")).status).toBe(404);
@@ -108,8 +136,20 @@ it("deletes xAI accounts from the server's own accounts file and nothing else", 
     const custom = JSON.parse(readFileSync(customPath, "utf-8")) as AccountRecord[];
     expect(custom.map(r => r.id)).toEqual(["fixture"]);
     expect(readFileSync(defaultPath, "utf-8")).toBe(defaultBefore);
-  } finally {
-    child.kill();
-    await exited;
-  }
+  });
+});
+
+it("deletes only the provider the CLI names", { timeout: 60_000 }, async () => {
+  // A Claude and an xAI account sharing an id: an older live add allowed it.
+  const records = { custom: [anthropic("fixture"), anthropic("shared"), xai("shared"), xai("grok-only")] };
+  await withAccountsServer(records, async ({ port, customPath }) => {
+    expect((await deleteAccount(port, "fixture", "bogus")).status).toBe(400);
+    expect((await deleteAccount(port, "grok-only", "anthropic_subscription")).status).toBe(404);
+
+    // The live Claude pool holds "shared" too; only the xAI record goes.
+    expect((await deleteAccount(port, "shared", "xai_subscription")).status).toBe(200);
+    expect(storedAccounts(customPath)).toEqual([
+      "anthropic_subscription:fixture", "anthropic_subscription:shared", "xai_subscription:grok-only",
+    ]);
+  });
 });
