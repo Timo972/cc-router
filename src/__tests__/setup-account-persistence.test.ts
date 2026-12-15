@@ -1,13 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { persistSetupAccountsRuntimeAware } from "../cli/cmd-setup.js";
-import { saveAccounts } from "../config/manager.js";
-import type { Account } from "../proxy/types.js";
+import { saveAccounts } from "../proxy/token-refresher.js";
+import { DEFAULT_RATE_LIMITS, type Account, type AccountRecord } from "../proxy/types.js";
 
 // Setup's default wiring reaches the real daemon and the real accounts file.
 // Pin both: `saveAccounts` would otherwise write ~/.cc-router/accounts.json.
+// cmd-setup imports it from the token refresher, so that is the module to mock.
 vi.mock("../config/manager.js", async importOriginal => ({
   ...await importOriginal<typeof import("../config/manager.js")>(),
   readConfig: () => ({ proxySecret: "router-secret" }),
+}));
+vi.mock("../proxy/token-refresher.js", async importOriginal => ({
+  ...await importOriginal<typeof import("../proxy/token-refresher.js")>(),
   saveAccounts: vi.fn(),
 }));
 
@@ -29,14 +33,7 @@ function account(id: string): Account {
     lastUsed: 0,
     lastRefresh: 0,
     consecutiveErrors: 0,
-    rateLimits: {
-      fiveHour: { utilization: 0, resetAt: 0 },
-      sevenDay: { utilization: 0, resetAt: 0 },
-      sevenDaySonnet: { utilization: 0, resetAt: 0 },
-      sevenDayOpus: { utilization: 0, resetAt: 0 },
-      sevenDayOAuthApps: { utilization: 0, resetAt: 0 },
-      lastUpdated: 0,
-    },
+    rateLimits: { ...DEFAULT_RATE_LIMITS },
     enabled: true,
     sessionLimitPercent: 100,
     weeklyLimitPercent: 100,
@@ -46,7 +43,7 @@ function account(id: string): Account {
 describe("setup account persistence", () => {
   it("adds every newly acquired account through the running daemon", async () => {
     const newAccounts = [account("one"), account("two")];
-    const tryAddLive = vi.fn(async () => true);
+    const tryAddLive = vi.fn(async (_record: AccountRecord) => true);
     const saveStored = vi.fn();
 
     await expect(persistSetupAccountsRuntimeAware(
