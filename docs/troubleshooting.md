@@ -33,9 +33,110 @@ cc-router service install
 
 ---
 
+## Port already in use (EADDRINUSE)
+
+`cc-router start --foreground` stops with
+`Error: listen EADDRINUSE: address already in use 127.0.0.1:3456`. A background
+start reports that the process started but is not responding, and
+`cc-router logs` shows the same error.
+
+If the port belongs to a cc-router that is already running (`cc-router status`
+connects to it), use that one or stop it with `cc-router stop`. Otherwise find
+the process that holds the port:
+
+```bash
+# macOS / Linux
+lsof -nP -iTCP:3456 -sTCP:LISTEN
+# Linux without lsof
+ss -ltnp | grep 3456
+```
+
+```powershell
+# Windows, PowerShell
+Get-NetTCPConnection -LocalPort 3456 -State Listen | Select-Object LocalAddress, OwningProcess
+Get-Process -Id <OwningProcess>
+```
+
+```bat
+:: Windows, cmd (the PID is the last column)
+netstat -ano | findstr :3456
+tasklist /FI "PID eq <pid>"
+```
+
+End that process (`kill <pid>`, `Stop-Process -Id <pid>` or
+`taskkill /PID <pid>`), or run the router on another port and point your clients
+at it:
+
+```bash
+cc-router start --port 3457
+cc-router configure --port 3457         # Claude Code
+cc-router configure codex --port 3457   # Codex CLI, if you use it
+cc-router status --port 3457
+```
+
+`--port` applies to background and foreground runs; the auto-start service
+ignores it. To change the default port of every command, set `PORT` (see
+[environment variables](cli-reference.md#environment-variables)).
+
+---
+
+## Refusing to bind without a proxy secret
+
+```
+✗ Refusing to bind 0.0.0.0:3456 without a proxy secret.
+```
+
+The proxy is set to listen on the network (server mode, or `HOST` set to a
+non-loopback address) but has no password, so anyone who can reach the port
+could use your accounts. It exits instead of starting. An interactive
+`cc-router start` asks for a password when server mode has none, but
+`--foreground`, the auto-start service and a `HOST` you set yourself do not ask;
+in the background the message ends up in `cc-router logs`.
+
+Set a password and start again:
+
+```bash
+cc-router configure --generate-password   # or: --set-password <secret>
+cc-router start
+```
+
+Or keep the router on localhost: unset `HOST`, or run
+`cc-router start --reconfigure` and answer no to server mode. Clients on other
+devices need the password; see the next section.
+
+---
+
+## Invalid or missing proxy authentication token
+
+```json
+{"type":"error","error":{"type":"authentication_error","message":"Invalid or missing proxy authentication token"}}
+```
+
+This 401 comes from the router itself, not from Anthropic or OpenAI: the router
+has a password and the client sent none or the wrong one. Every client needs
+the current password:
+
+- **Claude Code on this machine:** `cc-router configure` writes it to
+  `ANTHROPIC_AUTH_TOKEN` in `~/.claude/settings.json`; `cc-router configure --show`
+  shows the current value.
+- **Claude Code on another device (client mode):** run
+  `cc-router client connect <url> --secret <password>` again.
+- **Codex CLI:** set `CC_ROUTER_TOKEN` to the password in the terminal you start
+  Codex from; see [Codex CLI & OpenAI](codex.md#when-the-router-has-a-password).
+- **Other clients:** send `Authorization: Bearer <password>` or
+  `x-api-key: <password>`.
+
+The proxy reads its password only when it starts. After
+`cc-router configure --generate-password`, `--set-password` or
+`--remove-password`, restart it (`cc-router stop`, then `cc-router start`), then
+restart running Claude Code and Codex sessions so they pick up the new value.
+
+---
+
 ## 401 Unauthorized errors
 
-The OAuth token is invalid or expired.
+Any other 401 comes from the provider: the account's OAuth token is invalid or
+expired.
 
 **Check token expiry:**
 ```bash
@@ -48,10 +149,10 @@ cc-router status --json | python3 -m json.tool
 cc-router stop && cc-router start
 ```
 
-**If the refresh token itself expired**, you need to re-add the account:
+**If the refresh token itself expired**, sign the account in again under the
+same id:
 ```bash
-cc-router setup --add
-# Log out and back in with that account in Claude Code first
+cc-router accounts reauth <id>
 ```
 
 ---
