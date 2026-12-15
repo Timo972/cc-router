@@ -102,6 +102,14 @@ interface AccountCooldowns {
    *  `definiteGlobal`: a merged expiry loses the sequence that justified it. */
   modelUntil: Map<string, CooldownEntry[]>;
   /**
+   * Per model family, overload holds (a 529 for one model), kept apart from
+   * `modelUntil` for the reason `definiteGlobal` keeps its scopes apart: no
+   * usage snapshot describes an overload, so only the clock releases these,
+   * and a quota cooldown for the same family must neither absorb nor release
+   * one.
+   */
+  modelOverloadUntil: Map<string, CooldownEntry[]>;
+  /**
    * Global cooldowns grouped by scope, and within a scope kept as separate
    * expiries rather than one maximum.
    *
@@ -535,6 +543,27 @@ export class TokenPool implements AccountPool<Account> {
     ));
   }
 
+  /**
+   * Hold one model family back on the exact account incarnation routed after
+   * an upstream overload. Anthropic sheds load per model, so other families
+   * stay routable. Purely time-based: no usage snapshot supersedes it.
+   */
+  setModelOverloadCooldownForAccount(
+    account: Account,
+    modelFamily: string,
+    durationMs: number,
+  ): void {
+    const expiry = this.proposedExpiry(account, durationMs);
+    const family = normalizeModelFamily(modelFamily);
+    if (expiry === undefined || family === undefined) return;
+    const state = this.cooldownsFor(account);
+    putEntries(state.modelOverloadUntil, family, cooldownEntries.merge(
+      state.modelOverloadUntil.get(family),
+      expiry,
+      this.nextSequence(),
+    ));
+  }
+
   /** Mark a conservative global cooldown as eligible for later narrowing. */
   setAmbiguousGlobalCooldownForAccount(
     account: Account,
@@ -596,7 +625,7 @@ export class TokenPool implements AccountPool<Account> {
     const family = normalizeModelFamily(context?.modelFamily ?? context?.requestedModel);
     return Math.max(
       current.globalUntil,
-      family ? cooldownEntries.latestUntil(current.modelUntil.get(family)) : 0,
+      family ? this.modelCooldownUntil(current, family) : 0,
     );
   }
 
@@ -627,10 +656,10 @@ export class TokenPool implements AccountPool<Account> {
     if (!current) return { globalUntilMs: 0, modelCooldowns: [] };
     return {
       globalUntilMs: current.globalUntil,
-      modelCooldowns: [...current.modelUntil]
-        .map(([modelFamily, entries]) => ({
+      modelCooldowns: this.cooledModelFamilies(current)
+        .map(modelFamily => ({
           modelFamily,
-          untilMs: cooldownEntries.latestUntil(entries),
+          untilMs: this.modelCooldownUntil(current, modelFamily),
         }))
         .filter(cooldown => cooldown.untilMs > 0)
         .sort((left, right) => left.modelFamily.localeCompare(right.modelFamily))
@@ -772,6 +801,7 @@ export class TokenPool implements AccountPool<Account> {
       state = {
         globalUntil: 0,
         modelUntil: new Map(),
+        modelOverloadUntil: new Map(),
         definiteGlobal: new Map(),
         pendingAmbiguous: new Map(),
       };
@@ -845,6 +875,9 @@ export class TokenPool implements AccountPool<Account> {
     for (const [family, entries] of state.modelUntil) {
       putEntries(state.modelUntil, family, cooldownEntries.live(entries, now));
     }
+    for (const [family, entries] of state.modelOverloadUntil) {
+      putEntries(state.modelOverloadUntil, family, cooldownEntries.live(entries, now));
+    }
     this.releaseCooldownsSupersededByUsage(account, state);
     this.recomputeGlobalUntil(state);
     this.deleteEmptyCooldowns(account, state);
@@ -905,9 +938,22 @@ export class TokenPool implements AccountPool<Account> {
   }
 
   private deleteEmptyCooldowns(account: Account, state: AccountCooldowns): void {
-    if (state.globalUntil === 0 && state.modelUntil.size === 0) {
+    if (state.globalUntil === 0 && state.modelUntil.size === 0 && state.modelOverloadUntil.size === 0) {
       this.cooldowns.delete(account);
     }
+  }
+
+  /** Every family with a model-scoped cooldown or overload hold on record. */
+  private cooledModelFamilies(state: AccountCooldowns): string[] {
+    return [...new Set([...state.modelUntil.keys(), ...state.modelOverloadUntil.keys()])];
+  }
+
+  /** A family's effective model-scoped expiry, quota cooldown and overload hold alike. */
+  private modelCooldownUntil(state: AccountCooldowns, family: string): number {
+    return Math.max(
+      cooldownEntries.latestUntil(state.modelUntil.get(family)),
+      cooldownEntries.latestUntil(state.modelOverloadUntil.get(family)),
+    );
   }
 
   private recomputeGlobalUntil(state: AccountCooldowns): void {
@@ -929,7 +975,7 @@ export class TokenPool implements AccountPool<Account> {
     if (!current) return 0;
     const expiries = [
       current.globalUntil,
-      ...[...current.modelUntil.values()].map(entries => cooldownEntries.latestUntil(entries)),
+      ...this.cooledModelFamilies(current).map(family => this.modelCooldownUntil(current, family)),
     ].filter(value => value > 0);
     return expiries.length > 0 ? Math.min(...expiries) : 0;
   }
