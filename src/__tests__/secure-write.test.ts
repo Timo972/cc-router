@@ -89,6 +89,44 @@ describe("writeFileSecureSync", () => {
     expect(leftovers()).toEqual([]);
   });
 
+  // Defender or the indexer often hold a file for longer than 150 ms; the
+  // save of a rotated refresh token must outlast that. The sleep is faked.
+  it("keeps retrying a Windows rename lock for about 1 to 2 seconds in total", () => {
+    const delays: number[] = [];
+    const { fs: locked, attempts } = fsWithRename(() => "EPERM");
+
+    expect(() => writeFileSecureSync(target, "new", { fs: locked, sleep: ms => delays.push(ms), platform: "win32" }))
+      .toThrow(/EPERM/);
+
+    const total = delays.reduce((sum, ms) => sum + ms, 0);
+    expect(total).toBeGreaterThanOrEqual(1_000);
+    expect(total).toBeLessThanOrEqual(2_000);
+    expect(attempts()).toBe(delays.length + 1);
+    for (let i = 1; i < delays.length; i++) expect(delays[i]!).toBeGreaterThanOrEqual(delays[i - 1]!);
+  });
+
+  it.each(["EPERM", "EBUSY", "EACCES"])("saves on Windows once a %s lock held for a second clears", code => {
+    let clock = 0;
+    const { fs: scanned } = fsWithRename(() => (clock < 1_000 ? code : undefined));
+
+    writeFileSecureSync(target, "new", { fs: scanned, sleep: ms => { clock += ms; }, platform: "win32" });
+
+    expect(readFileSync(target, "utf-8")).toBe("new");
+    expect(leftovers()).toEqual([]);
+  });
+
+  it("keeps the wait short elsewhere, where these errors do not clear by waiting", () => {
+    // EBUSY there is a bind-mounted file: the in-place write follows quickly,
+    // because the synchronous sleep blocks the whole proxy.
+    const delays: number[] = [];
+    const { fs: mounted } = fsWithRename(() => "EBUSY");
+
+    writeFileSecureSync(target, "new", { fs: mounted, sleep: ms => delays.push(ms), platform: "linux" });
+
+    expect(readFileSync(target, "utf-8")).toBe("new");
+    expect(delays.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(200);
+  });
+
   it("gives up on a rename that keeps failing with EPERM, keeps the old file and removes its temp file", () => {
     const { fs: locked, attempts } = fsWithRename(() => "EPERM");
 
