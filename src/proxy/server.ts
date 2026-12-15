@@ -95,7 +95,7 @@ import {
   createAnthropicRoutingMiddleware,
 } from "./anthropic-routing.js";
 import { createAllowanceView } from "./allowance.js";
-import { createRequestGuard } from "./request-guard.js";
+import { createRequestGuard, stripProxySecretHeaders } from "./request-guard.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts } from "../config/manager.js";
@@ -1951,9 +1951,12 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   }, proxy);
 
   // ─── Catch-all — forward everything else (LiteLLM UI, /v1/models, etc.) ──
+  // The proxy secret authenticates the client to cc-router only; it must never
+  // reach api.anthropic.com or LiteLLM with a request forwarded unchanged.
   app.use("/", createProxyMiddleware<Request, ServerResponse>({
     target,
     changeOrigin: true,
+    on: { proxyReq: proxyReq => stripProxySecretHeaders(proxyReq, secretMatches) },
   }));
 
   // ─── Graceful shutdown ────────────────────────────────────────────────────

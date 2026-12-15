@@ -124,3 +124,27 @@ export function createRequestGuard(options: RequestGuardOptions): RequestHandler
   };
 }
 
+/** The part of an outgoing request this module needs: Node's ClientRequest fits. */
+export interface OutgoingHeaders {
+  getHeader(name: string): number | string | string[] | undefined;
+  removeHeader(name: string): void;
+}
+
+/**
+ * Remove the proxy secret from a request cc-router forwards upstream unchanged
+ * (the catch-all proxy). In server mode clients present the secret as
+ * `Authorization: Bearer <secret>` or `x-api-key: <secret>`; neither may reach
+ * api.anthropic.com or LiteLLM. Other credentials are forwarded as before.
+ */
+export function stripProxySecretHeaders(
+  proxyReq: OutgoingHeaders,
+  secretMatches: (presented: string) => boolean,
+): void {
+  const auth = proxyReq.getHeader("authorization");
+  if (typeof auth === "string") {
+    const token = /^bearer\s+(.*)$/i.exec(auth.trim())?.[1] ?? auth.trim();
+    if (secretMatches(token.trim())) proxyReq.removeHeader("authorization");
+  }
+  const apiKey = proxyReq.getHeader("x-api-key");
+  if (typeof apiKey === "string" && secretMatches(apiKey.trim())) proxyReq.removeHeader("x-api-key");
+}

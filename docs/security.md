@@ -173,6 +173,14 @@ headers of its own.
 Refused requests get `403` with an Anthropic-style error body on `/v1/*` and
 `{"error": "..."}` elsewhere.
 
+## Forwarded requests
+
+Requests CC-Router does not handle itself (paths outside `/v1` and
+`/cc-router`, for example the LiteLLM UI) are forwarded to `api.anthropic.com`
+or LiteLLM as they are. Before forwarding, CC-Router removes `Authorization`
+and `x-api-key` when they carry the proxy secret, so the secret never reaches a
+third party. Other credentials, such as a LiteLLM key, are forwarded as before.
+
 ---
 
 ## Docker
@@ -196,3 +204,4 @@ In Docker mode, `accounts.json` is mounted from the host into the container. The
 | OpenAI refresh token rotation loss | Refreshes persist the rotated token immediately while preserving other providers |
 | DNS rebinding from a web page | Without a proxy secret only loopback `Host` names (plus `allowedHosts`) are served |
 | Cross-site requests from a web page | `/cc-router/*` refuses `Sec-Fetch-Site: cross-site`/`same-site` and a foreign `Origin` |
+| Proxy secret forwarded upstream | The catch-all proxy strips `Authorization`/`x-api-key` carrying the secret |

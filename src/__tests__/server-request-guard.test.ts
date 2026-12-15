@@ -1,5 +1,6 @@
 import { fork, type ChildProcess } from "node:child_process";
-import { request as httpRequest, type OutgoingHttpHeaders } from "node:http";
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,8 +9,9 @@ import { once } from "node:events";
 import { afterEach, expect, it } from "vitest";
 
 /**
- * The request guard, exercised through the real `startServer` wiring in an
- * isolated child process (temporary HOME, fake credentials, no upstream I/O).
+ * The request guard and the catch-all secret stripping, exercised through the
+ * real `startServer` wiring in an isolated child process (temporary HOME, fake
+ * credentials, no upstream I/O beyond a local stand-in for LiteLLM).
  */
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -108,9 +110,19 @@ it("local mode answers loopback names only and refuses cross-site management cal
   expect((await send(port, "/cc-router/accounts/fixture/reset-usage", { host: local, origin: "null" }, "POST")).status).toBe(403);
 });
 
-it("server mode skips the Host check and keeps the cross-site check", async () => {
+it("server mode skips the Host check, keeps the cross-site check, and never forwards the secret", async () => {
+  const upstreamHeaders: IncomingHttpHeaders[] = [];
+  const upstream: Server = createServer((req, res) => {
+    upstreamHeaders.push(req.headers);
+    res.setHeader("content-type", "application/json");
+    res.end(JSON.stringify({ upstream: true, path: req.url }));
+  });
+  await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", () => resolve()));
+  cleanup.push(() => new Promise<void>(resolve => upstream.close(() => resolve())));
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+
   const secret = "fixture-router-secret";
-  const port = await startFixture({ proxySecret: secret });
+  const port = await startFixture({ proxySecret: secret }, { LITELLM_URL: upstreamUrl });
   const bearer = { authorization: `Bearer ${secret}` };
 
   // LAN and reverse-proxy names are fine once the secret is checked.
@@ -121,4 +133,19 @@ it("server mode skips the Host check and keeps the cross-site check", async () =
   expect((await send(port, "/cc-router/accounts", {
     host: "proxy.example.com", origin: "https://attacker.example", ...bearer,
   })).status).toBe(403);
+
+  // Catch-all: forwarded to LiteLLM without the proxy secret.
+  const viaBearer = await send(port, "/ui/some-page", { host: `localhost:${port}`, ...bearer });
+  expect(viaBearer).toEqual({ status: 200, body: { upstream: true, path: "/ui/some-page" } });
+  const viaApiKey = await send(port, "/key/info", {
+    host: `localhost:${port}`, "x-api-key": secret, authorization: "Basic dXNlcjpwYXNz",
+  });
+  expect(viaApiKey.status).toBe(200);
+  expect(upstreamHeaders).toHaveLength(2);
+  expect(upstreamHeaders[0]!.authorization).toBeUndefined();
+  expect(upstreamHeaders[0]!["x-api-key"]).toBeUndefined();
+  // Credentials that are not the proxy secret keep flowing as before.
+  expect(upstreamHeaders[1]!.authorization).toBe("Basic dXNlcjpwYXNz");
+  expect(upstreamHeaders[1]!["x-api-key"]).toBeUndefined();
+  expect(JSON.stringify(upstreamHeaders)).not.toContain(secret);
 });

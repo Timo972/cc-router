@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createRequestGuard,
   parseHostname,
+  stripProxySecretHeaders,
   type RequestGuardOptions,
 } from "../proxy/request-guard.js";
 
@@ -200,5 +201,40 @@ describe.each([
     const headers = { host: `localhost:${port}`, origin: "https://claude.ai", "sec-fetch-site": "cross-site" };
     expect((await send(port, "/v1/messages", headers, "POST")).status).toBe(200);
     expect((await send(port, "/other", headers)).status).toBe(200);
+  });
+});
+
+describe("stripProxySecretHeaders", () => {
+  const secret = "cc-rtr-secret";
+  const matches = (value: string) => value === secret;
+
+  function fakeRequest(headers: Record<string, string>) {
+    const current = new Map(Object.entries(headers));
+    return {
+      getHeader: (name: string) => current.get(name),
+      removeHeader: (name: string) => { current.delete(name); },
+      headers: current,
+    };
+  }
+
+  it("removes Authorization and x-api-key when they carry the proxy secret", () => {
+    const req = fakeRequest({ authorization: `Bearer ${secret}`, "x-api-key": secret, accept: "*/*" });
+    stripProxySecretHeaders(req, matches);
+    expect([...req.headers.keys()]).toEqual(["accept"]);
+  });
+
+  it("matches the bearer scheme case-insensitively and a bare secret too", () => {
+    const lower = fakeRequest({ authorization: `bearer ${secret}` });
+    stripProxySecretHeaders(lower, matches);
+    expect(lower.headers.has("authorization")).toBe(false);
+    const bare = fakeRequest({ authorization: secret });
+    stripProxySecretHeaders(bare, matches);
+    expect(bare.headers.has("authorization")).toBe(false);
+  });
+
+  it("keeps credentials that are not the proxy secret", () => {
+    const req = fakeRequest({ authorization: "Bearer litellm-key", "x-api-key": "sk-other" });
+    stripProxySecretHeaders(req, matches);
+    expect(Object.fromEntries(req.headers)).toEqual({ authorization: "Bearer litellm-key", "x-api-key": "sk-other" });
   });
 });
