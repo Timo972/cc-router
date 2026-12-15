@@ -8,9 +8,7 @@ services:
       # (see docs/security.md) and change this to "0.0.0.0:${PORT:-3456}:3456".
       - "127.0.0.1:${PORT:-3456}:3456"
     volumes:
-      # Mount accounts.json read-write: cc-router must update it when tokens rotate.
-      # Run only one proxy for this file: the instance lock does not reach across
-      # the container boundary, so stop the host proxy (cc-router stop) first.
+      # Mount accounts.json read-write: cc-router must update it when tokens rotate
       - ${HOME}/.cc-router/accounts.json:/app/accounts.json
     environment:
       - PORT=3456
