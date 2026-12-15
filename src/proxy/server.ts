@@ -39,7 +39,8 @@ import { PROXY_PORT, LITELLM_URL, ACCOUNTS_PATH } from "../config/paths.js";
 import { loadGrokHealthSnapshots, type GrokAccountSnapshot } from "../providers/xai/overview.js";
 import { writePid, removePid, managesPidFile } from "../daemon/pid.js";
 import { acquireInstanceLock } from "../daemon/instance-lock.js";
-import { describeInstanceConflict, startupConflictExitCode } from "../daemon/startup-conflict.js";
+import { describeInstanceConflict, describePortInUse, startupConflictExitCode } from "../daemon/startup-conflict.js";
+import { listListeningPids } from "../daemon/launcher.js";
 import { registerShutdownRoute, shutdownSignals } from "../daemon/shutdown.js";
 import type { Account, AccountRateLimits, AccountRecord } from "./types.js";
 import { isTokenOnly } from "./types.js";
@@ -2077,6 +2078,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     openAIUsageRefresher.stop();
     accountInfoCache.stop();
     usageRuntime.close();
+    // A busy port is an operator problem, not a crash: one clear message
+    // instead of an unhandled-rejection stack, and an exit code a service
+    // manager does not answer with endless restarts.
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+      const [first, ...rest] = describePortInUse(port, await listListeningPids(port));
+      console.error(chalk.red(`\n${first}`));
+      for (const line of rest) console.error(chalk.yellow(line));
+      process.exit(startupConflictExitCode());
+    }
     throw error;
   }
 

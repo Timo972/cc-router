@@ -131,12 +131,17 @@ export function registerStart(program: Command): void {
         }
       } else {
         // background mode
-        await launchDaemon({
+        const launched = await launchDaemon({
           port,
           litellmUrl,
           accountsPath: opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined,
           serverMode: prefs.serverMode,
         });
+        // Not up (busy port, another instance): fail, so `start && claude` stops.
+        if (!launched) {
+          process.exitCode = 1;
+          return;
+        }
       }
 
       // ── Step 6: Print server mode instructions ─────────────────────────────

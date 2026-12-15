@@ -28,3 +28,16 @@ export function describeInstanceConflict(accountsFile: string, holder: InstanceR
     "  Stop it first: cc-router stop",
   ];
 }
+
+/**
+ * Lines explaining that the port is taken. `pids` are the listeners found on
+ * it (empty when they cannot be listed). The error code stays in the text so
+ * a log search for EADDRINUSE still finds it.
+ */
+export function describePortInUse(port: number, pids: number[]): string[] {
+  const holder = pids.length > 0 ? ` by PID ${pids.join(", ")}` : "";
+  return [
+    `✗ Port ${port} is already in use${holder} (EADDRINUSE).`,
+    "  Use --port <port> to pick another one, or run: cc-router stop",
+  ];
+}

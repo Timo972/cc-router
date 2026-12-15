@@ -17,6 +17,14 @@ const CLI_ENTRY = join(__dirname, "..", "cli", "index.js");
 // ─── Platform paths ──────────────────────────────────────────────────────────
 
 const LAUNCHD_LABEL = "com.cc-router.proxy";
+/**
+ * Minimum seconds between launchd respawns (launchd's default, made explicit).
+ * A crash loop restarts at most this often; a port or accounts-file conflict
+ * exits 0 instead (see startupConflictExitCode), which `SuccessfulExit=false`
+ * does not restart at all. Raising it would also delay a quick stop and start,
+ * which SERVICE_HEALTH_TIMEOUT_MS in cmd-start.ts is sized for.
+ */
+const LAUNCHD_THROTTLE_SECONDS = 10;
 const LAUNCHD_PLIST = join(os.homedir(), "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
 const SYSTEMD_DIR = join(os.homedir(), ".config", "systemd", "user");
 const SYSTEMD_SERVICE = join(SYSTEMD_DIR, "cc-router.service");
@@ -52,14 +60,35 @@ export function isServiceInstalled(): boolean {
   }
 }
 
+// ─── Unit inputs ─────────────────────────────────────────────────────────────
+
+/** Machine-specific values a service definition embeds. */
+export interface UnitEnv {
+  execPath: string;
+  cliEntry: string;
+  logPath: string;
+  home: string;
+  path: string;
+}
+
+function currentUnitEnv(): UnitEnv {
+  return {
+    execPath: process.execPath,
+    cliEntry: CLI_ENTRY,
+    logPath: LOG_PATH,
+    home: os.homedir(),
+    path: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin",
+  };
+}
+
 // ─── macOS LaunchAgent ───────────────────────────────────────────────────────
 
-function buildPlist(serverMode: boolean): string {
+export function buildPlist(serverMode: boolean, unit: UnitEnv = currentUnitEnv()): string {
   const envVars = serverMode
     ? `    <key>EnvironmentVariables</key>
     <dict>
       <key>PATH</key>
-      <string>${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}</string>
+      <string>${unit.path}</string>
       <key>HOST</key>
       <string>0.0.0.0</string>
       <key>CC_ROUTER_SERVICE</key>
@@ -68,7 +97,7 @@ function buildPlist(serverMode: boolean): string {
     : `    <key>EnvironmentVariables</key>
     <dict>
       <key>PATH</key>
-      <string>${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}</string>
+      <string>${unit.path}</string>
       <key>CC_ROUTER_SERVICE</key>
       <string>1</string>
     </dict>`;
@@ -81,8 +110,8 @@ function buildPlist(serverMode: boolean): string {
     <string>${LAUNCHD_LABEL}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>${process.execPath}</string>
-        <string>${CLI_ENTRY}</string>
+        <string>${unit.execPath}</string>
+        <string>${unit.cliEntry}</string>
         <string>start</string>
         <string>--foreground</string>
     </array>
@@ -93,12 +122,14 @@ function buildPlist(serverMode: boolean): string {
         <key>SuccessfulExit</key>
         <false/>
     </dict>
+    <key>ThrottleInterval</key>
+    <integer>${LAUNCHD_THROTTLE_SECONDS}</integer>
     <key>StandardOutPath</key>
-    <string>${LOG_PATH}</string>
+    <string>${unit.logPath}</string>
     <key>StandardErrorPath</key>
-    <string>${LOG_PATH}</string>
+    <string>${unit.logPath}</string>
     <key>WorkingDirectory</key>
-    <string>${os.homedir()}</string>
+    <string>${unit.home}</string>
 ${envVars}
 </dict>
 </plist>
@@ -235,23 +266,25 @@ async function launchctlUnload(): Promise<void> {
 
 // ─── Linux systemd user service ──────────────────────────────────────────────
 
-function buildSystemdUnit(serverMode: boolean): string {
+export function buildSystemdUnit(serverMode: boolean, unit: UnitEnv = currentUnitEnv()): string {
   const envLine = serverMode
-    ? `Environment=PATH=${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}\nEnvironment=HOST=0.0.0.0\nEnvironment=CC_ROUTER_SERVICE=1`
-    : `Environment=PATH=${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}\nEnvironment=CC_ROUTER_SERVICE=1`;
+    ? `Environment=PATH=${unit.path}\nEnvironment=HOST=0.0.0.0\nEnvironment=CC_ROUTER_SERVICE=1`
+    : `Environment=PATH=${unit.path}\nEnvironment=CC_ROUTER_SERVICE=1`;
 
+  // StartLimit* belong in [Unit] since systemd 230; under [Service] they are
+  // ignored and a failing start was retried forever.
   return `[Unit]
-Description=CC-Router — round-robin proxy for Claude Max
+Description=CC-Router: round-robin proxy for Claude Max
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=${process.execPath} ${CLI_ENTRY} start --foreground
+ExecStart=${unit.execPath} ${unit.cliEntry} start --foreground
 Restart=on-failure
 RestartSec=5
-StartLimitIntervalSec=60
-StartLimitBurst=5
 ${envLine}
 
 [Install]
