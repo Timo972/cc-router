@@ -453,21 +453,19 @@ export function orderAccountsForDashboard<T extends Pick<AccountStat, "id" | "pr
 }
 
 /**
- * When the router stops skipping an account it holds in a cooldown, in ms:
- * the global cooldown while one is active (it blocks every model), otherwise
- * the soonest requested-model (Claude) or bucket (Codex) cooldown. Undefined
- * when nothing is cooling.
+ * When the router stops skipping the whole account, in ms: its global
+ * cooldown while one is active (it blocks every model), else undefined.
+ * Requested-model (Claude) and bucket (Codex) cooldowns are left out on
+ * purpose. They can last days (a spent weekly Opus limit) while the account
+ * still serves other models, so they are listed under the selected account
+ * instead of replacing its 5h reset.
  */
-export function activeCooldownUntilMs(
-  account: Pick<AccountStat, "globalCooldownUntilMs" | "modelCooldowns" | "codexRateLimits">,
+export function accountCooldownUntilMs(
+  account: Pick<AccountStat, "globalCooldownUntilMs">,
   now = Date.now(),
 ): number | undefined {
-  if (account.globalCooldownUntilMs && account.globalCooldownUntilMs > now) return account.globalCooldownUntilMs;
-  const scoped = [
-    ...(account.modelCooldowns ?? []).map(cooldown => cooldown.untilMs),
-    ...(account.codexRateLimits?.buckets ?? []).map(bucket => bucket.cooldownUntilMs),
-  ].filter(untilMs => untilMs > now);
-  return scoped.length > 0 ? Math.min(...scoped) : undefined;
+  const until = account.globalCooldownUntilMs;
+  return until !== undefined && until > now ? until : undefined;
 }
 
 /** Compact view hides healthy/inactive model rows; selection shows the full set. */
@@ -2406,10 +2404,10 @@ function AccountRow({ account: a, selected, narrow = false }: { account: Account
     ? weeklyWindow
     : hasClaudeQuota ? globalCapacity.sevenDay : undefined;
   const creditsLabel = resetCreditsColumnLabel(a);
-  // The router skips a cooling account (for every model, or for the model or
-  // bucket that hit its limit): the dot turns yellow and the ↻5h cell counts
-  // down to when routing resumes, instead of a green row with no time.
-  const cooldownUntilMs = activeCooldownUntilMs(a);
+  // The router skips an account in a global cooldown for every model: the dot
+  // turns yellow and the ↻5h cell counts down to when routing resumes. A model
+  // or bucket cooldown only shows in the selected account's rows below.
+  const cooldownUntilMs = accountCooldownUntilMs(a);
   const cooling = cooldownUntilMs !== undefined;
   // The selected row lists its dynamic model/bucket allowances and cooldowns.
   const capacityRows = selected ? selectedCapacityRows(a) : [];

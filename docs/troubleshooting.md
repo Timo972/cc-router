@@ -68,8 +68,9 @@ dashboard, press `Tab` to focus ACCOUNTS and select the account: the rows under
 it show the requested model's capacity, its snapshot freshness, and its reset or
 cooldown. The row distinguishes included allowance, paid-extra use, an
 applicable requested-model cooldown, and stale or unavailable usage data. An
-account the router skips for a cooldown has a yellow `◌` dot, and its `↻5h`
-cell shows when the cooldown ends.
+account in a global cooldown has a yellow `◌` dot, and its `↻5h` cell shows
+when that cooldown ends. A requested-model cooldown shows only in the rows
+under the selected account, because the account still serves other models.
 
 When Anthropic returns a 429, cc-router passes it through unchanged, records a
 global or unambiguous requested-model cooldown, invalidates that session's
