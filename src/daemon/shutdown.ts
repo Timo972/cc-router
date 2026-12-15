@@ -44,28 +44,43 @@ export function registerShutdownRoute(app: Express, onShutdown: () => void, pid:
   app.post(SHUTDOWN_PATH, createShutdownHandler(onShutdown, pid));
 }
 
+/** What the proxy on a port said to a shutdown request. */
+export type ShutdownReply =
+  /** It is shutting down, and named its PID. */
+  | { status: "accepted"; pid: number }
+  /**
+   * 403: it saw a caller that is not on its machine. A proxy in a container
+   * behind a published port sees the Docker gateway, not loopback; whatever
+   * listens on the port here is then Docker's port forwarder, not cc-router.
+   */
+  | { status: "forbidden" }
+  /** Nothing answered, the route is unknown (an older proxy), or auth failed. */
+  | { status: "unavailable" };
+
 /**
- * Ask the proxy on `port` to shut down. Resolves with the PID it named, or
- * null when nothing answered or it does not know the route (a proxy from an
- * older version forwards the path upstream and gets a 404).
+ * Ask the proxy on `port` to shut down. A proxy from an older version does
+ * not know the route: it forwards the path upstream and gets a 404.
  */
 export async function requestShutdown(
   port: number,
   secret: string | undefined,
   fetchImpl: typeof fetch = fetch,
-): Promise<{ pid: number } | null> {
+): Promise<ShutdownReply> {
   try {
     const res = await fetchImpl(`http://localhost:${port}${SHUTDOWN_PATH}`, {
       method: "POST",
       headers: secret ? { authorization: `Bearer ${secret}` } : {},
       signal: AbortSignal.timeout(2_000),
     });
-    if (res.status !== 202) return null;
+    if (res.status === 403) return { status: "forbidden" };
+    if (res.status !== 202) return { status: "unavailable" };
     const body = await res.json() as { status?: unknown; pid?: unknown };
-    if (body.status !== "shutting_down" || !Number.isInteger(body.pid) || (body.pid as number) <= 0) return null;
-    return { pid: body.pid as number };
+    if (body.status !== "shutting_down" || !Number.isInteger(body.pid) || (body.pid as number) <= 0) {
+      return { status: "unavailable" };
+    }
+    return { status: "accepted", pid: body.pid as number };
   } catch {
-    return null;
+    return { status: "unavailable" };
   }
 }
 

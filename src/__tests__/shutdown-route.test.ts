@@ -99,19 +99,25 @@ describe("requestShutdown", () => {
   it("returns the PID the proxy named and sends the proxy secret", async () => {
     const fetchImpl = vi.fn(async () => Response.json({ status: "shutting_down", pid: 4242 }, { status: 202 }));
 
-    expect(await requestShutdown(4100, "router-secret", fetchImpl)).toEqual({ pid: 4242 });
+    expect(await requestShutdown(4100, "router-secret", fetchImpl)).toEqual({ status: "accepted", pid: 4242 });
     expect(fetchImpl).toHaveBeenCalledWith("http://localhost:4100/cc-router/shutdown", expect.objectContaining({
       method: "POST",
       headers: { authorization: "Bearer router-secret" },
     }));
   });
 
-  it("returns null when nothing answers, the route is missing, or the reply is not a shutdown", async () => {
-    expect(await requestShutdown(4100, undefined, async () => { throw new Error("ECONNREFUSED"); })).toBeNull();
+  it("is unavailable when nothing answers, the route is missing, or the reply is not a shutdown", async () => {
+    const unavailable = { status: "unavailable" };
+    expect(await requestShutdown(4100, undefined, async () => { throw new Error("ECONNREFUSED"); })).toEqual(unavailable);
     // A proxy from before this route forwards the path upstream: a 404.
-    expect(await requestShutdown(4100, undefined, async () => new Response("not found", { status: 404 }))).toBeNull();
-    expect(await requestShutdown(4100, undefined, async () => Response.json({ status: "ok" }, { status: 202 }))).toBeNull();
-    expect(await requestShutdown(4100, undefined, async () => Response.json({ error: "auth" }, { status: 401 }))).toBeNull();
+    expect(await requestShutdown(4100, undefined, async () => new Response("not found", { status: 404 }))).toEqual(unavailable);
+    expect(await requestShutdown(4100, undefined, async () => Response.json({ status: "ok" }, { status: 202 }))).toEqual(unavailable);
+    expect(await requestShutdown(4100, undefined, async () => Response.json({ error: "auth" }, { status: 401 }))).toEqual(unavailable);
+  });
+
+  it("tells a refused local shutdown (403) apart, so stop does not fall back to killing by port", async () => {
+    expect(await requestShutdown(4100, undefined, async () => Response.json({ error: "local only" }, { status: 403 })))
+      .toEqual({ status: "forbidden" });
   });
 });
 
