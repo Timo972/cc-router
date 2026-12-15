@@ -608,7 +608,7 @@ describe("refresh response handling", () => {
     ["a negative lifetime", -5],
     ["an overflowing lifetime", 1e308],
     ["a non-numeric string lifetime", "soon"],
-  ])("adopts and saves new tokens with %s, due for another refresh at once", async (_label, expiresIn) => {
+  ])("adopts and saves new tokens with %s, due for the next refresh check", async (_label, expiresIn) => {
     vi.useFakeTimers();
     vi.setSystemTime(1_800_000_000_000);
     const account = makePoolAccount(Date.now() + 5 * 60 * 1000);
@@ -628,10 +628,12 @@ describe("refresh response handling", () => {
     expect(account.tokens.accessToken).toBe("sk-ant-oat01-NEW");
     expect(account.tokens.refreshToken).toBe("sk-ant-ort01-NEW");
     expect(saved).toEqual(["sk-ant-ort01-NEW"]);
-    // With no known lifetime the new token counts as expiring now, so the
-    // next check refreshes it again with the new refresh token.
-    expect(account.tokens.expiresAt).toBe(1_800_000_000_000);
+    // With no known lifetime the new token gets a short provisional one: the
+    // next loop check refreshes it again with the new refresh token, while
+    // requests keep using it instead of each waiting for a refresh.
+    expect(account.tokens.expiresAt).toBe(1_800_000_000_000 + 9 * 60 * 1000);
     expect(needsRefresh(account)).toBe(true);
+    expect(accessTokenNeedsReplacement(account)).toBe(false);
     expect(account.healthy).toBe(true);
   });
 

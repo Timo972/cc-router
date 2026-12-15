@@ -36,6 +36,13 @@ const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const ACCESS_TOKEN_EXPIRY_SKEW_MS = 60_000;
 
 /**
+ * The provisional lifetime of a token granted without a usable `expires_in`:
+ * inside the refresh window, so the next check renews it, and still longer
+ * than one check interval before requests would have to wait for it.
+ */
+const UNKNOWN_LIFETIME_MS = REFRESH_BUFFER_MS - ACCESS_TOKEN_EXPIRY_SKEW_MS;
+
+/**
  * An upstream 401 this soon after a successful refresh is not taken as proof
  * that the new token is bad: the request may have carried the previous token,
  * or the 401 has another cause. Rotating again would not help.
@@ -480,7 +487,7 @@ interface ParsedRefreshResponse {
   rotatedRefreshToken?: string;
   /** The full new credential set, or null when the payload grants no access token. */
   tokens: OAuthTokens | null;
-  /** False when `expires_in` was unusable and `tokens.expiresAt` was set to now. */
+  /** False when `expires_in` was unusable and `tokens.expiresAt` is provisional. */
   expiryKnown: boolean;
 }
 
@@ -511,7 +518,8 @@ function expiryFrom(expiresIn: unknown, now: number): number | undefined {
  * answers 200 with a new refresh token it has revoked the old one, so the
  * next refresh got invalid_grant and the account needed a new sign-in. A new
  * refresh token is therefore always reported, and an unusable lifetime only
- * makes the new access token due at once instead of discarding it.
+ * makes the new access token due for the next refresh check instead of
+ * discarding it.
  */
 function parseRefreshResponse(payload: unknown, current: OAuthTokens, now: number): ParsedRefreshResponse {
   if (typeof payload !== "object" || payload === null) return { tokens: null, expiryKnown: false };
@@ -536,9 +544,11 @@ function parseRefreshResponse(payload: unknown, current: OAuthTokens, now: numbe
     tokens: {
       accessToken: data.access_token,
       ...(refreshToken ? { refreshToken } : {}),
-      // An unknown lifetime counts as expiring now, so the next check
-      // refreshes again with the new refresh token.
-      expiresAt: expiresAt ?? now,
+      // An unknown lifetime gets a provisional one inside the refresh window:
+      // the next loop check refreshes again with the new refresh token, and
+      // requests keep using the new access token meanwhile. Counting it as
+      // expired would make every request wait for a refresh of its own.
+      expiresAt: expiresAt ?? now + UNKNOWN_LIFETIME_MS,
       scopes: scopes.length > 0 ? scopes : current.scopes,
     },
     expiryKnown: expiresAt !== undefined,
