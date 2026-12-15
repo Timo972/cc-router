@@ -1,6 +1,6 @@
 import { coordinateAccountWrite, withUsageRename } from "../usage/account-lifecycle.js";
 import { dirname } from "node:path";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, copyFileSync, chmodSync, openSync, fsyncSync, closeSync } from "fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, copyFileSync, chmodSync, openSync, fsyncSync, closeSync, unlinkSync, ftruncateSync, lstatSync, realpathSync } from "fs";
 import { randomBytes } from "crypto";
 import { CONFIG_DIR, ACCOUNTS_PATH, CONFIG_PATH } from "./paths.js";
 import { ConfigFileError } from "./config-file-error.js";
@@ -24,21 +24,109 @@ export function ensureConfigDir(): void {
   try { chmodSync(CONFIG_DIR, SECRET_DIR_MODE); } catch { /* best effort */ }
 }
 
+/** The fs calls writeFileSecureSync makes. Injectable so tests can fail them. */
+export interface SecureWriteFs {
+  writeFileSync: typeof writeFileSync;
+  chmodSync: typeof chmodSync;
+  openSync: typeof openSync;
+  fsyncSync: typeof fsyncSync;
+  closeSync: typeof closeSync;
+  renameSync: typeof renameSync;
+  unlinkSync: typeof unlinkSync;
+  ftruncateSync: typeof ftruncateSync;
+}
+
+export interface SecureWriteOptions {
+  fs?: SecureWriteFs;
+  sleep?: (ms: number) => void;
+}
+
 /**
- * Atomic + private write for credential files: write tmp as 0600 (umask can
- * clear bits, so chmod defensively), then rename. rename preserves the source
- * inode's mode, so the destination ends up 0600 even if it previously existed
- * world-readable. On Windows `mode` is largely ignored; the file lives under
- * the user profile and is protected by the profile ACL.
+ * Waits between rename attempts. Windows refuses to replace a file for a
+ * moment while an editor, indexer or antivirus scanner has it open.
  */
-function writeFileSecureSync(path: string, data: string): void {
-  const tmp = path + ".tmp";
-  writeFileSync(tmp, data, { encoding: "utf-8", mode: SECRET_FILE_MODE });
-  try { chmodSync(tmp, SECRET_FILE_MODE); } catch { /* best effort */ }
-  const fd = openSync(tmp, "r");
-  try { fsyncFileBestEffort(fd); } finally { closeSync(fd); }
-  renameSync(tmp, path);
-  try { chmodSync(path, SECRET_FILE_MODE); } catch { /* best effort */ }
+const RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80];
+const RENAME_RETRY_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
+/**
+ * Rename failures that mean the target can only be written in place. A
+ * Docker single-file bind mount pins the target's inode, so a rename onto it
+ * fails with EBUSY (or EXDEV) every time.
+ */
+const IN_PLACE_WRITE_CODES = new Set(["EBUSY", "EXDEV"]);
+
+function sleepSync(ms: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function errnoCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | undefined)?.code;
+}
+
+/** Write through a symlink (a dotfiles-managed settings.json) instead of replacing the link. */
+function resolveSymlink(path: string): string {
+  try {
+    return lstatSync(path).isSymbolicLink() ? realpathSync(path) : path;
+  } catch {
+    return path;
+  }
+}
+
+/**
+ * Atomic + private write for credential files: write a temp file as 0600
+ * (umask can clear bits, so chmod defensively), then rename it over the
+ * target. rename preserves the source inode's mode, so the destination ends
+ * up 0600 even if it previously existed world-readable. On Windows `mode` is
+ * largely ignored; the file lives under the user profile and is protected by
+ * the profile ACL.
+ *
+ * The temp name is unique per write, so two processes saving at once never
+ * share one. A rename that fails for a moment is retried; one that can never
+ * succeed onto a bind-mounted file falls back to rewriting it in place.
+ */
+export function writeFileSecureSync(path: string, data: string, options: SecureWriteOptions = {}): void {
+  const io: SecureWriteFs = options.fs ?? {
+    writeFileSync, chmodSync, openSync, fsyncSync, closeSync, renameSync, unlinkSync, ftruncateSync,
+  };
+  const sleep = options.sleep ?? sleepSync;
+  const target = resolveSymlink(path);
+  const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+  try {
+    io.writeFileSync(tmp, data, { encoding: "utf-8", mode: SECRET_FILE_MODE });
+    try { io.chmodSync(tmp, SECRET_FILE_MODE); } catch { /* best effort */ }
+    const fd = io.openSync(tmp, "r");
+    try { fsyncFileBestEffort(fd, io.fsyncSync); } finally { io.closeSync(fd); }
+    renameWithRetry(io, tmp, target, sleep);
+  } catch (error) {
+    try { io.unlinkSync(tmp); } catch { /* never created, or already gone */ }
+    if (!IN_PLACE_WRITE_CODES.has(errnoCode(error) ?? "")) throw error;
+    writeInPlace(io, target, data);
+  }
+  try { io.chmodSync(target, SECRET_FILE_MODE); } catch { /* best effort */ }
+}
+
+function renameWithRetry(io: SecureWriteFs, from: string, to: string, sleep: (ms: number) => void): void {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      io.renameSync(from, to);
+      return;
+    } catch (error) {
+      const delay = RENAME_RETRY_DELAYS_MS[attempt];
+      if (delay === undefined || !RENAME_RETRY_CODES.has(errnoCode(error) ?? "")) throw error;
+      sleep(delay);
+    }
+  }
+}
+
+/** Not atomic, so only the last resort: the backup of accounts.json covers a torn write. */
+function writeInPlace(io: SecureWriteFs, path: string, data: string): void {
+  const fd = io.openSync(path, "r+");
+  try {
+    io.ftruncateSync(fd, 0);
+    io.writeFileSync(fd, data, "utf-8");
+    fsyncFileBestEffort(fd, io.fsyncSync);
+  } finally {
+    io.closeSync(fd);
+  }
 }
 
 export function fsyncFileBestEffort(

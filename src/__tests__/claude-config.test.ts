@@ -36,7 +36,10 @@ vi.mock("fs", async () => {
       return (actual.readFileSync as (...values: unknown[]) => unknown)(...args);
     },
     writeFileSync: (...args: unknown[]) => {
-      if (String(args[0]) === TEST_STATE.failWritePath) fail("permission denied", args[0]);
+      // Secure writes go to a unique temp file next to the target first.
+      if (TEST_STATE.failWritePath && String(args[0]).startsWith(TEST_STATE.failWritePath)) {
+        fail("permission denied", args[0]);
+      }
       return (actual.writeFileSync as (...values: unknown[]) => unknown)(...args);
     },
   };
@@ -504,16 +507,16 @@ describe("removeClaudeSettings", () => {
 
   it("keeps the backup and propagates config cleanup failure after settings removal", () => {
     writeClaudeSettings(3456);
-    fs.mkdirSync(`${MOCK_DIR}/config.json.tmp`);
+    TEST_STATE.failWritePath = `${MOCK_DIR}/config.json`;
 
-    expect(() => removeClaudeSettings()).toThrow();
+    expect(() => removeClaudeSettings()).toThrow(/EACCES/);
 
     let config = JSON.parse(fs.readFileSync(`${MOCK_DIR}/config.json`, "utf-8"));
     expect(config.claudeEnvBackup).toBeDefined();
     const settings = JSON.parse(fs.readFileSync(settingsPath(), "utf-8"));
     expect(settings.env).toBeUndefined();
 
-    fs.rmdirSync(`${MOCK_DIR}/config.json.tmp`);
+    TEST_STATE.failWritePath = undefined;
     removeClaudeSettings();
     config = JSON.parse(fs.readFileSync(`${MOCK_DIR}/config.json`, "utf-8"));
     expect(config.claudeEnvBackup).toBeUndefined();
