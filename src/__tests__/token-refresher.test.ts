@@ -11,6 +11,7 @@ import {
   refreshAccountsOnce,
   refreshAccountIfCurrent,
   refreshAccountToken,
+  refreshAfterUpstream401,
   reserveAccountForDeletion,
   saveAccounts,
 } from "../proxy/token-refresher.js";
@@ -968,5 +969,96 @@ describe("persisting authExpired", () => {
     expect(account.authExpired).toBe(false);
     expect(written[0]).not.toHaveProperty("authExpired");
     expect(deserialize(written)[0]).toMatchObject({ healthy: true, authExpired: false });
+  });
+});
+
+// ─── refreshes triggered by an upstream 401 ──────────────────────────────────
+
+describe("refreshAfterUpstream401", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it("does not rotate a token that was refreshed less than a minute ago", async () => {
+    const account = makeAccount(Date.now() + 8 * 60 * 60 * 1000);
+    account.lastRefresh = Date.now() - 10_000;
+    const pool = new TokenPool([account]);
+    const persist = vi.fn();
+
+    expect(await refreshAfterUpstream401(account, pool, { persist })).toBe(false);
+
+    expect(fetch).not.toHaveBeenCalled();
+    expect(needsRefresh(account)).toBe(false);
+    expect(accessTokenNeedsReplacement(account)).toBe(false);
+  });
+
+  it("rotates an older token once for a burst of 401s and lets requests wait for it", async () => {
+    const account = makeAccount(Date.now() + 8 * 60 * 60 * 1000);
+    account.lastRefresh = Date.now() - 2 * 60_000;
+    const pool = new TokenPool([account]);
+    const persist = vi.fn();
+    const response = deferred<Response>();
+    vi.mocked(fetch).mockImplementation(() => response.promise);
+
+    const first = refreshAfterUpstream401(account, pool, { persist });
+    const second = refreshAfterUpstream401(account, pool, { persist });
+    // The rejected token is due and cannot be sent again as it is.
+    expect(needsRefresh(account)).toBe(true);
+    expect(accessTokenNeedsReplacement(account)).toBe(true);
+
+    response.resolve(successfulRefreshResponse("AFTER-401"));
+    expect(await first).toBe(true);
+    expect(await second).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(persist).toHaveBeenCalledTimes(1);
+
+    // The replacement is neither due nor rejected, and a 401 right after it
+    // does not start another rotation.
+    expect(needsRefresh(account)).toBe(false);
+    expect(accessTokenNeedsReplacement(account)).toBe(false);
+    expect(await refreshAfterUpstream401(account, pool, { persist })).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("never posts for an account that cannot be refreshed", async () => {
+    const expired = makeAccount(Date.now() + 8 * 60 * 60 * 1000);
+    expired.authExpired = true;
+    const tokenOnly = makeAccount(Date.now() + 8 * 60 * 60 * 1000);
+    delete tokenOnly.tokens.refreshToken;
+    tokenOnly.id = "token-only";
+    const pool = new TokenPool([expired, tokenOnly]);
+
+    expect(await refreshAfterUpstream401(expired, pool, { persist: vi.fn() })).toBe(false);
+    expect(await refreshAfterUpstream401(tokenOnly, pool, { persist: vi.fn() })).toBe(false);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it("respects the pause after a transient refresh failure", async () => {
+    vi.useFakeTimers();
+    const account = makeAccount(Date.now() + 8 * 60 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    const persist = vi.fn();
+    vi.mocked(fetch).mockImplementation(async () => ({
+      ok: false,
+      status: 503,
+      text: async () => "Service Unavailable",
+    }) as Response);
+
+    expect(await refreshAfterUpstream401(account, pool, { persist })).toBe(false);
+    expect(await refreshAfterUpstream401(account, pool, { persist })).toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // The token stays usable meanwhile; once the pause is over it is due.
+    expect(account.healthy).toBe(true);
+    expect(needsRefresh(account)).toBe(false);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(needsRefresh(account)).toBe(true);
   });
 });

@@ -12,6 +12,7 @@ import { createLocalRoutingErrorLog } from "../proxy/stats.js";
 import {
   needsRefresh,
   refreshAccountIfCurrent,
+  refreshAfterUpstream401,
 } from "../proxy/token-refresher.js";
 import type { Account } from "../proxy/types.js";
 import { DEFAULT_RATE_LIMITS } from "../proxy/types.js";
@@ -568,4 +569,70 @@ describe("Anthropic refresh middleware", () => {
     expect(outcome.inFlightAfter).toBe(0);
     expect(onRefreshFailure).toHaveBeenCalledTimes(1);
   }, 10_000);
+});
+
+describe("Anthropic refresh middleware after an upstream 401", () => {
+  it("holds the client's retry until the refresh forced by the 401 lands", async () => {
+    const account = makeAccount("a");
+    account.tokens.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+    const pool = new TokenPool([account]);
+    const sessionRouter = new SessionRouter(pool);
+    const refreshResponse = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => refreshResponse.promise));
+    let persisted = false;
+    const persist = vi.fn(() => { persisted = true; });
+    // Anthropic just answered 401 for the current token.
+    const forcedRefresh = refreshAfterUpstream401(account, pool, { persist });
+    let joinedRefresh: Promise<boolean> | undefined;
+    let tokenAtForward = "";
+    let persistedAtForward = false;
+    const forwarded = vi.fn();
+
+    const app = express();
+    app.use(createAnthropicRoutingMiddleware({ sessionRouter }));
+    app.use(createAnthropicRefreshMiddleware({
+      needsRefresh,
+      refresh: selected => {
+        joinedRefresh = refreshAccountIfCurrent(selected, pool, { persist });
+        return joinedRefresh;
+      },
+      onRefreshFailure: vi.fn(),
+    }));
+    app.use((_req, res) => {
+      forwarded();
+      tokenAtForward = account.tokens.accessToken;
+      persistedAtForward = persisted;
+      res.end("forwarded");
+    });
+    const server = createServer(app);
+    const port = await listen(server);
+    const retry = send({
+      host: "127.0.0.1",
+      port,
+      path: "/v1/messages",
+      headers: { "X-Claude-Code-Session-Id": "session-a" },
+    });
+
+    try {
+      await vi.waitFor(() => expect(joinedRefresh).toBeDefined());
+      await new Promise(resolve => setImmediate(resolve));
+      expect(forwarded).not.toHaveBeenCalled();
+      expect(fetch).toHaveBeenCalledTimes(1);
+
+      refreshResponse.resolve(successfulRefreshResponse());
+      expect(await forcedRefresh).toBe(true);
+      expect((await retry).status).toBe(200);
+
+      expect(joinedRefresh).toBe(forcedRefresh);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(persist).toHaveBeenCalledTimes(1);
+      expect(tokenAtForward).toBe("rotated-access");
+      expect(persistedAtForward).toBe(true);
+    } finally {
+      refreshResponse.resolve(successfulRefreshResponse());
+      await Promise.allSettled([forcedRefresh, retry]);
+      vi.unstubAllGlobals();
+      await close(server);
+    }
+  });
 });

@@ -36,6 +36,13 @@ const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 const ACCESS_TOKEN_EXPIRY_SKEW_MS = 60_000;
 
 /**
+ * An upstream 401 this soon after a successful refresh is not taken as proof
+ * that the new token is bad: the request may have carried the previous token,
+ * or the 401 has another cause. Rotating again would not help.
+ */
+export const MIN_UPSTREAM_401_REFRESH_INTERVAL_MS = 60_000;
+
+/**
  * Longest one refresh may take, response headers and body together. Without
  * it a stalled token endpoint held the refresh lock, and every request
  * waiting on it, for undici's 300 s header timeout. Mirrors the OpenAI
@@ -60,6 +67,9 @@ interface RefreshBackoff {
  * request. Cleared by the next successful refresh.
  */
 const refreshBackoff = new WeakMap<Account, RefreshBackoff>();
+
+/** The access token Anthropic last answered with 401, per account; moot once replaced. */
+const rejectedAccessTokens = new WeakMap<Account, string>();
 
 /** Exact-object locks prevent stale account incarnations from sharing work. */
 const rawRefreshLocks = new Map<Account, Promise<boolean>>();
@@ -261,17 +271,44 @@ export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}
   // has nothing to fall back on, so it is always due.
   if (!account.healthy || account.tokens.expiresAt <= now) return true;
   if (!options.ignoreBackoff && (refreshBackoff.get(account)?.until ?? 0) > now) return false;
-  return (account.tokens.expiresAt - now) < REFRESH_BUFFER_MS;
+  return accessTokenRejected(account) || (account.tokens.expiresAt - now) < REFRESH_BUFFER_MS;
 }
 
 /**
  * True when a request cannot simply go out with the account's current access
- * token: it has expired or is about to. Only then is a request worth holding
- * for the refresh; otherwise the refresh finishes in the background and the
- * next request picks up its result.
+ * token: it has expired, is about to, or Anthropic answered it with a 401.
+ * Only then is a request worth holding for the refresh; otherwise the refresh
+ * finishes in the background and the next request picks up its result.
  */
 export function accessTokenNeedsReplacement(account: Account, now: number = Date.now()): boolean {
-  return account.tokens.expiresAt - now <= ACCESS_TOKEN_EXPIRY_SKEW_MS;
+  return account.tokens.expiresAt - now <= ACCESS_TOKEN_EXPIRY_SKEW_MS || accessTokenRejected(account);
+}
+
+function accessTokenRejected(account: Account): boolean {
+  return rejectedAccessTokens.get(account) === account.tokens.accessToken;
+}
+
+/**
+ * React to an upstream 401 for this account. Every 401 on any /v1 path used
+ * to force a new rotation with no minimum interval, so a 401 with another
+ * cause rotated the refresh token on every request.
+ *
+ * A 401 within MIN_UPSTREAM_401_REFRESH_INTERVAL_MS of the last successful
+ * refresh is now ignored. Otherwise the token is marked rejected, so requests
+ * routed to the account wait (bounded) for its replacement instead of sending
+ * it again, and a refresh starts or is joined, unless the account is pausing
+ * after a transient failure.
+ */
+export function refreshAfterUpstream401(
+  account: Account,
+  pool: AccountOwnershipView,
+  options: RefreshAccountIfCurrentOptions = {},
+): Promise<boolean> {
+  if (account.authExpired || isTokenOnly(account.tokens)) return Promise.resolve(false);
+  if (Date.now() - account.lastRefresh < MIN_UPSTREAM_401_REFRESH_INTERVAL_MS) return Promise.resolve(false);
+  rejectedAccessTokens.set(account, account.tokens.accessToken);
+  if (!needsRefresh(account)) return Promise.resolve(false);
+  return refreshAccountIfCurrent(account, pool, options);
 }
 
 /**
