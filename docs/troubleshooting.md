@@ -68,10 +68,17 @@ requested model's capacity row, its snapshot freshness, and the earliest reset
 or cooldown. The row distinguishes included allowance, paid-extra use, an
 applicable requested-model cooldown, and stale or unavailable usage data.
 
-When Anthropic returns a 429, cc-router passes it through unchanged, records a
-global or unambiguous requested-model cooldown, invalidates that session's
-binding, and lets the client's next retry choose another usable account. It
-does not retry a started request itself.
+When Anthropic returns a 429 before any response byte has reached the client,
+cc-router puts that account on a cooldown (global, or only for the requested
+model when that is unambiguous), drops the session's binding, and retries the
+same request on another eligible account, up to 3 upstream attempts in total.
+A 5xx is retried as well. The client sees the 429 only when no other
+account is eligible or every attempt failed; that last upstream response is
+then passed through unchanged. A response that has already started streaming
+is never retried. This failover is on by default. With `"autoFailover": false`
+in `~/.cc-router/config.json` (and a restart), every 429 passes straight
+through and the client owns all retries. See
+[session routing](session-routing.md#failure-handling).
 
 When all configured accounts are already hard-blocked, cc-router does not call
 Anthropic. It returns a local Anthropic-shaped 429 whenever any account has a
@@ -89,9 +96,10 @@ evidence until reset and otherwise falls back to global response-header state;
 it does not treat stale paid-extra state as spend authorization. Repeated
 refresh failures back off automatically.
 
-If it happens frequently with a single account, add more accounts:
+What you can do: wait for the `Retry-After` time or the reset shown in
+`cc-router status`, or add more accounts so failover has somewhere to go:
 ```bash
-cc-router setup --add
+cc-router accounts login
 ```
 
 Configured per-account caps are soft and may be bypassed only when every
