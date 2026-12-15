@@ -84,6 +84,22 @@ describe("writeAddonScript", () => {
     expect(readFileSync(addonPath(), "utf-8")).toBe(expected);
   });
 
+  it("embeds a secret and target holding `$` replacement patterns literally", () => {
+    // String.prototype.replace reads $&, $`, $' and $$ in a replacement string.
+    const secret = "a$&b$$c$'d$`e";
+    const target = "http://localhost:4567/$&$'";
+    manager.writeAddonScript(target, secret);
+    const written = readFileSync(addonPath(), "utf-8");
+    expect(written).toContain(`os.environ.get("CC_ROUTER_TARGET", ${JSON.stringify(target)})`);
+    expect(written).toContain(`os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`);
+    // Only the two values changed: the rest of the template is untouched.
+    expect(written.length).toBe(
+      readFileSync(shippedAddon, "utf-8").length
+        + JSON.stringify(target).length - '"http://localhost:3456"'.length
+        + JSON.stringify(secret).length - '""'.length,
+    );
+  });
+
   it.runIf(process.platform !== "win32")("keeps the addon (which holds the secret) owner-only", () => {
     mkdirSync(dirname(addonPath()), { recursive: true });
     writeFileSync(addonPath(), "old", { mode: 0o644 });
@@ -416,5 +432,12 @@ print(json.dumps({"scheme": r.scheme, "host": r.host, "port": r.port, "headers":
     manager.writeAddonScript("http://127.0.0.1:4567", "embedded-secret");
     const result = runAddon(addonPath(), {});
     expect(result.headers).toEqual({ host: "127.0.0.1:4567", "x-api-key": "embedded-secret" });
+  });
+
+  it("keeps an embedded secret with `$` patterns and quotes exact and the Python valid", () => {
+    const secret = "a$&b$$c$'d$`e\"f\\g";
+    manager.writeAddonScript("http://127.0.0.1:4567", secret);
+    const result = runAddon(addonPath(), {});
+    expect(result.headers).toEqual({ host: "127.0.0.1:4567", "x-api-key": secret });
   });
 });

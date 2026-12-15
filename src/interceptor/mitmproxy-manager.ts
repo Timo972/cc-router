@@ -285,12 +285,15 @@ export function writeAddonScript(target: string, secret?: string): void {
   // the addon works even without the CC_ROUTER_TARGET / CC_ROUTER_SECRET env
   // vars being present at runtime (manual mitmdump restarts, launchd, etc.).
   // This file is the only place the OS service setup keeps the secret.
+  // JSON string literals are valid Python string literals. The replacements
+  // are functions: a replacement string would expand $&, $`, $' and $$ in
+  // the value.
   let src = readFileSync(resolveAddonSourcePath(), "utf-8");
-  src = src.replace('"http://localhost:3456"', JSON.stringify(target));
+  src = src.replace('"http://localhost:3456"', () => JSON.stringify(target));
   if (secret) {
     src = src.replace(
       'os.environ.get("CC_ROUTER_SECRET", "")',
-      `os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`,
+      () => `os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`,
     );
   }
   writeFileSync(ADDON_PATH, src, { encoding: "utf-8", mode: 0o600 });
