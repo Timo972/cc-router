@@ -1,10 +1,11 @@
 import { spawn, execFileSync } from "child_process";
 import { existsSync, readFileSync, writeFileSync, mkdirSync, realpathSync } from "fs";
-import { join, resolve } from "path";
+import { join, posix, win32 } from "path";
 import { createRequire } from "module";
 import chalk from "chalk";
 import { CONFIG_DIR } from "../config/paths.js";
-import { removePid } from "../daemon/pid.js";
+import { removePid, managesPidFile } from "../daemon/pid.js";
+import { stablePnpmEntry } from "./install-path.js";
 
 // Single source of truth for the published package name: CLI hints that tell a
 // user what to install must never drift from what self-update actually pulls.
@@ -92,7 +93,7 @@ export async function checkForUpdate(force = false): Promise<UpdateCheckResult> 
     });
     if (!res.ok) return { current, latest: current, diff: null, updateAvailable: false };
     const data = (await res.json()) as { version: string };
-    // Reject anything that is not a clean semver string — a malicious or
+    // Reject anything that is not a clean semver string: a malicious or
     // compromised registry response must never flow into the install command.
     if (!isValidVersion(data.version)) {
       return { current, latest: current, diff: null, updateAvailable: false };
@@ -109,26 +110,171 @@ export async function checkForUpdate(force = false): Promise<UpdateCheckResult> 
 // Detect from process.argv[1] (the actual script), NOT from `npm config get prefix`
 // which can return a wrong path under nvm/volta/fnm.
 
-function detectInstallPrefix(): string {
-  try {
-    const scriptPath = realpathSync(process.argv[1]);
-    // scriptPath is like: /prefix/lib/node_modules/@timo972/cc-router/dist/cli/index.js
-    // We need to walk up to the prefix root. join() normalizes the scope
-    // separator, so the marker matches on Windows backslash paths too.
-    const marker = join("node_modules", PKG_NAME);
-    const idx = scriptPath.indexOf(marker);
-    if (idx !== -1) {
-      // Walk up from .../lib/node_modules/@timo972/cc-router → .../
-      const libDir = scriptPath.slice(0, idx); // .../lib/
-      return resolve(libDir, "..");
-    }
-  } catch { /* fallback */ }
+/**
+ * The npm prefix a global install of this package lives in, from the path of
+ * its CLI script, or null when the script is not in npm's global layout.
+ *
+ * npm keeps global packages in `<prefix>/lib/node_modules` on macOS and Linux
+ * but in `<prefix>\node_modules` on Windows (no lib folder), so the walk up
+ * differs. Getting it wrong on Windows installs the update into a folder the
+ * `cc-router` command never loads, while npm still reports success.
+ */
+export function installPrefixFromScript(scriptPath: string, platform: NodeJS.Platform): string | null {
+  const path = platform === "win32" ? win32 : posix;
+  const idx = scriptPath.indexOf(path.join("node_modules", PKG_NAME));
+  if (idx === -1) return null;
+  const modulesParent = path.resolve(scriptPath.slice(0, idx));
+  if (platform === "win32") return modulesParent;
+  return path.basename(modulesParent) === "lib" ? path.dirname(modulesParent) : null;
+}
 
-  // Fallback: ask npm (less reliable but better than nothing)
+/** npm's JavaScript entry, which every Windows Node distribution ships next to node.exe. */
+function windowsNpmCli(execPath: string): string {
+  return win32.join(win32.dirname(execPath), "node_modules", "npm", "bin", "npm-cli.js");
+}
+
+function detectInstallPrefix(): string | null {
+  const fromScript = installPrefixFromScript(currentScriptPath(), process.platform);
+  if (fromScript) return fromScript;
+
+  // Fallback: ask npm (less reliable under nvm/volta/fnm, but better than
+  // nothing). On Windows npm is a .cmd shim that cannot run without a shell.
   try {
-    return execFileSync("npm", ["config", "get", "prefix"], { encoding: "utf-8" }).trim();
+    const prefix = process.platform === "win32"
+      ? execFileSync(process.execPath, [windowsNpmCli(process.execPath), "config", "get", "prefix"], { encoding: "utf-8" })
+      : execFileSync("npm", ["config", "get", "prefix"], { encoding: "utf-8" });
+    return prefix.trim() || null;
   } catch {
-    return "/usr/local";
+    return null;
+  }
+}
+
+// ─── Install command ─────────────────────────────────────────────────────────
+
+export type InstallManager = "npm" | "pnpm";
+
+/** Everything resolveUpdateCommand looks at, passed in so it stays testable. */
+export interface UpdateEnvironment {
+  platform: NodeJS.Platform;
+  /** The Node binary running this CLI (process.execPath). */
+  execPath: string;
+  /** The real path of the CLI script (process.argv[1] with links resolved). */
+  scriptPath: string;
+  /** The npm prefix to install into (detectInstallPrefix). */
+  prefix: string;
+  /** The PATH environment variable. */
+  pathEnv: string;
+  exists: (path: string) => boolean;
+  /** A file's text, or undefined when it cannot be read. Used for Windows shims. */
+  readFile?: (path: string) => string | undefined;
+}
+
+/** A program and its arguments, run without a shell. */
+export interface UpdateCommand {
+  manager: InstallManager;
+  file: string;
+  args: string[];
+}
+
+function currentScriptPath(): string {
+  try {
+    return realpathSync(process.argv[1]);
+  } catch {
+    return process.argv[1] ?? "";
+  }
+}
+
+/**
+ * pnpm keeps a global install in its store, under a `.pnpm` folder. Updating
+ * that with `npm --prefix` would install into a folder the `cc-router` command
+ * never loads, so a pnpm install has to be updated with pnpm.
+ */
+export function detectInstallManager(scriptPath: string): InstallManager {
+  return scriptPath.split(/[\\/]/).includes(".pnpm") ? "pnpm" : "npm";
+}
+
+/**
+ * Whether this process may install an update for itself. The background
+ * daemon and the launchd/systemd service run the versioned pnpm store path
+ * (`.pnpm/@timo972+cc-router@<version>/...`), which `pnpm add -g` replaces, so
+ * their restart after the update could start a folder that no longer exists.
+ * A pnpm install is updated from the terminal instead: the next
+ * `cc-router start` points the daemon or service at the new version.
+ */
+export function mayUpdateInPlace(manager: InstallManager, env: NodeJS.ProcessEnv): boolean {
+  return manager !== "pnpm" || !managesPidFile(env);
+}
+
+/** The command a user can run themselves to update this install. */
+export function manualUpdateCommand(
+  version: string,
+  manager: InstallManager = detectInstallManager(currentScriptPath()),
+): string {
+  const spec = `${PKG_NAME}@${version}`;
+  return manager === "pnpm" ? `pnpm add -g ${spec}` : `npm i -g ${spec}`;
+}
+
+/**
+ * How to install `targetVersion` for this install, or null when there is no
+ * way to run the package manager without a shell.
+ *
+ * Never through a shell: that would re-parse the arguments and turn them into
+ * a command-injection sink. On Windows npm and pnpm are usually .cmd shims,
+ * and Node refuses to spawn those without a shell (spawn EINVAL, since the fix
+ * for CVE-2024-27980). So there we run the package manager's JavaScript entry
+ * with this Node, or a real pnpm.exe.
+ */
+export function resolveUpdateCommand(
+  targetVersion: string,
+  env: UpdateEnvironment,
+): UpdateCommand | null {
+  const spec = `${PKG_NAME}@${targetVersion}`;
+  const manager = detectInstallManager(env.scriptPath);
+  const args =
+    manager === "pnpm" ? ["add", "-g", spec] : ["install", "-g", spec, `--prefix=${env.prefix}`];
+
+  if (env.platform !== "win32") return { manager, file: manager, args };
+
+  if (manager === "npm") {
+    const npmCli = windowsNpmCli(env.execPath);
+    return env.exists(npmCli) ? { manager, file: env.execPath, args: [npmCli, ...args] } : null;
+  }
+
+  // pnpm: a standalone pnpm.exe, or the JavaScript entry a pnpm.cmd shim
+  // starts (pnpm installed with npm, by corepack, or by itself into
+  // PNPM_HOME). The first one on PATH wins, as it would in a terminal.
+  const dirs = env.pathEnv
+    .split(";")
+    .map(dir => dir.trim().replace(/^"(.*)"$/, "$1"))
+    .filter(Boolean);
+  for (const dir of dirs) {
+    const exe = win32.join(dir, "pnpm.exe");
+    if (env.exists(exe)) return { manager, file: exe, args };
+    const shim = win32.join(dir, "pnpm.cmd");
+    if (!env.exists(shim)) continue;
+    const entry = shimEntry(shim, env);
+    if (entry) return { manager, file: env.execPath, args: [entry, ...args] };
+    const cjs = win32.join(dir, "node_modules", "pnpm", "bin", "pnpm.cjs");
+    if (env.exists(cjs)) return { manager, file: env.execPath, args: [cjs, ...args] };
+  }
+  return null;
+}
+
+/** The quoted JS entry in an npm/pnpm/corepack .cmd shim: `"%dp0%\..."` or `"%~dp0\..."`. */
+const SHIM_ENTRY = /"(?:%dp0%|%~dp0)[\\/]([^"]+?\.[cm]?js)"/i;
+
+function shimEntry(shim: string, env: UpdateEnvironment): string | undefined {
+  const relative = SHIM_ENTRY.exec(env.readFile?.(shim) ?? "")?.[1];
+  if (!relative) return undefined;
+  const entry = win32.resolve(win32.dirname(shim), relative);
+  return env.exists(entry) ? entry : undefined;
+}
+
+function readTextFile(path: string): string | undefined {
+  try {
+    return readFileSync(path, "utf-8");
+  } catch {
+    return undefined;
   }
 }
 
@@ -142,21 +288,39 @@ export async function performUpdate(targetVersion: string): Promise<boolean> {
     return false;
   }
 
-  const prefix = detectInstallPrefix();
+  const scriptPath = currentScriptPath();
+  const manager = detectInstallManager(scriptPath);
+  if (!mayUpdateInPlace(manager, process.env)) {
+    console.log(chalk.yellow(`v${targetVersion} is available, but a pnpm install is not updated in the background.`));
+    console.log(chalk.yellow(`  Update from a terminal: ${manualUpdateCommand(targetVersion, manager)}`));
+    console.log(chalk.yellow("  then: cc-router stop && cc-router start"));
+    return false;
+  }
+  const prefix = manager === "npm" ? detectInstallPrefix() : "";
+  if (prefix === null) {
+    console.error(chalk.red("✗ Could not find the npm folder this cc-router is installed in."));
+    return false;
+  }
+  const command = resolveUpdateCommand(targetVersion, {
+    platform: process.platform,
+    execPath: process.execPath,
+    scriptPath,
+    prefix,
+    pathEnv: process.env["PATH"] ?? "",
+    exists: existsSync,
+    readFile: readTextFile,
+  });
 
-  console.log(chalk.cyan(`\nUpdating ${PKG_NAME} to v${targetVersion}...`));
-  console.log(chalk.gray(`  prefix: ${prefix}`));
+  console.log(chalk.cyan(`\nUpdating ${PKG_NAME} to v${targetVersion} with ${manager}...`));
+  if (prefix) console.log(chalk.gray(`  prefix: ${prefix}`));
+
+  if (!command) {
+    console.error(chalk.red(`✗ Could not find ${manager} to run the update.`));
+    return false;
+  }
 
   return new Promise((resolve) => {
-    // No shell: pass argv directly. On Windows npm is a .cmd shim, so invoke it
-    // by name without shell:true (which would re-parse the joined string through
-    // cmd.exe and turn the version arg into a command-injection sink).
-    const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
-    const child = spawn(
-      npmBin,
-      ["install", "-g", `${PKG_NAME}@${targetVersion}`, `--prefix=${prefix}`],
-      { stdio: "inherit" },
-    );
+    const child = spawn(command.file, command.args, { stdio: "inherit" });
 
     child.on("error", (err) => {
       console.error(chalk.red(`✗ Update failed: ${err.message}`));
@@ -169,7 +333,7 @@ export async function performUpdate(targetVersion: string): Promise<boolean> {
         writeLastGood(targetVersion);
         resolve(true);
       } else {
-        console.error(chalk.red(`✗ npm install exited with code ${code}`));
+        console.error(chalk.red(`✗ ${manager} exited with code ${code}`));
         resolve(false);
       }
     });
@@ -178,11 +342,21 @@ export async function performUpdate(targetVersion: string): Promise<boolean> {
 
 // ─── Restart ─────────────────────────────────────────────────────────────────
 
+/**
+ * The arguments that start this CLI again after an update. pnpm's shims start
+ * the versioned store copy, which still holds the old version after
+ * `pnpm add -g`; the link pnpm moved to the new version runs the update.
+ */
+export function restartArgv(argv: string[], exists: (path: string) => boolean): string[] {
+  const [, script, ...rest] = argv;
+  return script === undefined ? rest : [stablePnpmEntry(script, exists), ...rest];
+}
+
 /** Detect if running under an OS-level service manager or PM2. */
 function isRunningAsService(): boolean {
   // Custom env var set by our own service definitions (launchd/systemd)
   if (process.env["CC_ROUTER_SERVICE"] === "1") return true;
-  // PM2 (legacy — users who haven't migrated yet)
+  // PM2 (legacy: users who haven't migrated yet)
   if (process.env["PM2_HOME"] || process.env["pm_id"]) return true;
   return false;
 }
@@ -199,7 +373,7 @@ export function restartSelf(): void {
     // Clean up PID file before exit
     removePid();
     // Exit with non-zero so KeepAlive/Restart=on-failure triggers a restart.
-    // Note: exit(1) is intentional — launchd's SuccessfulExit=false and
+    // Note: exit(1) is intentional: launchd's SuccessfulExit=false and
     // systemd's Restart=on-failure both require a non-zero exit to restart.
     // A cleaner approach (custom exit code or env-based signal) would avoid
     // polluting logs with "FAILURE" entries, but requires service file changes.
@@ -208,7 +382,7 @@ export function restartSelf(): void {
   }
 
   console.log(chalk.gray("Restarting..."));
-  const child = spawn(process.execPath, process.argv.slice(1), {
+  const child = spawn(process.execPath, restartArgv(process.argv, existsSync), {
     detached: true,
     stdio: "ignore",
     env: { ...process.env, CC_ROUTER_UPDATED: "1" },
@@ -270,7 +444,7 @@ export function printUpdateBanner(check: UpdateCheckResult): void {
     chalk.yellow("  Run: ") +
     chalk.cyan("cc-router update") +
     chalk.yellow("  or  ") +
-    chalk.cyan(`npm i -g ${PKG_NAME}@${check.latest}`),
+    chalk.cyan(manualUpdateCommand(check.latest)),
   );
   console.log(chalk.yellow(border));
   console.log();
