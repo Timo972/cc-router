@@ -50,6 +50,7 @@ cc-router accounts reauth <id> --email you@example.com  Prefill a different emai
 cc-router accounts reauth <id> --long-lived  Claude only: sign in again with claude setup-token
 cc-router accounts rename <id> <new-id>  Rename an account (its routing state and sticky sessions follow)
 cc-router accounts remove <id>  Remove a Claude, OpenAI or Grok account
+cc-router accounts remove <id> --provider grok  Pick one when the id exists for more than one provider
 
 cc-router configure          (Re)write ~/.claude/settings.json
 cc-router configure --model <model>  Also set Claude Code's default model

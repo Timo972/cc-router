@@ -104,7 +104,7 @@ import { createAllowanceView } from "./allowance.js";
 import { createRequestGuard, stripProxySecretHeaders } from "./request-guard.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
-import { loadXaiAccounts } from "../config/manager.js";
+import { loadXaiAccounts, type AccountProvider } from "../config/manager.js";
 
 /** Upper bound on how long a shutdown may wait for telemetry to drain. */
 const TELEMETRY_SHUTDOWN_DEADLINE_MS = 1_000;
@@ -1471,6 +1471,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       }
     }
 
+    // IDs are unique across every provider, xAI too: its accounts live only in
+    // the accounts file. Adding a Claude or OpenAI account under an xAI id
+    // made `accounts remove` unable to tell the two apart. Re-importing a
+    // Grok account under its own id still replaces it below.
+    if (body.provider !== "xai_subscription" && loadXaiAccounts(accountsFile).some(a => a.id === body.id)) {
+      res.status(409).json({ error: `Account "${body.id}" already exists` });
+      return;
+    }
+
     if (body.provider === "xai_subscription") {
       try {
         upsertAccountRecord({
@@ -1566,9 +1575,22 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
 
   accountsRouter.delete("/:id", async (req, res) => {
     const { id } = req.params;
-    const existing = pool.findById(id);
-    const openAIExisting = openAIAccounts.find(account => account.id === id);
+    // `?provider=` limits the delete to that provider's account. The CLI sends
+    // it, because an id can exist under more than one provider.
+    const provider = req.query["provider"];
+    const providers: readonly unknown[] = ["anthropic_subscription", "openai_subscription", "xai_subscription"];
+    if (provider !== undefined && !providers.includes(provider)) {
+      res.status(400).json({ error: "provider must be anthropic_subscription, openai_subscription or xai_subscription" });
+      return;
+    }
+    const includes = (candidate: AccountProvider) => provider === undefined || provider === candidate;
+    const existing = includes("anthropic_subscription") ? pool.findById(id) : null;
+    const openAIExisting = includes("openai_subscription") ? openAIAccounts.find(account => account.id === id) : undefined;
     if (!existing && !openAIExisting) {
+      if (!includes("xai_subscription")) {
+        res.status(404).json({ error: `Account "${id}" not found` });
+        return;
+      }
       // xAI accounts are not held in memory, so they are removed from the file
       // this server was started with. Only an xAI record: any other record
       // with this id there is not an account this server runs.
