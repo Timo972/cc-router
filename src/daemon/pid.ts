@@ -17,29 +17,66 @@ export function managesPidFile(env: NodeJS.ProcessEnv = process.env): boolean {
   return env["CC_ROUTER_DAEMON"] === "1" || env["CC_ROUTER_SERVICE"] === "1";
 }
 
-/** Write the current process PID to the PID file. */
-export function writePid(pid: number): void {
+/**
+ * What the PID file says about the managed proxy. `port` is missing in files
+ * written before it was recorded (a plain PID number).
+ */
+export interface PidRecord {
+  pid: number;
+  port?: number;
+  startedAt?: string;
+}
+
+/**
+ * Write the PID file as `{ pid, port, startedAt }`. Without the port, `stop`,
+ * `status` and `accounts` probed the default port and missed a proxy started
+ * with `--port`.
+ */
+export function writePid(pid: number, port?: number, path: string = PID_PATH): void {
   try {
-    ensureConfigDir();
-    writeFileSync(PID_PATH, String(pid), "utf-8");
+    if (path === PID_PATH) ensureConfigDir();
+    const record: PidRecord = { pid, ...(port !== undefined ? { port } : {}), startedAt: new Date().toISOString() };
+    writeFileSync(path, JSON.stringify(record), "utf-8");
   } catch (err) {
-    console.warn(`Warning: cannot write PID file ${PID_PATH}: ${(err as Error).message}`);
+    console.warn(`Warning: cannot write PID file ${path}: ${(err as Error).message}`);
     console.warn(`  Daemon is running as PID ${pid} but may not be stoppable via cc-router stop`);
   }
 }
 
-/** Read PID from file. Returns null if missing or unreadable. */
-export function readPid(): number | null {
+const isValidPort = (port: unknown): port is number =>
+  Number.isInteger(port) && (port as number) > 0 && (port as number) <= 65_535;
+
+/** Read the PID file, JSON or the older plain number. Null if missing or unreadable. */
+export function readPidRecord(path: string = PID_PATH): PidRecord | null {
+  let raw: string;
   try {
-    if (!existsSync(PID_PATH)) return null;
-    const raw = readFileSync(PID_PATH, "utf-8").trim();
-    const pid = parseInt(raw, 10);
-    return Number.isNaN(pid) ? null : pid;
+    if (!existsSync(path)) return null;
+    raw = readFileSync(path, "utf-8").trim();
   } catch (err) {
-    // File exists but can't be read — likely a permissions issue
-    console.warn(`Warning: cannot read PID file ${PID_PATH}: ${(err as Error).message}`);
+    // File exists but can't be read: likely a permissions issue
+    console.warn(`Warning: cannot read PID file ${path}: ${(err as Error).message}`);
     return null;
   }
+  if (!raw.startsWith("{")) {
+    const pid = parseInt(raw, 10);
+    return Number.isNaN(pid) ? null : { pid };
+  }
+  try {
+    const value = JSON.parse(raw) as Record<string, unknown>;
+    if (!Number.isInteger(value["pid"]) || (value["pid"] as number) <= 0) return null;
+    return {
+      pid: value["pid"] as number,
+      ...(isValidPort(value["port"]) ? { port: value["port"] } : {}),
+      ...(typeof value["startedAt"] === "string" ? { startedAt: value["startedAt"] } : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Read PID from file. Returns null if missing or unreadable. */
+export function readPid(path: string = PID_PATH): number | null {
+  return readPidRecord(path)?.pid ?? null;
 }
 
 /** Remove the PID file. */

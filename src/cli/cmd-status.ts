@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import chalk from "chalk";
 import { PROXY_PORT } from "../config/paths.js";
 import { readConfig } from "../config/manager.js";
+import { resolveProxyPort } from "../daemon/proxy-port.js";
 import {
   classifyHttpSetupFailure,
   failAttemptFromError,
@@ -57,10 +58,10 @@ export function registerStatus(program: Command): void {
   program
     .command("status")
     .description("Live dashboard: account health, request counts, recent routing log")
-    .option("--port <port>", "Proxy port to connect to", String(PROXY_PORT))
+    .option("--port <port>", `Proxy port to connect to (default: the running proxy's port, else ${PROXY_PORT})`)
     .option("--json", "Output current stats as JSON and exit (non-interactive)")
-    .action(async (opts: { port: string; json?: boolean }) => {
-      const port = parseInt(opts.port, 10);
+    .action(async (opts: { port?: string; json?: boolean }) => {
+      const port = opts.port !== undefined ? parseInt(opts.port, 10) : resolveProxyPort();
 
       if (opts.json) {
         await jsonOutput(port);

@@ -38,6 +38,10 @@ import { mountAnthropicMessagesRoute, withOAuthBeta } from "./anthropic-messages
 import { PROXY_PORT, LITELLM_URL, ACCOUNTS_PATH } from "../config/paths.js";
 import { loadGrokHealthSnapshots, type GrokAccountSnapshot } from "../providers/xai/overview.js";
 import { writePid, removePid, managesPidFile } from "../daemon/pid.js";
+import { acquireInstanceLock } from "../daemon/instance-lock.js";
+import { describeInstanceConflict, describePortInUse, portHoldersWithin, startupConflictExitCode } from "../daemon/startup-conflict.js";
+import { listListeningPids } from "../daemon/launcher.js";
+import { registerShutdownRoute, shutdownSignals } from "../daemon/shutdown.js";
 import type { Account, AccountRateLimits, AccountRecord } from "./types.js";
 import { isTokenOnly } from "./types.js";
 import { applyOpenAIAccountPatch, validateAccountPatchBody } from "./account-patch.js";
@@ -683,6 +687,18 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     console.error(chalk.yellow("  Run: cc-router setup\n"));
     process.exit(1);
   }
+
+  // One proxy per accounts file: a second refresh loop would rotate the same
+  // refresh tokens. Taken before anything below writes the accounts file.
+  const instanceLockResult = await acquireInstanceLock(accountsFile, port);
+  if (!instanceLockResult.acquired) {
+    const [first, ...rest] = describeInstanceConflict(accountsFile, instanceLockResult.holder);
+    console.error(chalk.red(`\n${first}`));
+    for (const line of rest) console.error(chalk.yellow(line));
+    process.exit(startupConflictExitCode());
+  }
+  const instanceLock = instanceLockResult.lock;
+  process.once("exit", () => instanceLock.release());
 
   migrateLegacyAccountProviders(accountsPath);
   const accounts = accountsPath ? readAccountsFromPath(accountsPath) : loadAccounts();
@@ -1975,6 +1991,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     next();
   }, proxy);
 
+  // ─── Local shutdown for `cc-router stop` (loopback only, behind the secret) ─
+  registerShutdownRoute(app, () => { void shutdown(); });
+
   // /cc-router/* is cc-router's own namespace: a path no route above handled
   // is a 404 here, never a request for the upstream.
   app.all(/^\/cc-router(\/|$)/i, (_req, res) => {
@@ -2101,6 +2120,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     openAIUsageRefresher.stop();
     accountInfoCache.stop();
     usageRuntime.close();
+    // A busy port is an operator problem, not a crash: one clear message
+    // instead of an unhandled-rejection stack, and an exit code a service
+    // manager does not answer with endless restarts.
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+      const [first, ...rest] = describePortInUse(port, await portHoldersWithin(listListeningPids(port)));
+      console.error(chalk.red(`\n${first}`));
+      for (const line of rest) console.error(chalk.yellow(line));
+      process.exit(startupConflictExitCode());
+    }
     throw error;
   }
 
@@ -2145,14 +2173,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     for (const s of extraServers) s.close();
   });
 
-  process.on("SIGTERM", () => { void shutdown(); });
-  process.on("SIGINT", () => { void shutdown(); });
+  for (const signal of shutdownSignals()) process.on(signal, () => { void shutdown(); });
 
   {
-    // Write PID for daemon/service process management
+    // Write PID and port for daemon/service process management
     if (managesPidFile()) {
-      writePid(process.pid);
+      writePid(process.pid, boundPort);
     }
+    instanceLock.setPort(boundPort);
 
     const totalAccountCount = accounts.length + openAIAccounts.length;
     logStartup(port, host, mode, target, {

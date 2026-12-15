@@ -1,0 +1,131 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import express from "express";
+import type { Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  createShutdownHandler,
+  isLoopbackAddress,
+  registerShutdownRoute,
+  requestShutdown,
+  shutdownSignals,
+} from "../daemon/shutdown.js";
+
+describe("isLoopbackAddress", () => {
+  it.each([
+    ["127.0.0.1", true],
+    ["127.10.0.3", true],
+    ["::1", true],
+    ["::ffff:127.0.0.1", true],
+    ["::FFFF:127.0.0.1", true],
+    ["192.168.1.5", false],
+    ["::ffff:10.0.0.7", false],
+    ["fe80::1", false],
+    ["0.0.0.0", false],
+    ["", false],
+    [undefined, false],
+  ])("%s -> %s", (address, expected) => {
+    expect(isLoopbackAddress(address)).toBe(expected);
+  });
+});
+
+function fakeExchange(remoteAddress: string | undefined, headers: Record<string, string> = {}) {
+  const sent: { status?: number; body?: unknown } = {};
+  const finish: Array<() => void> = [];
+  const req = { socket: { remoteAddress }, headers } as never;
+  const res = {
+    status(code: number) { sent.status = code; return res; },
+    json(body: unknown) { sent.body = body; for (const f of finish) f(); return res; },
+    once(event: string, listener: () => void) { if (event === "finish") finish.push(listener); return res; },
+  };
+  return { req, res: res as never, sent };
+}
+
+describe("POST /cc-router/shutdown handler", () => {
+  it("accepts a loopback caller, answers first, then shuts down", () => {
+    const order: string[] = [];
+    const handler = createShutdownHandler(() => order.push("shutdown"), 4242);
+    const { req, res, sent } = fakeExchange("127.0.0.1");
+
+    handler(req, res);
+
+    expect(sent).toEqual({ status: 202, body: { status: "shutting_down", pid: 4242 } });
+    expect(order).toEqual(["shutdown"]);
+  });
+
+  it("refuses a caller on another machine", () => {
+    const onShutdown = vi.fn();
+    const { req, res, sent } = fakeExchange("192.168.1.5");
+
+    createShutdownHandler(onShutdown, 1)(req, res);
+
+    expect(sent.status).toBe(403);
+    expect(onShutdown).not.toHaveBeenCalled();
+  });
+
+  it("refuses a request relayed by a reverse proxy on this machine", () => {
+    // Server mode behind Caddy/nginx on the same host: every client arrives
+    // from 127.0.0.1, so the socket address alone proves nothing.
+    const onShutdown = vi.fn();
+    for (const header of ["x-forwarded-for", "forwarded", "x-real-ip"]) {
+      const { req, res, sent } = fakeExchange("127.0.0.1", { [header]: "203.0.113.9" });
+      createShutdownHandler(onShutdown, 1)(req, res);
+      expect(sent.status).toBe(403);
+    }
+    expect(onShutdown).not.toHaveBeenCalled();
+  });
+});
+
+describe("registerShutdownRoute over HTTP", () => {
+  let server: Server | undefined;
+  afterEach(async () => { await new Promise<void>(r => (server ? server.close(() => r()) : r())); server = undefined; });
+
+  it("answers 202 with the PID on the loopback interface", async () => {
+    const onShutdown = vi.fn();
+    const app = express();
+    registerShutdownRoute(app, onShutdown, 777);
+    server = app.listen(0, "127.0.0.1");
+    await new Promise(r => server!.once("listening", r));
+    const { port } = server.address() as AddressInfo;
+
+    const res = await fetch(`http://127.0.0.1:${port}/cc-router/shutdown`, { method: "POST" });
+
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({ status: "shutting_down", pid: 777 });
+    await vi.waitFor(() => expect(onShutdown).toHaveBeenCalledTimes(1));
+  });
+});
+
+describe("requestShutdown", () => {
+  it("returns the PID the proxy named and sends the proxy secret", async () => {
+    const fetchImpl = vi.fn(async () => Response.json({ status: "shutting_down", pid: 4242 }, { status: 202 }));
+
+    expect(await requestShutdown(4100, "router-secret", fetchImpl)).toEqual({ pid: 4242 });
+    expect(fetchImpl).toHaveBeenCalledWith("http://localhost:4100/cc-router/shutdown", expect.objectContaining({
+      method: "POST",
+      headers: { authorization: "Bearer router-secret" },
+    }));
+  });
+
+  it("returns null when nothing answers, the route is missing, or the reply is not a shutdown", async () => {
+    expect(await requestShutdown(4100, undefined, async () => { throw new Error("ECONNREFUSED"); })).toBeNull();
+    // A proxy from before this route forwards the path upstream: a 404.
+    expect(await requestShutdown(4100, undefined, async () => new Response("not found", { status: 404 }))).toBeNull();
+    expect(await requestShutdown(4100, undefined, async () => Response.json({ status: "ok" }, { status: 202 }))).toBeNull();
+    expect(await requestShutdown(4100, undefined, async () => Response.json({ error: "auth" }, { status: 401 }))).toBeNull();
+  });
+});
+
+describe("shutdownSignals", () => {
+  it("always stops gracefully on SIGTERM and SIGINT", () => {
+    expect(shutdownSignals({ stdinIsTTY: false, stdoutIsTTY: false })).toEqual(["SIGTERM", "SIGINT"]);
+  });
+
+  it("also saves tokens when the terminal hangs up", () => {
+    expect(shutdownSignals({ stdinIsTTY: true, stdoutIsTTY: true })).toEqual(["SIGTERM", "SIGINT", "SIGHUP"]);
+    expect(shutdownSignals({ stdinIsTTY: true, stdoutIsTTY: false })).toContain("SIGHUP");
+  });
+
+  it("leaves SIGHUP alone without a terminal, so `nohup cc-router start` keeps running", () => {
+    expect(shutdownSignals({ stdinIsTTY: false, stdoutIsTTY: false })).not.toContain("SIGHUP");
+  });
+});

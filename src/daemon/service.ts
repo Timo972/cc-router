@@ -6,7 +6,10 @@ import { dirname, join } from "path";
 import os from "os";
 import chalk from "chalk";
 import { LOG_PATH } from "../config/paths.js";
-import { detectPlatform } from "../utils/platform.js";
+import { detectPlatform, type Platform } from "../utils/platform.js";
+import { resolveCliEntry } from "./cli-entry.js";
+import { launchDaemon, type LaunchOptions } from "./launcher.js";
+import { rotateLogIfLarge } from "./log-rotation.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -17,6 +20,14 @@ const CLI_ENTRY = join(__dirname, "..", "cli", "index.js");
 // ─── Platform paths ──────────────────────────────────────────────────────────
 
 const LAUNCHD_LABEL = "com.cc-router.proxy";
+/**
+ * Minimum seconds between launchd respawns (launchd's default, made explicit).
+ * A crash loop restarts at most this often; a port or accounts-file conflict
+ * exits 0 instead (see startupConflictExitCode), which `SuccessfulExit=false`
+ * does not restart at all. Raising it would also delay a quick stop and start,
+ * which SERVICE_HEALTH_TIMEOUT_MS in cmd-start.ts is sized for.
+ */
+const LAUNCHD_THROTTLE_SECONDS = 10;
 const LAUNCHD_PLIST = join(os.homedir(), "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
 const SYSTEMD_DIR = join(os.homedir(), ".config", "systemd", "user");
 const SYSTEMD_SERVICE = join(SYSTEMD_DIR, "cc-router.service");
@@ -25,12 +36,51 @@ const WINDOWS_REG_NAME = "CC-Router";
 
 // ─── Public API ──────────────────────────────────────────────────────────────
 
-export async function installService(serverMode: boolean): Promise<void> {
-  const platform = detectPlatform();
-  switch (platform) {
-    case "macos":  return installMacOS(serverMode);
-    case "linux":  return installLinux(serverMode);
-    case "windows": return installWindows(serverMode);
+/** Everything `installService` touches, so each platform branch is testable. */
+export interface ServiceDeps {
+  platform: Platform;
+  unitEnv: () => UnitEnv;
+  exists: (path: string) => boolean;
+  mkdir: (path: string) => void;
+  writeFile: (path: string, content: string) => void;
+  rotateLog: (path: string) => boolean;
+  /** Runs `file args` without a shell; rejects on a non-zero exit. */
+  run: (file: string, args: string[]) => Promise<void>;
+  launchDaemon: (opts: LaunchOptions) => Promise<boolean>;
+  uid: string;
+  sleep: (ms: number) => Promise<void>;
+  now: () => number;
+  log: (line: string) => void;
+}
+
+const defaultServiceDeps = (): ServiceDeps => ({
+  platform: detectPlatform(),
+  unitEnv: currentUnitEnv,
+  exists: existsSync,
+  mkdir: path => { mkdirSync(path, { recursive: true }); },
+  writeFile: (path, content) => writeFileSync(path, content, "utf-8"),
+  rotateLog: path => rotateLogIfLarge(path),
+  run: async (file, args) => { await execFileAsync(file, args); },
+  launchDaemon: opts => launchDaemon(opts),
+  uid: String(process.getuid?.() ?? 501),
+  sleep: sleepMs,
+  now: Date.now,
+  log: line => console.log(line),
+});
+
+/**
+ * Install auto-start and start the proxy on `port`. The port is written into
+ * the service definition so the service listens where `start` waits for it.
+ */
+export async function installService(
+  serverMode: boolean,
+  port: number,
+  deps: ServiceDeps = defaultServiceDeps(),
+): Promise<void> {
+  switch (deps.platform) {
+    case "macos":  return installMacOS(serverMode, port, deps);
+    case "linux":  return installLinux(serverMode, port, deps);
+    case "windows": return installWindows(serverMode, port, deps);
   }
 }
 
@@ -52,14 +102,64 @@ export function isServiceInstalled(): boolean {
   }
 }
 
+// ─── Unit inputs ─────────────────────────────────────────────────────────────
+
+/** Machine-specific values a service definition embeds. */
+export interface UnitEnv {
+  execPath: string;
+  cliEntry: string;
+  logPath: string;
+  home: string;
+  path: string;
+}
+
+function currentUnitEnv(): UnitEnv {
+  return {
+    execPath: process.execPath,
+    cliEntry: resolveCliEntry(CLI_ENTRY),
+    logPath: LOG_PATH,
+    home: os.homedir(),
+    path: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin",
+  };
+}
+
+/** Escape text for an XML (plist) string: a `&` in a path broke the plist. */
+export function xmlEscape(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
+}
+
+/**
+ * One double-quoted word for a systemd unit (systemd.syntax(7)): `\` and `"`
+ * are backslash-escaped and `%` (a specifier) is doubled. In a command line
+ * `$` would expand a variable, so `execStart` doubles it too. Unquoted, a PATH
+ * with spaces (WSL's /mnt/c/Program Files) was cut at the first space.
+ */
+export function systemdQuote(value: string, execStart = false): string {
+  let escaped = value.replace(/\\/g, "\\\\").replace(/"/g, "\\\"").replace(/%/g, "%%");
+  if (execStart) escaped = escaped.replace(/\$/g, () => "$$");
+  return `"${escaped}"`;
+}
+
 // ─── macOS LaunchAgent ───────────────────────────────────────────────────────
 
-function buildPlist(serverMode: boolean): string {
+export function buildPlist(serverMode: boolean, input: UnitEnv = currentUnitEnv(), port?: number): string {
+  const unit: UnitEnv = {
+    execPath: xmlEscape(input.execPath),
+    cliEntry: xmlEscape(input.cliEntry),
+    logPath: xmlEscape(input.logPath),
+    home: xmlEscape(input.home),
+    path: xmlEscape(input.path),
+  };
   const envVars = serverMode
     ? `    <key>EnvironmentVariables</key>
     <dict>
       <key>PATH</key>
-      <string>${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}</string>
+      <string>${unit.path}</string>
       <key>HOST</key>
       <string>0.0.0.0</string>
       <key>CC_ROUTER_SERVICE</key>
@@ -68,7 +168,7 @@ function buildPlist(serverMode: boolean): string {
     : `    <key>EnvironmentVariables</key>
     <dict>
       <key>PATH</key>
-      <string>${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}</string>
+      <string>${unit.path}</string>
       <key>CC_ROUTER_SERVICE</key>
       <string>1</string>
     </dict>`;
@@ -81,11 +181,11 @@ function buildPlist(serverMode: boolean): string {
     <string>${LAUNCHD_LABEL}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>${process.execPath}</string>
-        <string>${CLI_ENTRY}</string>
+        <string>${unit.execPath}</string>
+        <string>${unit.cliEntry}</string>
         <string>start</string>
         <string>--foreground</string>
-    </array>
+${port !== undefined ? `        <string>--port</string>\n        <string>${port}</string>\n` : ""}    </array>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
@@ -93,12 +193,14 @@ function buildPlist(serverMode: boolean): string {
         <key>SuccessfulExit</key>
         <false/>
     </dict>
+    <key>ThrottleInterval</key>
+    <integer>${LAUNCHD_THROTTLE_SECONDS}</integer>
     <key>StandardOutPath</key>
-    <string>${LOG_PATH}</string>
+    <string>${unit.logPath}</string>
     <key>StandardErrorPath</key>
-    <string>${LOG_PATH}</string>
+    <string>${unit.logPath}</string>
     <key>WorkingDirectory</key>
-    <string>${os.homedir()}</string>
+    <string>${unit.home}</string>
 ${envVars}
 </dict>
 </plist>
@@ -168,52 +270,51 @@ export async function bootstrapAfterTeardown(
   }
 }
 
-const launchctlRun: LaunchctlRunner = async (args) => {
-  await execFileAsync("launchctl", args);
-};
-
 function sleepMs(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms));
 }
 
-async function installMacOS(serverMode: boolean): Promise<void> {
+async function installMacOS(serverMode: boolean, port: number, deps: ServiceDeps): Promise<void> {
   // Ensure LaunchAgents dir exists
   const launchAgentsDir = dirname(LAUNCHD_PLIST);
-  if (!existsSync(launchAgentsDir)) mkdirSync(launchAgentsDir, { recursive: true });
+  if (!deps.exists(launchAgentsDir)) deps.mkdir(launchAgentsDir);
 
   // Unload existing if present (ignore errors)
-  if (existsSync(LAUNCHD_PLIST)) {
-    await launchctlUnload();
+  if (deps.exists(LAUNCHD_PLIST)) {
+    await launchctlUnload(deps);
   }
 
-  writeFileSync(LAUNCHD_PLIST, buildPlist(serverMode), "utf-8");
+  // launchd appends to the log itself (StandardOutPath), so keep it bounded
+  // here, before the job opens it.
+  const unit = deps.unitEnv();
+  deps.rotateLog(unit.logPath);
+  deps.writeFile(LAUNCHD_PLIST, buildPlist(serverMode, unit, port));
 
-  const uid = String(process.getuid?.() ?? 501);
   const loaded = await bootstrapAfterTeardown({
-    uid,
+    uid: deps.uid,
     label: LAUNCHD_LABEL,
     plistPath: LAUNCHD_PLIST,
-    run: launchctlRun,
-    sleep: sleepMs,
-    now: Date.now,
+    run: args => deps.run("launchctl", args),
+    sleep: deps.sleep,
+    now: deps.now,
   });
 
   if (!loaded) {
     // Last resort for hosts where `bootstrap` is unavailable rather than busy.
     try {
-      await execFileAsync("launchctl", ["load", LAUNCHD_PLIST]);
+      await deps.run("launchctl", ["load", LAUNCHD_PLIST]);
     } catch (err) {
-      console.log(chalk.yellow(`⚠ Could not auto-load the LaunchAgent: ${(err as Error).message}`));
-      console.log(chalk.gray(`  Load manually: launchctl load ${LAUNCHD_PLIST}`));
+      deps.log(chalk.yellow(`⚠ Could not auto-load the LaunchAgent: ${(err as Error).message}`));
+      deps.log(chalk.gray(`  Load manually: launchctl load ${LAUNCHD_PLIST}`));
       return;
     }
   }
-  console.log(chalk.green("✓ Auto-start on boot configured (macOS LaunchAgent)"));
+  deps.log(chalk.green("✓ Auto-start on boot configured (macOS LaunchAgent)"));
 }
 
 async function uninstallMacOS(): Promise<void> {
   if (!existsSync(LAUNCHD_PLIST)) return;
-  await launchctlUnload();
+  await launchctlUnload(defaultServiceDeps());
   try { unlinkSync(LAUNCHD_PLIST); } catch { /* ok */ }
   if (isServiceInstalled()) {
     console.log(chalk.yellow("  ⚠ Service may still be installed — check manually"));
@@ -222,36 +323,39 @@ async function uninstallMacOS(): Promise<void> {
   }
 }
 
-async function launchctlUnload(): Promise<void> {
-  const uid = String(process.getuid?.() ?? 501);
+async function launchctlUnload(deps: Pick<ServiceDeps, "run" | "uid">): Promise<void> {
   try {
-    await execFileAsync("launchctl", ["bootout", `gui/${uid}/${LAUNCHD_LABEL}`]);
+    await deps.run("launchctl", ["bootout", `gui/${deps.uid}/${LAUNCHD_LABEL}`]);
   } catch {
     try {
-      await execFileAsync("launchctl", ["unload", LAUNCHD_PLIST]);
+      await deps.run("launchctl", ["unload", LAUNCHD_PLIST]);
     } catch { /* already unloaded */ }
   }
 }
 
 // ─── Linux systemd user service ──────────────────────────────────────────────
 
-function buildSystemdUnit(serverMode: boolean): string {
-  const envLine = serverMode
-    ? `Environment=PATH=${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}\nEnvironment=HOST=0.0.0.0\nEnvironment=CC_ROUTER_SERVICE=1`
-    : `Environment=PATH=${process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin"}\nEnvironment=CC_ROUTER_SERVICE=1`;
+export function buildSystemdUnit(serverMode: boolean, unit: UnitEnv = currentUnitEnv(), port?: number): string {
+  const env = [`PATH=${unit.path}`, ...(serverMode ? ["HOST=0.0.0.0"] : []), "CC_ROUTER_SERVICE=1"];
+  const envLine = env.map(assignment => `Environment=${systemdQuote(assignment)}`).join("\n");
+  const execStart = [unit.execPath, unit.cliEntry, "start", "--foreground", ...(port !== undefined ? ["--port", String(port)] : [])]
+    .map(word => systemdQuote(word, true))
+    .join(" ");
 
+  // StartLimit* belong in [Unit] since systemd 230; under [Service] they are
+  // ignored and a failing start was retried forever.
   return `[Unit]
-Description=CC-Router — round-robin proxy for Claude Max
+Description=CC-Router: round-robin proxy for Claude Max
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
 
 [Service]
 Type=simple
-ExecStart=${process.execPath} ${CLI_ENTRY} start --foreground
+ExecStart=${execStart}
 Restart=on-failure
 RestartSec=5
-StartLimitIntervalSec=60
-StartLimitBurst=5
 ${envLine}
 
 [Install]
@@ -259,21 +363,21 @@ WantedBy=default.target
 `;
 }
 
-async function installLinux(serverMode: boolean): Promise<void> {
-  if (!existsSync(SYSTEMD_DIR)) mkdirSync(SYSTEMD_DIR, { recursive: true });
+async function installLinux(serverMode: boolean, port: number, deps: ServiceDeps): Promise<void> {
+  if (!deps.exists(SYSTEMD_DIR)) deps.mkdir(SYSTEMD_DIR);
 
-  writeFileSync(SYSTEMD_SERVICE, buildSystemdUnit(serverMode), "utf-8");
+  deps.writeFile(SYSTEMD_SERVICE, buildSystemdUnit(serverMode, deps.unitEnv(), port));
 
   try {
-    await execFileAsync("systemctl", ["--user", "daemon-reload"]);
-    await execFileAsync("systemctl", ["--user", "enable", "cc-router"]);
-    await execFileAsync("systemctl", ["--user", "start", "cc-router"]);
-    console.log(chalk.green("✓ Auto-start on boot configured (systemd user service)"));
-    console.log(chalk.gray("  Logs: journalctl --user-unit cc-router -f"));
-    console.log(chalk.gray("  Tip for headless servers: loginctl enable-linger $(whoami)"));
+    await deps.run("systemctl", ["--user", "daemon-reload"]);
+    await deps.run("systemctl", ["--user", "enable", "cc-router"]);
+    await deps.run("systemctl", ["--user", "start", "cc-router"]);
+    deps.log(chalk.green("✓ Auto-start on boot configured (systemd user service)"));
+    deps.log(chalk.gray("  Logs: journalctl --user-unit cc-router -f"));
+    deps.log(chalk.gray("  Tip for headless servers: loginctl enable-linger $(whoami)"));
   } catch (err) {
-    console.log(chalk.yellow(`⚠ systemd setup issue: ${(err as Error).message}`));
-    console.log(chalk.gray(`  Enable manually: systemctl --user enable --now cc-router`));
+    deps.log(chalk.yellow(`⚠ systemd setup issue: ${(err as Error).message}`));
+    deps.log(chalk.gray(`  Enable manually: systemctl --user enable --now cc-router`));
   }
 }
 
@@ -294,8 +398,14 @@ async function uninstallLinux(): Promise<void> {
 
 // ─── Windows Registry ────────────────────────────────────────────────────────
 
-function buildWindowsCommand(): string {
-  return `"${process.execPath}" "${CLI_ENTRY}" start --foreground`;
+/**
+ * What the Run key starts at login: `start --background-service` hands off to
+ * the detached, windowless daemon (output in LOG_PATH, like background mode)
+ * and exits. Running `start --foreground` there kept a console window open
+ * whose closing killed the proxy, and its output never reached `cc-router logs`.
+ */
+function buildWindowsCommand(port: number, unit: UnitEnv = currentUnitEnv()): string {
+  return `"${unit.execPath}" "${unit.cliEntry}" start --background-service --port ${port}`;
 }
 
 /**
@@ -306,28 +416,32 @@ function buildWindowsCommand(): string {
  */
 export function buildWindowsAutostartCommand(
   serverMode: boolean,
-  command: string = buildWindowsCommand(),
+  command: string,
 ): string {
   const env = serverMode ? "set HOST=0.0.0.0&& set CC_ROUTER_SERVICE=1&& " : "set CC_ROUTER_SERVICE=1&& ";
   return `cmd /c "${env}${command}"`;
 }
 
-async function installWindows(serverMode: boolean): Promise<void> {
-  const cmd = buildWindowsAutostartCommand(serverMode);
+async function installWindows(serverMode: boolean, port: number, deps: ServiceDeps): Promise<void> {
+  const cmd = buildWindowsAutostartCommand(serverMode, buildWindowsCommand(port, deps.unitEnv()));
 
   try {
-    await execFileAsync("reg", [
+    await deps.run("reg", [
       "add", WINDOWS_REG_KEY,
       "/v", WINDOWS_REG_NAME,
       "/t", "REG_SZ",
       "/d", cmd,
       "/f",
     ]);
-    console.log(chalk.green("✓ Auto-start on login configured (Windows Registry)"));
+    deps.log(chalk.green("✓ Auto-start on login configured (Windows Registry)"));
   } catch (err) {
-    console.log(chalk.yellow(`⚠ Registry write failed: ${(err as Error).message}`));
-    console.log(chalk.gray(`  Add manually via Task Scheduler or registry editor.`));
+    deps.log(chalk.yellow(`⚠ Registry write failed: ${(err as Error).message}`));
+    deps.log(chalk.gray(`  Add manually via Task Scheduler or registry editor.`));
   }
+
+  // The Run key only fires at the next login. Start the proxy now through the
+  // same detached daemon path, or `start` waits for a proxy nobody started.
+  await deps.launchDaemon({ port, serverMode });
 }
 
 async function uninstallWindows(): Promise<void> {

@@ -3,9 +3,9 @@ import { confirm } from "@inquirer/prompts";
 import chalk from "chalk";
 import { removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
 import { removeCodexRouterConfig, readCodexRouterConfig } from "../utils/codex-config.js";
-import { PROXY_PORT } from "../config/paths.js";
-import { stopDaemon } from "../daemon/launcher.js";
+import { manualStopHint, stopDaemon } from "../daemon/launcher.js";
 import { isProxyRunning } from "../daemon/pid.js";
+import { resolveProxyPort } from "../daemon/proxy-port.js";
 import { isServiceInstalled, uninstallService } from "../daemon/service.js";
 import { readConfigStrict, writeConfig } from "../config/manager.js";
 
@@ -34,17 +34,18 @@ export function registerRevert(program: Command): void {
 async function stopProxy(opts: { keepConfig?: boolean; full?: boolean }): Promise<void> {
   let anythingDone = false;
 
-  // 1. Stop the proxy process
-  const wasRunning = await isProxyRunning();
+  // 1. Stop the proxy process, on the port it was started with
+  const port = resolveProxyPort();
+  const wasRunning = await isProxyRunning(port);
   if (wasRunning) {
-    const stopped = await stopDaemon(PROXY_PORT);
+    const stopped = await stopDaemon(port);
     if (stopped) {
       console.log(chalk.green("✓ Proxy process stopped"));
       anythingDone = true;
     } else {
       console.log(chalk.yellow("⚠ Could not stop proxy automatically."));
       console.log(chalk.gray("  If it's running in a terminal, press Ctrl+C there."));
-      console.log(chalk.gray(`  Or kill manually: kill $(lsof -ti:${PROXY_PORT})`));
+      console.log(chalk.gray(`  ${manualStopHint(port)}`));
     }
   } else {
     console.log(chalk.gray("  Proxy is not running."));
