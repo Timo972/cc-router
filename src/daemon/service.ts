@@ -7,6 +7,7 @@ import os from "os";
 import chalk from "chalk";
 import { LOG_PATH } from "../config/paths.js";
 import { detectPlatform } from "../utils/platform.js";
+import { resolveCliEntry } from "./cli-entry.js";
 
 const execFileAsync = promisify(execFile);
 
@@ -74,7 +75,7 @@ export interface UnitEnv {
 function currentUnitEnv(): UnitEnv {
   return {
     execPath: process.execPath,
-    cliEntry: CLI_ENTRY,
+    cliEntry: resolveCliEntry(CLI_ENTRY),
     logPath: LOG_PATH,
     home: os.homedir(),
     path: process.env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin",
@@ -359,7 +360,7 @@ async function uninstallLinux(): Promise<void> {
 // ─── Windows Registry ────────────────────────────────────────────────────────
 
 function buildWindowsCommand(): string {
-  return `"${process.execPath}" "${CLI_ENTRY}" start --foreground`;
+  return `"${process.execPath}" "${resolveCliEntry(CLI_ENTRY)}" start --foreground`;
 }
 
 /**

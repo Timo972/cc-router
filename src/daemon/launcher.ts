@@ -8,6 +8,7 @@ import { ensureConfigDir, readConfig } from "../config/manager.js";
 import { writePid, isProcessAlive, removePid, isProxyRunning, readPidRecord, type PidRecord } from "./pid.js";
 import { isWindows } from "../utils/platform.js";
 import { findRunningInstance } from "./instance-lock.js";
+import { resolveCliEntry } from "./cli-entry.js";
 import { isCcRouterProcess } from "./process-identity.js";
 import { requestShutdown } from "./shutdown.js";
 
@@ -45,7 +46,8 @@ export async function launchDaemon(opts: LaunchOptions = {}): Promise<boolean> {
   ensureConfigDir();
 
   // Build args
-  const args = [CLI_ENTRY, "start", "--foreground", "--port", String(port)];
+  // The stable entry, so a self-update restart does not re-run a deleted path.
+  const args = [resolveCliEntry(CLI_ENTRY), "start", "--foreground", "--port", String(port)];
   if (opts.litellmUrl) args.push("--litellm", opts.litellmUrl);
   if (opts.accountsPath) args.push("--accounts", opts.accountsPath);
 
