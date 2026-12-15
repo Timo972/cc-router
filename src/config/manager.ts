@@ -295,13 +295,23 @@ export function upsertAccountRecord(record: AccountRecord, path = ACCOUNTS_PATH)
   writeAccountsAtomicToPath(path, next);
 }
 
-export function removeAccountRecordById(id: string, path = ACCOUNTS_PATH): AccountRecord | null {
+/**
+ * Remove the record with `id`. With `provider`, only a record of that provider
+ * matches, so a caller that manages one provider cannot delete another's.
+ */
+export function removeAccountRecordById(
+  id: string,
+  path = ACCOUNTS_PATH,
+  provider?: AccountProvider,
+): AccountRecord | null {
   mkdirSync(dirname(path), { recursive: true, mode: SECRET_DIR_MODE });
   const existing = readRawFromPath(path) as AccountRecord[];
-  const removed = existing.find(a => a.id === id) ?? null;
+  const matches = (a: AccountRecord) =>
+    a.id === id && (provider === undefined || normalizeAccountProvider(a) === provider);
+  const removed = existing.find(matches) ?? null;
   if (!removed) return null;
 
-  writeAccountsAtomicToPath(path, existing.filter(a => a.id !== id));
+  writeAccountsAtomicToPath(path, existing.filter(a => !matches(a)));
   return removed;
 }
 
