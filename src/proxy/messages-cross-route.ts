@@ -573,7 +573,10 @@ export function mountMessagesCrossProviderRoute(
   app.post(
     "/v1/messages",
     express.json({
-      limit: "10mb",
+      // The Anthropic API accepts 32 MB, and this parser also buffers every
+      // Claude-bound request, so a lower cap 413s long sessions with
+      // screenshots. Same limit as /v1/responses.
+      limit: "32mb",
       verify: (req, _res, buf) => {
         (req as Request)._ccRawBody = Buffer.from(buf);
       },

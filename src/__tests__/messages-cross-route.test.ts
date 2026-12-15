@@ -1012,6 +1012,24 @@ describe("mountMessagesCrossProviderRoute crash safety (F1)", () => {
     });
   });
 
+  it("accepts request bodies above 10 MB, like the Anthropic API's 32 MB limit", async () => {
+    const forward: ForwardOpenAI = async () => crossSseResponse();
+    const { app } = mountWithPool([makeRuntimeAccount("openai-victor")], forward);
+
+    await withServer(app, async baseUrl => {
+      const screenshot = "A".repeat(11 * 1024 * 1024);
+      const res = await postMessages(baseUrl, {
+        messages: [{
+          role: "user",
+          content: [{ type: "image", source: { type: "base64", media_type: "image/png", data: screenshot } }],
+        }],
+      });
+
+      expect(res.status).toBe(200);
+      await res.text();
+    });
+  });
+
   it("answers an untranslatable OpenAI-routed request with an Anthropic 400", async () => {
     const forward = vi.fn<ForwardOpenAI>();
     const { app } = mountWithPool([makeRuntimeAccount("openai-victor")], forward);
