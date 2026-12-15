@@ -95,6 +95,7 @@ import {
   createAnthropicRoutingMiddleware,
 } from "./anthropic-routing.js";
 import { createAllowanceView } from "./allowance.js";
+import { createRequestGuard } from "./request-guard.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts } from "../config/manager.js";
@@ -824,6 +825,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     const presentedBuf = Buffer.from(presented, "utf-8");
     return presentedBuf.length === secretBuf.length && timingSafeEqual(presentedBuf, secretBuf);
   };
+
+  // DNS-rebinding and cross-site request guard; runs before everything else.
+  // Without a secret only loopback Host names are served; /cc-router/* never
+  // serves cross-site browser requests. See ./request-guard.ts.
+  app.use(createRequestGuard({ secretConfigured: Boolean(secretBuf), allowedHosts: initialConfig.allowedHosts }));
 
   if (secretBuf) {
     app.use((req, res, next) => {

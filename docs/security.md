@@ -130,6 +130,49 @@ Then bind CC-Router to localhost (default) and let Caddy/nginx/Cloudflare Tunnel
 handle TLS. Server mode also **requires** a proxy secret — CC-Router refuses to
 bind a non-loopback interface without one.
 
+A reverse proxy forwards the public name (`proxy.example.com`) in the `Host`
+header. With a proxy secret that works as is. Without one, CC-Router answers
+only to loopback names (see below), so give it a secret.
+
+---
+
+## Browser and DNS-rebinding protection
+
+Binding to loopback keeps other machines out, but not the web pages open in
+your own browser. Two checks run before any route:
+
+**Host check (only when no proxy secret is configured).** Every request must
+name `localhost`, `127.0.0.1` or `[::1]` in its `Host` header (any port, any
+letter case). Anything else gets `403`. This stops DNS rebinding, where a page
+points its own hostname at 127.0.0.1 to talk to the proxy as if it were
+same-origin: the browser still sends the page's hostname in `Host`. If you
+reach the local proxy under another name that resolves to this machine, for
+example `host.docker.internal` from a dev container, add it to
+`~/.cc-router/config.json`:
+
+```json
+{ "allowedHosts": ["host.docker.internal"] }
+```
+
+Entries are hostnames; a port or IPv6 brackets are ignored. With a proxy
+secret configured the Host check is off: LAN clients use LAN names, and the
+secret protects them.
+
+**Cross-site check on `/cc-router/*` (always).** The management routes
+(accounts, refresh, usage reset, models, usage, health) refuse requests that a
+browser marks as coming from another site: `Sec-Fetch-Site` other than
+`same-origin` or `none`, or an `Origin` whose hostname is not loopback or in
+`allowedHosts` (`Origin: null` included). Without it, any page could fire a
+body-less `fetch(..., { method: "POST", mode: "no-cors" })` at
+`http://localhost:3456/cc-router/refresh`. The terminal dashboard, the CLI,
+Claude Code, Codex and tools like curl send neither header and are not
+affected. `/v1/*` is left to the Host check and the proxy secret, because
+Claude Desktop traffic arriving through the interceptor can carry browser
+headers of its own.
+
+Refused requests get `403` with an Anthropic-style error body on `/v1/*` and
+`{"error": "..."}` elsewhere.
+
 ---
 
 ## Docker
@@ -151,3 +194,5 @@ In Docker mode, `accounts.json` is mounted from the host into the container. The
 | Malicious body parsing | No `express.json()` on proxy routes |
 | OpenAI and Anthropic tokens mixed | Provider-tagged records; OpenAI accounts are loaded outside the Anthropic pool |
 | OpenAI refresh token rotation loss | Refreshes persist the rotated token immediately while preserving other providers |
+| DNS rebinding from a web page | Without a proxy secret only loopback `Host` names (plus `allowedHosts`) are served |
+| Cross-site requests from a web page | `/cc-router/*` refuses `Sec-Fetch-Site: cross-site`/`same-site` and a foreign `Origin` |
