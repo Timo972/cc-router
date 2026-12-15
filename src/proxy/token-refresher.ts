@@ -32,6 +32,9 @@ const REFRESH_BUFFER_MS = 10 * 60 * 1000;
 /** Check every 5 minutes */
 const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 
+/** A token this close to expiry could lapse before the request reaches Anthropic. */
+const ACCESS_TOKEN_EXPIRY_SKEW_MS = 60_000;
+
 /**
  * Longest one refresh may take, response headers and body together. Without
  * it a stalled token endpoint held the refresh lock, and every request
@@ -240,6 +243,12 @@ export interface NeedsRefreshOptions {
   ignoreBackoff?: boolean;
 }
 
+/**
+ * Whether a refresh is due. A refresh that is merely running does not make it
+ * due: it used to, and every request to the account then queued behind it
+ * even with hours left on the access token. Whether a request has to wait is
+ * `accessTokenNeedsReplacement`'s question.
+ */
 export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}): boolean {
   // A token the server rejected as terminally expired can never succeed; keep
   // it out of the loop so it is not POSTed to the OAuth endpoint forever.
@@ -247,13 +256,22 @@ export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}
   // A setup-token credential has nothing to POST; expiry is handled by
   // expireTokenOnlyAccount instead of the refresh loop.
   if (isTokenOnly(account.tokens)) return false;
-  if (ownedRefreshLocks.has(account)) return true;
   const now = Date.now();
   // An expired token, or an account a failed refresh took out of rotation,
   // has nothing to fall back on, so it is always due.
   if (!account.healthy || account.tokens.expiresAt <= now) return true;
   if (!options.ignoreBackoff && (refreshBackoff.get(account)?.until ?? 0) > now) return false;
   return (account.tokens.expiresAt - now) < REFRESH_BUFFER_MS;
+}
+
+/**
+ * True when a request cannot simply go out with the account's current access
+ * token: it has expired or is about to. Only then is a request worth holding
+ * for the refresh; otherwise the refresh finishes in the background and the
+ * next request picks up its result.
+ */
+export function accessTokenNeedsReplacement(account: Account, now: number = Date.now()): boolean {
+  return account.tokens.expiresAt - now <= ACCESS_TOKEN_EXPIRY_SKEW_MS;
 }
 
 /**

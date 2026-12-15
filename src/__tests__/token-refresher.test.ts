@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deserialize, serialize } from "../config/manager.js";
 import {
+  accessTokenNeedsReplacement,
   ANTHROPIC_REFRESH_TIMEOUT_MS,
   hasPendingAnthropicCredentialWrite,
   needsRefresh,
@@ -80,6 +81,35 @@ describe("needsRefresh", () => {
 
   it("returns true when token expired an hour ago", () => {
     expect(needsRefresh(makeAccount(Date.now() - 60 * 60 * 1000))).toBe(true);
+  });
+
+  it("is not made due by a refresh that is merely running", async () => {
+    const account = makeAccount(Date.now() + 2 * 60 * 60 * 1000);
+    const pool = new TokenPool([account]);
+    const response = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => response.promise));
+    try {
+      const running = refreshAccountIfCurrent(account, pool, { persist: vi.fn() });
+      expect(needsRefresh(account)).toBe(false);
+      response.resolve(successfulRefreshResponse("NEW"));
+      expect(await running).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe("accessTokenNeedsReplacement", () => {
+  it("is false while the token has time left", () => {
+    expect(accessTokenNeedsReplacement(makeAccount(Date.now() + 5 * 60 * 1000))).toBe(false);
+  });
+
+  it("is true for a token about to expire", () => {
+    expect(accessTokenNeedsReplacement(makeAccount(Date.now() + 30_000))).toBe(true);
+  });
+
+  it("is true for an expired token", () => {
+    expect(accessTokenNeedsReplacement(makeAccount(Date.now() - 1_000))).toBe(true);
   });
 });
 
