@@ -128,3 +128,34 @@ it("accepts this run's token from the lock after the password was changed", asyn
     await proxy.cleanup();
   }
 }, 30_000);
+
+/**
+ * A save that throws at shutdown used to reject the shutdown promise: an
+ * unhandled rejection with a stack trace, and the later steps never ran. Each
+ * final step now stands alone, the lock is always dropped, the process always
+ * exits, and code 1 tells the service manager that something was not saved.
+ */
+it("still drops the lock and exits, with code 1, when saving the tokens fails", async () => {
+  const proxy = await startProxy({ proxySecret: "fixture-router-secret" });
+  try {
+    // A directory where accounts.json was: every save to it fails, on every OS.
+    rmSync(proxy.accountsPath);
+    mkdirSync(proxy.accountsPath);
+    writeFileSync(join(proxy.accountsPath, "keep"), "");
+
+    const accepted = await fetch(`http://127.0.0.1:${proxy.port}/cc-router/shutdown`, {
+      method: "POST",
+      headers: { authorization: "Bearer fixture-router-secret" },
+    });
+    expect(accepted.status).toBe(202);
+
+    const [code] = await proxy.exited;
+    expect(code).toBe(1);
+    expect(proxy.output()).toContain("Shutting down");
+    expect(proxy.output()).toMatch(/Could not save the Claude accounts/);
+    expect(proxy.output()).not.toMatch(/\n\s+at /);
+    expect(existsSync(`${proxy.accountsPath}.lock`)).toBe(false);
+  } finally {
+    await proxy.cleanup();
+  }
+}, 30_000);

@@ -14,7 +14,15 @@ import type { IncomingMessage } from "http";
 import type { Socket } from "net";
 import type { Request, Response } from "express";
 import { EmptyPoolError, NoEligibleAccountError, TokenPool } from "./token-pool.js";
-import { expireTokenOnlyAccount, needsRefresh, refreshAccountIfCurrent, refreshAccountsOnce, saveAccounts, startRefreshLoop } from "./token-refresher.js";
+import {
+  expireTokenOnlyAccount,
+  needsRefresh,
+  refreshAccountIfCurrent,
+  refreshAccountsOnce,
+  saveAccounts,
+  startRefreshLoop,
+  waitForAllAccountRefreshes,
+} from "./token-refresher.js";
 import { createAccountRefreshRunner, type AccountRefreshResult } from "./account-refresh.js";
 import { loadAccounts, loadOpenAIAccounts, saveOpenAIAccountsToPath, accountsFileExists, readAccountsFromPath, readConfig, writeConfig, getAutoFailoverEnabled, getProxyRequestTimeoutMs, migrateLegacyAccountProviders, setProviderAccountsEnabled, upsertAccountRecord, removeAccountRecordById } from "../config/manager.js";
 import { createRefreshAllRunner, describeRefreshAll, refreshAllAccounts } from "./pool-refresh.js";
@@ -41,7 +49,7 @@ import { writePid, removePid, managesPidFile } from "../daemon/pid.js";
 import { acquireInstanceLock } from "../daemon/instance-lock.js";
 import { describeInstanceConflict, describeListenError, describePortInUse, portHoldersWithin, startupConflictExitCode } from "../daemon/startup-conflict.js";
 import { listListeningPids } from "../daemon/launcher.js";
-import { presentsShutdownToken, registerShutdownRoute, SHUTDOWN_PATH, shutdownSignals } from "../daemon/shutdown.js";
+import { presentsShutdownToken, registerShutdownRoute, settleWithin, SHUTDOWN_PATH, shutdownSignals } from "../daemon/shutdown.js";
 import type { Account, AccountRateLimits, AccountRecord } from "./types.js";
 import { isTokenOnly } from "./types.js";
 import { applyOpenAIAccountPatch, validateAccountPatchBody } from "./account-patch.js";
@@ -55,6 +63,7 @@ import {
   refreshOpenAIAccountsOnce,
   refreshAndPersistOpenAIAccount,
   startOpenAIRefreshLoop,
+  waitForOpenAIRefreshes,
   type OpenAISubscriptionAccount,
 } from "../providers/openai/token-refresher.js";
 import { createOpenAIAccount } from "../providers/openai/account-state.js";
@@ -103,6 +112,8 @@ import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts } from "../config/manager.js";
 
+/** Upper bound on how long a shutdown waits for token refreshes in flight. */
+const REFRESH_SHUTDOWN_DEADLINE_MS = 15_000;
 /** Upper bound on how long a shutdown may wait for telemetry to drain. */
 const TELEMETRY_SHUTDOWN_DEADLINE_MS = 1_000;
 
@@ -1975,22 +1986,62 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   }));
 
   // ─── Graceful shutdown ────────────────────────────────────────────────────
+  /** Run one final step. A failure is logged, and the steps after it still run. */
+  const finalStep = (what: string, run: () => void): boolean => {
+    try {
+      run();
+      return true;
+    } catch (error) {
+      console.error(chalk.red(`  ✗ Could not ${what}: ${error instanceof Error ? error.message : String(error)}`));
+      return false;
+    }
+  };
+  /**
+   * Save every token held in memory before the process goes away (shutdown,
+   * or the restart after an auto-update). True when every step succeeded.
+   */
+  const saveForExit = async (): Promise<boolean> => {
+    const stopped = finalStep("stop the background refreshers", () => {
+      usageRefresher.stop();
+      openAIUsageRefresher.stop();
+      accountInfoCache.stop();
+    });
+    // A refresh in flight rotates its refresh token: saving before its answer
+    // lands would write the old one, which the server has already retired.
+    const refreshes = Promise.all([waitForAllAccountRefreshes(), waitForOpenAIRefreshes()]);
+    if (!await settleWithin(refreshes, REFRESH_SHUTDOWN_DEADLINE_MS)) {
+      console.error(chalk.yellow(
+        `  Token refreshes still running after ${REFRESH_SHUTDOWN_DEADLINE_MS / 1000} s, saving what is in memory.`,
+      ));
+    }
+    const results = [
+      stopped,
+      finalStep("save the Claude accounts", () => persistAnthropicAccounts(pool.getAll())),
+      finalStep("save the OpenAI accounts", () => persistOpenAIAccounts(openAIAccounts)),
+      finalStep("close the usage store", () => usageRuntime.close()),
+    ];
+    return results.every(Boolean);
+  };
+
   let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
-    // A second signal while the bounded telemetry flush runs must not repeat
-    // the persistence work below.
+    // A second signal while the bounded waits below run must not repeat the
+    // persistence work.
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(chalk.yellow("\nShutting down — saving tokens..."));
-    usageRefresher.stop();
-    openAIUsageRefresher.stop();
-    accountInfoCache.stop();
-    try { persistAnthropicAccounts(pool.getAll()); } finally { usageRuntime.close(); }
-    if (managesPidFile()) {
-      removePid();
+    console.log(chalk.yellow("\nShutting down, saving tokens..."));
+    // Whatever fails, the PID file and the lock go and the process exits:
+    // a proxy left half shut down would hold both without serving anything.
+    let saved = false;
+    try {
+      saved = await saveForExit();
+    } finally {
+      const pidRemoved = finalStep("remove the PID file", () => { if (managesPidFile()) removePid(); });
+      const released = finalStep("release the accounts lock", () => instanceLock.release());
+      try { await shutdownTelemetryWithin(TELEMETRY_SHUTDOWN_DEADLINE_MS); } catch { /* best effort */ }
+      // Code 1 tells a service manager that something was not saved.
+      process.exit(saved && pidRemoved && released ? 0 : 1);
     }
-    await shutdownTelemetryWithin(TELEMETRY_SHUTDOWN_DEADLINE_MS);
-    process.exit(0);
   };
   // ─── Update handling ──────────────────────────────────────────────────────
   // Auto-update is OFF by default: installing code unattended from the npm
@@ -2012,8 +2063,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
         const ok = await performUpdate(check.latest);
         if (ok) {
           console.log(chalk.green("[auto-update] Restarting with new version..."));
-          persistAnthropicAccounts(pool.getAll());
-          usageRuntime.close();
+          await saveForExit();
           restartSelf();
         }
       } catch (err) {

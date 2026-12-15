@@ -133,6 +133,15 @@ export async function waitForAccountRefresh(account: Account): Promise<void> {
 }
 
 /**
+ * Wait for every Claude token refresh in flight. A refresh rotates the refresh
+ * token, so a shutdown that saved before the answer landed would write the
+ * old one, which the server has already retired.
+ */
+export async function waitForAllAccountRefreshes(): Promise<void> {
+  await Promise.allSettled([...rawRefreshLocks.values(), ...ownedRefreshLocks.values()]);
+}
+
+/**
  * Prevent new refreshes for an exact account object and wait for all work that
  * started before the reservation, including owned persistence, to settle.
  */
