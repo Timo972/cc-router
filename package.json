@@ -13,6 +13,7 @@
     "start": "node dist/cli/index.js",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
     "lint": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json"
   },
   "keywords": [
@@ -72,6 +73,7 @@
     "@types/express-serve-static-core": "^4.17.33",
     "@types/node": "^22.0.0",
     "@types/react": "^18.3.0",
+    "@vitest/coverage-v8": "^4.1.12",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0",
     "vitest": "^4.1.12"
