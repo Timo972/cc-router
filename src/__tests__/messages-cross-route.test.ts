@@ -9,10 +9,11 @@ import type { OpenAIResponsesRequest } from "../protocol/openai-responses-types.
 import { SessionRouter } from "../proxy/session-router.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { applyCodexRateLimits, createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
+import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 import { parseCodexRateLimits } from "../providers/openai/usage.js";
 import type { LogEntry } from "../proxy/stats.js";
 
-type ForwardOpenAI = (opts: { account: OpenAIAccount; body: OpenAIResponsesRequest; stream: boolean; signal?: AbortSignal }) => Promise<Response>;
+type ForwardOpenAI = (opts: { account: OpenAISubscriptionAccount; body: OpenAIResponsesRequest; stream: boolean; signal?: AbortSignal }) => Promise<Response>;
 
 async function withServer(
   app: ReturnType<typeof express>,
@@ -1453,7 +1454,7 @@ describe("messages cross-route sticky routing", () => {
   it("routes repeated x-claude-code-session-id requests to the same account", async () => {
     const accounts = [makeRuntimeAccount("openai-a"), makeRuntimeAccount("openai-b")];
     const seen: string[] = [];
-    const forwardOpenAI = vi.fn(async (opts: { account: OpenAIAccount }) => {
+    const forwardOpenAI = vi.fn(async (opts: { account: OpenAISubscriptionAccount }) => {
       seen.push(opts.account.id);
       return crossSseResponse();
     });
@@ -1486,7 +1487,7 @@ describe("messages cross-route sticky routing", () => {
   it("absorbs an upstream 429 by failing over within the request and cools the account", async () => {
     const accounts = [makeRuntimeAccount("openai-a"), makeRuntimeAccount("openai-b")];
     const seen: string[] = [];
-    const forwardOpenAI = vi.fn(async (opts: { account: OpenAIAccount }) => {
+    const forwardOpenAI = vi.fn(async (opts: { account: OpenAISubscriptionAccount }) => {
       seen.push(opts.account.id);
       if (seen.length === 1) {
         return new Response("{\"error\":\"limit\"}", {

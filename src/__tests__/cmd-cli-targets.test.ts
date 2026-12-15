@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CodexRouterConfigView } from "../utils/codex-config.js";
 
 const mocks = vi.hoisted(() => ({
   writeClaudeSettings: vi.fn(),
@@ -8,7 +9,7 @@ const mocks = vi.hoisted(() => ({
   writeCodexRouterConfig: vi.fn((opts: { tokenEnvKey?: string }) => ({ path: "/tmp/codex/config.toml", tokenEnvKey: opts.tokenEnvKey })),
   writeCodexRouterConfigFromClient: vi.fn((): { path: string; hasSecret: boolean; tokenEnvKey?: string } => ({ path: "/tmp/codex/config.toml", hasSecret: false })),
   removeCodexRouterConfig: vi.fn(() => ({ path: "/tmp/codex/config.toml", removed: true })),
-  readCodexRouterConfig: vi.fn(() => ({ path: "/tmp/codex/config.toml", configured: false })),
+  readCodexRouterConfig: vi.fn((): CodexRouterConfigView => ({ path: "/tmp/codex/config.toml", configured: false })),
   readConfig: vi.fn(() => ({ runPreferences: { mode: "background" as const, serverMode: false, port: 3456 } })),
   isProxyRunning: vi.fn(async () => true),
 }));
