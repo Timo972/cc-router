@@ -31,6 +31,7 @@ vi.mock("../config/manager.js", async importOriginal => ({
 const { registerStart } = await import("../cli/cmd-start.js");
 
 beforeEach(() => {
+  mocks.launchDaemon.mockClear();
   vi.spyOn(console, "log").mockImplementation(() => undefined);
 });
 afterEach(() => {
@@ -58,5 +59,37 @@ describe("cc-router start (background)", () => {
     await program.parseAsync(["start"], { from: "user" });
 
     expect(process.exitCode).toBeUndefined();
+  });
+});
+
+describe("cc-router start --background-service (Windows Run key)", () => {
+  it("hands off to the background daemon on the given port and exits", async () => {
+    mocks.launchDaemon.mockResolvedValueOnce(true);
+    const program = new Command();
+    registerStart(program);
+
+    await program.parseAsync(["start", "--background-service", "--port", "4100"], { from: "user" });
+
+    expect(mocks.launchDaemon).toHaveBeenCalledTimes(1);
+    expect(mocks.launchDaemon).toHaveBeenCalledWith({ port: 4100, accountsPath: undefined });
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it("exits non-zero when the daemon did not come up", async () => {
+    mocks.launchDaemon.mockResolvedValueOnce(false);
+    const program = new Command();
+    registerStart(program);
+
+    await program.parseAsync(["start", "--background-service", "--port", "4100"], { from: "user" });
+
+    expect(process.exitCode).toBe(1);
+  });
+
+  it("is not advertised in --help", () => {
+    const program = new Command();
+    registerStart(program);
+    const help = program.commands.find(c => c.name() === "start")!.helpInformation();
+
+    expect(help).not.toContain("--background-service");
   });
 });

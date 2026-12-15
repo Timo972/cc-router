@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { select, confirm, password as passwordPrompt } from "@inquirer/prompts";
 import chalk from "chalk";
 import { PROXY_PORT, LITELLM_PORT, ACCOUNTS_PATH } from "../config/paths.js";
@@ -36,13 +36,27 @@ export function registerStart(program: Command): void {
     .option("--litellm [url]", "Forward to LiteLLM instead of Anthropic directly")
     .option("--accounts <path>", "Path to accounts.json", ACCOUNTS_PATH)
     .option("--reconfigure", "Re-ask run preferences (forget saved preferences)")
+    // Internal: what the Windows Run key runs at login (see service.ts).
+    .addOption(new Option("--background-service").hideHelp())
     .action(async (opts: {
       foreground?: boolean;
       port: string;
       litellm?: string | boolean;
       accounts: string;
       reconfigure?: boolean;
+      backgroundService?: boolean;
     }) => {
+      // Windows login: hand off to the detached, windowless daemon (output in
+      // the log file) and exit at once. No prompts: nobody is at this console.
+      if (opts.backgroundService) {
+        const launched = await launchDaemon({
+          port: parseInt(opts.port, 10),
+          accountsPath: opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined,
+        });
+        if (!launched) process.exitCode = 1;
+        return;
+      }
+
       // ── Step 0: Check for updates ──────────────────────────────────────────
       await maybeUpdate();
 
@@ -115,7 +129,7 @@ export function registerStart(program: Command): void {
       }
 
       if (prefs.mode === "service") {
-        await installService(prefs.serverMode);
+        await installService(prefs.serverMode, port);
         // Installing the service is not the same as the proxy being up: if
         // launchd rejects the load, `installService` only warns. Verify, so a
         // failed start is not reported as a success.

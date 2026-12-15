@@ -1,4 +1,4 @@
-import { spawn } from "child_process";
+import { spawn, type SpawnOptions } from "child_process";
 import { openSync, closeSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
@@ -7,7 +7,8 @@ import { ACCOUNTS_PATH, LOG_PATH, PROXY_PORT } from "../config/paths.js";
 import { ensureConfigDir, readConfig } from "../config/manager.js";
 import { writePid, isProcessAlive, removePid, isProxyRunning, readPidRecord, type PidRecord } from "./pid.js";
 import { isWindows } from "../utils/platform.js";
-import { findRunningInstance } from "./instance-lock.js";
+import { findRunningInstance, type InstanceRecord } from "./instance-lock.js";
+import { rotateLogIfLarge } from "./log-rotation.js";
 import { resolveCliEntry } from "./cli-entry.js";
 import { isCcRouterProcess } from "./process-identity.js";
 import { requestShutdown } from "./shutdown.js";
@@ -23,49 +24,91 @@ export interface LaunchOptions {
   serverMode?: boolean;
 }
 
+export interface LaunchDeps {
+  isProxyRunning: (port: number) => Promise<boolean>;
+  findRunningInstance: (accountsFile: string) => Promise<InstanceRecord | null>;
+  ensureConfigDir: () => void;
+  rotateLog: (path: string) => boolean;
+  openLog: (path: string) => number;
+  closeLog: (fd: number) => void;
+  spawn: (file: string, args: string[], options: SpawnOptions) => { pid?: number; unref(): void };
+  writePid: (pid: number, port: number) => void;
+  waitForHealth: (port: number, timeoutMs: number) => Promise<boolean>;
+  cliEntry: string;
+  execPath: string;
+  env: NodeJS.ProcessEnv;
+  logPath: string;
+  log: (line: string) => void;
+}
+
+const defaultLaunchDeps = (): LaunchDeps => ({
+  isProxyRunning,
+  findRunningInstance: accountsFile => findRunningInstance(accountsFile),
+  ensureConfigDir,
+  rotateLog: path => rotateLogIfLarge(path),
+  openLog: path => openSync(path, "a"),
+  closeLog: fd => closeSync(fd),
+  spawn: (file, args, options) => spawn(file, args, options),
+  writePid,
+  waitForHealth,
+  // The stable entry, so a self-update restart does not re-run a deleted path.
+  cliEntry: resolveCliEntry(CLI_ENTRY),
+  execPath: process.execPath,
+  env: process.env,
+  logPath: LOG_PATH,
+  log: line => console.log(line),
+});
+
 /** Launch cc-router as a detached background process. */
-export async function launchDaemon(opts: LaunchOptions = {}): Promise<boolean> {
+export async function launchDaemon(
+  opts: LaunchOptions = {},
+  deps: LaunchDeps = defaultLaunchDeps(),
+): Promise<boolean> {
   const port = opts.port ?? PROXY_PORT;
 
   // Already running?
-  if (await isProxyRunning(port)) {
-    console.log(chalk.green(`✓ CC-Router is already running on port ${port}`));
-    console.log(chalk.gray(`  Logs: cc-router logs  |  Stop: cc-router stop`));
+  if (await deps.isProxyRunning(port)) {
+    deps.log(chalk.green(`✓ CC-Router is already running on port ${port}`));
+    deps.log(chalk.gray(`  Logs: cc-router logs  |  Stop: cc-router stop`));
     return true;
   }
 
   // Another proxy on this accounts file, on another port: the child would
   // only refuse inside the log, so say it here.
-  const holder = await findRunningInstance(opts.accountsPath ?? ACCOUNTS_PATH);
+  const holder = await deps.findRunningInstance(opts.accountsPath ?? ACCOUNTS_PATH);
   if (holder !== null) {
-    console.log(chalk.yellow(`⚠ CC-Router is already running on port ${holder.port} (PID ${holder.pid}) for these accounts.`));
-    console.log(chalk.gray(`  Stop it first: cc-router stop`));
+    deps.log(chalk.yellow(`⚠ CC-Router is already running on port ${holder.port} (PID ${holder.pid}) for these accounts.`));
+    deps.log(chalk.gray(`  Stop it first: cc-router stop`));
     return false;
   }
 
-  ensureConfigDir();
+  deps.ensureConfigDir();
 
   // Build args
-  // The stable entry, so a self-update restart does not re-run a deleted path.
-  const args = [resolveCliEntry(CLI_ENTRY), "start", "--foreground", "--port", String(port)];
+  const args = [deps.cliEntry, "start", "--foreground", "--port", String(port)];
   if (opts.litellmUrl) args.push("--litellm", opts.litellmUrl);
   if (opts.accountsPath) args.push("--accounts", opts.accountsPath);
 
-  // Build env
-  const env: Record<string, string | undefined> = { ...process.env, CC_ROUTER_DAEMON: "1" };
+  // Build env. Nothing supervises a background daemon, so it must never look
+  // like a service: under CC_ROUTER_SERVICE=1 (which the Windows Run key sets
+  // for its launcher) a self-update restart exits and waits for a service
+  // manager to start it again.
+  const env: Record<string, string | undefined> = { ...deps.env, CC_ROUTER_DAEMON: "1" };
+  delete env["CC_ROUTER_SERVICE"];
   if (opts.serverMode) env["HOST"] = "0.0.0.0";
 
-  // Open log file (append mode) for stdout+stderr redirection
+  // Keep the log bounded, then open it (append mode) for stdout+stderr.
+  deps.rotateLog(deps.logPath);
   let logFd: number;
   try {
-    logFd = openSync(LOG_PATH, "a");
+    logFd = deps.openLog(deps.logPath);
   } catch (err) {
-    console.error(chalk.red(`✗ Cannot open log file: ${LOG_PATH}`));
+    console.error(chalk.red(`✗ Cannot open log file: ${deps.logPath}`));
     console.error(chalk.gray(`  ${(err as Error).message}`));
     return false;
   }
 
-  const child = spawn(process.execPath, args, {
+  const child = deps.spawn(deps.execPath, args, {
     detached: true,
     stdio: ["ignore", logFd, logFd],
     env,
@@ -73,24 +116,25 @@ export async function launchDaemon(opts: LaunchOptions = {}): Promise<boolean> {
   });
 
   if (!child.pid) {
+    deps.closeLog(logFd);
     console.error(chalk.red("✗ Failed to start background process"));
     return false;
   }
 
-  writePid(child.pid, port);
+  deps.writePid(child.pid, port);
   child.unref();
-  closeSync(logFd);
+  deps.closeLog(logFd);
 
   // Wait for health endpoint to respond
-  console.log(chalk.gray("  Starting CC-Router in background..."));
-  const healthy = await waitForHealth(port, 5_000);
+  deps.log(chalk.gray("  Starting CC-Router in background..."));
+  const healthy = await deps.waitForHealth(port, 5_000);
 
   if (healthy) {
-    console.log(chalk.green(`✓ CC-Router running in background on port ${port}`));
+    deps.log(chalk.green(`✓ CC-Router running in background on port ${port}`));
     return true;
   } else {
-    console.log(chalk.yellow(`⚠ Process started (PID ${child.pid}) but not yet responding.`));
-    console.log(chalk.gray(`  Check logs: cc-router logs`));
+    deps.log(chalk.yellow(`⚠ Process started (PID ${child.pid}) but not yet responding.`));
+    deps.log(chalk.gray(`  Check logs: cc-router logs`));
     return false;
   }
 }
