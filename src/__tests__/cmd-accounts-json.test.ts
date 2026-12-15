@@ -15,6 +15,11 @@ import type { AccountRecord } from "../proxy/types.js";
 import type { Account } from "../proxy/types.js";
 import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 
+/** No cc-router holds the accounts lock: the real one in ~/.cc-router is never read. */
+const noProxy = async () => null;
+/** A cc-router holds the accounts lock but did not answer the live call. */
+const silentProxy = async () => ({ pid: 4242, port: 4100, startedAt: "2026-12-15T00:00:00.000Z" });
+
 describe("buildStoredAccountsJson", () => {
   it("returns provider-tagged account metadata without tokens", () => {
     const anthropic = [{
@@ -112,8 +117,22 @@ describe("runtime-aware account removal", () => {
     await expect(removeAccountRuntimeAware("max-1", {
       tryRemoveLive: async () => false,
       removeStored,
+      findRunningProxy: noProxy,
     })).resolves.toEqual({ mode: "stored", removed: record });
     expect(removeStored).toHaveBeenCalledWith("max-1");
+  });
+
+  it("refuses to edit storage while a proxy that did not answer still holds the lock", async () => {
+    // That proxy keeps its accounts in memory and saves them over the file on
+    // its next refresh, which would bring the removed account back.
+    const removeStored = vi.fn();
+
+    await expect(removeAccountRuntimeAware("max-1", {
+      tryRemoveLive: async () => false,
+      removeStored,
+      findRunningProxy: silentProxy,
+    })).rejects.toThrow(/running on port 4100 \(PID 4242\) but did not answer/);
+    expect(removeStored).not.toHaveBeenCalled();
   });
 
   it("does not edit stored configuration when the running proxy rejects deletion", async () => {
@@ -173,8 +192,20 @@ describe("runtime-aware account add", () => {
     await expect(addAccountRuntimeAware(record, {
       tryAddLive: async () => false,
       addStored,
+      findRunningProxy: noProxy,
     })).resolves.toEqual({ mode: "stored" });
     expect(addStored).toHaveBeenCalledWith(record);
+  });
+
+  it("refuses to write storage while a proxy that did not answer still holds the lock", async () => {
+    const addStored = vi.fn();
+
+    await expect(addAccountRuntimeAware(record, {
+      tryAddLive: async () => false,
+      addStored,
+      findRunningProxy: silentProxy,
+    })).rejects.toThrow(/running on port 4100 \(PID 4242\) but did not answer/);
+    expect(addStored).not.toHaveBeenCalled();
   });
 
   it("does not write stored configuration when the running proxy rejects the add", async () => {
@@ -345,8 +376,20 @@ describe("runtime-aware account rename", () => {
     await expect(renameAccountRuntimeAware("max-1", "max-eu", {
       tryRenameLive: async () => false,
       renameStored,
+      findRunningProxy: noProxy,
     })).resolves.toEqual({ mode: "stored", renamed: record });
     expect(renameStored).toHaveBeenCalledWith("max-1", "max-eu");
+  });
+
+  it("refuses to edit storage while a proxy that did not answer still holds the lock", async () => {
+    const renameStored = vi.fn();
+
+    await expect(renameAccountRuntimeAware("max-1", "max-eu", {
+      tryRenameLive: async () => false,
+      renameStored,
+      findRunningProxy: silentProxy,
+    })).rejects.toThrow(/running on port 4100 \(PID 4242\) but did not answer/);
+    expect(renameStored).not.toHaveBeenCalled();
   });
 
   it("does not edit stored configuration when the running proxy rejects the rename", async () => {

@@ -92,6 +92,20 @@ describe("resolveProxyPort", () => {
     expect(port).toBe(4200);
   });
 
+  it("prefers the instance lock over a PID file when both are alive", () => {
+    // The lock is taken by the proxy itself and names the port it listens on.
+    // A PID file can be left behind by an older daemon whose PID now belongs
+    // to another live process, and would send the CLI to the wrong port.
+    writePid(4242, 4100, pidPath);
+    alive.add(4242);
+    alive.add(5151);
+    const port = resolveProxyPort(deps({
+      readInstanceRecord: () => ({ pid: 5151, port: 4200, startedAt: "2026-12-15T00:00:00.000Z" }),
+    }));
+
+    expect(port).toBe(4200);
+  });
+
   it("ignores an instance lock whose process is gone", () => {
     const port = resolveProxyPort(deps({
       readInstanceRecord: () => ({ pid: 5151, port: 4200, startedAt: "2026-12-15T00:00:00.000Z" }),
