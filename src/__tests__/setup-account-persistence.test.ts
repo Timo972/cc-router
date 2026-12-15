@@ -13,6 +13,11 @@ vi.mock("../config/manager.js", async importOriginal => ({
 
 afterEach(() => vi.restoreAllMocks());
 
+/** No cc-router holds the accounts lock: the real one in ~/.cc-router is never read. */
+const noProxy = async () => null;
+/** A cc-router holds the accounts lock but did not answer the live call. */
+const silentProxy = async () => ({ pid: 4242, port: 4100, startedAt: "2026-12-15T00:00:00.000Z" });
+
 function account(id: string): Account {
   return {
     id,
@@ -67,7 +72,7 @@ describe("setup account persistence", () => {
 
     await expect(persistSetupAccountsRuntimeAware(
       { newAccounts, merged, replaceExisting: false },
-      { isLive: async () => false, tryAddLive, saveStored },
+      { isLive: async () => false, tryAddLive, saveStored, findRunningProxy: noProxy },
     )).resolves.toBe("stored");
 
     expect(tryAddLive).toHaveBeenCalledTimes(1);
@@ -95,10 +100,28 @@ describe("setup account persistence", () => {
 
     await expect(persistSetupAccountsRuntimeAware(
       { newAccounts: replacement, merged: replacement, replaceExisting: true },
-      { isLive: async () => false, tryAddLive: vi.fn(), saveStored },
+      { isLive: async () => false, tryAddLive: vi.fn(), saveStored, findRunningProxy: noProxy },
     )).resolves.toBe("stored");
 
     expect(saveStored).toHaveBeenCalledWith(replacement);
+  });
+
+  it("does not save while a proxy that did not answer still holds the accounts lock", async () => {
+    // It keeps its accounts in memory and writes them over the file on its
+    // next token refresh, which would silently drop what setup just saved.
+    const replacement = [account("replacement")];
+    const saveStored = vi.fn();
+
+    await expect(persistSetupAccountsRuntimeAware(
+      { newAccounts: replacement, merged: replacement, replaceExisting: true },
+      { isLive: async () => false, tryAddLive: vi.fn(), saveStored, findRunningProxy: silentProxy },
+    )).rejects.toThrow(/running on port 4100 \(PID 4242\) but did not answer/);
+    await expect(persistSetupAccountsRuntimeAware(
+      { newAccounts: replacement, merged: replacement, replaceExisting: false },
+      { isLive: async () => false, tryAddLive: async () => false, saveStored, findRunningProxy: silentProxy },
+    )).rejects.toThrow(/running on port 4100 \(PID 4242\) but did not answer/);
+
+    expect(saveStored).not.toHaveBeenCalled();
   });
 
   it("asks the running daemon to replace an existing id instead of taking a 409", async () => {
