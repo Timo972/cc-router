@@ -14,6 +14,15 @@ function inferPlan(requestsLimit: number): string {
   return "Max 20x";
 }
 
+/**
+ * Anthropic reports `allowed`, `allowed_warning` or `rejected`. `rejected` is
+ * the limited state; `rate_limited` is kept for older responses and fixtures.
+ * Reading `rejected` as allowed kept a spent account in rotation.
+ */
+function isLimitedStatus(status: string): boolean {
+  return status === "rejected" || status === "rate_limited";
+}
+
 function extractRateLimits(headers: Record<string, string | string[] | undefined>): AccountRateLimits | null {
   const h = (name: string) => String(headers[name] ?? "");
   const status = h("anthropic-ratelimit-unified-status");
@@ -22,7 +31,7 @@ function extractRateLimits(headers: Record<string, string | string[] | undefined
   const requestsLimit = parseInt(h("anthropic-ratelimit-requests-limit"), 10) || 0;
 
   return {
-    status: status === "rate_limited" ? "rate_limited" : "allowed",
+    status: isLimitedStatus(status.trim().toLowerCase()) ? "rate_limited" : "allowed",
     fiveHourUtil: parseFloat(h("anthropic-ratelimit-unified-5h-utilization")) || 0,
     fiveHourReset: parseInt(h("anthropic-ratelimit-unified-5h-reset"), 10) || 0,
     sevenDayUtil: parseFloat(h("anthropic-ratelimit-unified-7d-utilization")) || 0,
