@@ -86,3 +86,54 @@ jobs:
             exit 1
           fi
           echo "Installed cc-router ${actual} from the packed tarball"
+
+  # The test matrix never touches the Dockerfile, which is how it once stayed
+  # unbuildable for several releases. Build the image and start it the way
+  # docker-compose.yml does: config directory mounted, HOST=0.0.0.0, a proxy
+  # secret. No network, so the dummy account never reaches Anthropic.
+  docker:
+    name: Docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the image
+        run: docker build --tag cc-router:ci .
+
+      - name: Start the proxy in the image
+        shell: bash
+        run: |
+          config="$RUNNER_TEMP/cc-router-config"
+          mkdir -p "$config"
+          printf '%s' '[{"id":"ci-dummy","accessToken":"sk-ant-oat01-ci","refreshToken":"sk-ant-ort01-ci","expiresAt":4102444800000,"scopes":["user:inference","user:profile"]}]' > "$config/accounts.json"
+          printf '%s' '{"proxySecret":"ci-docker-secret"}' > "$config/config.json"
+          # The image runs as uid 1000, the runner as another user.
+          chmod 0777 "$config"
+          chmod 0666 "$config"/*.json
+
+          docker run --detach --name cc-router-ci --network none \
+            --volume "$config:/home/node/.cc-router" \
+            --env HOST=0.0.0.0 --env CC_ROUTER_TELEMETRY=0 \
+            cc-router:ci
+
+          probe() {
+            docker exec cc-router-ci node -e "
+              fetch('http://127.0.0.1:3456' + process.argv[1], { headers: process.argv[2] ? { authorization: 'Bearer ' + process.argv[2] } : {} })
+                .then(r => { console.log(r.status); })
+                .catch(() => { console.log('down'); });
+            " "$@"
+          }
+
+          for _ in $(seq 1 30); do
+            [ "$(probe /cc-router/health)" = "200" ] && break
+            sleep 1
+          done
+          health="$(probe /cc-router/health)"
+          anonymous="$(probe /cc-router/accounts)"
+          authorized="$(probe /cc-router/accounts ci-docker-secret)"
+          echo "health=$health anonymous=$anonymous authorized=$authorized"
+          if [ "$health" != "200" ] || [ "$anonymous" != "401" ] || [ "$authorized" != "200" ]; then
+            docker logs cc-router-ci
+            exit 1
+          fi
+          docker rm --force cc-router-ci
