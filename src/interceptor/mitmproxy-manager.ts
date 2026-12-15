@@ -13,6 +13,7 @@
 
 import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from "fs";
 import { dirname, join } from "path";
+import { fileURLToPath } from "url";
 import os from "os";
 import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
@@ -38,14 +39,23 @@ const SYSTEMD_SERVICE = join(SYSTEMD_DIR, "cc-router-interceptor.service");
 const WINDOWS_REG_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const WINDOWS_REG_NAME = "CC-Router-Interceptor";
 
-// Bundled addon template lives next to this module in src/interceptor/addon.py;
-// at runtime (dist/) it's NOT guaranteed to exist because the .py file is only
-// included if package.json "files" lists it.  We write a copy to ~/.cc-router/
-// on first desktop setup so the user always has a stable file to point at.
-function addonSourcePath(): string {
-  // __dirname in ESM is not available; use import.meta.url
-  const thisFile = new URL(import.meta.url).pathname;
-  return join(thisFile, "..", "..", "interceptor", "addon.py");
+/**
+ * The addon template, src/interceptor/addon.py, is the only copy. It sits next
+ * to this module when running from src/ (tsx, tests). tsc does not copy .py
+ * files, so from dist/ it is read where the npm package ships it (package.json
+ * "files" lists src/interceptor/addon.py). writeAddonScript copies it to
+ * ~/.cc-router/ so mitmdump always has a stable file to point at.
+ */
+export function resolveAddonSourcePath(moduleDir = dirname(fileURLToPath(import.meta.url))): string {
+  const candidates = [
+    join(moduleDir, "addon.py"),
+    join(moduleDir, "..", "..", "src", "interceptor", "addon.py"),
+  ];
+  const found = candidates.find(candidate => existsSync(candidate));
+  if (!found) {
+    throw new Error(`mitmproxy addon.py not found (looked in ${candidates.join(", ")}). Reinstall cc-router.`);
+  }
+  return found;
 }
 
 // ─── Process name ─────────────────────────────────────────────────────────────
@@ -234,65 +244,16 @@ export async function removeCaCert(): Promise<boolean> {
 // ─── Addon script ─────────────────────────────────────────────────────────────
 
 /**
- * Write the redirect addon to ~/.cc-router/interceptor/addon.py.
- * Uses the bundled template as source.
+ * Write the redirect addon to ~/.cc-router/interceptor/addon.py, from the
+ * shipped template (see resolveAddonSourcePath).
  */
 export function writeAddonScript(target: string, secret?: string): void {
   if (!existsSync(ADDON_DIR)) mkdirSync(ADDON_DIR, { recursive: true });
 
-  // Try to use the bundled addon as template; fall back to a minimal inline version.
-  // In BOTH cases we inject the actual target URL (and secret) so the addon is
-  // self-contained and doesn't depend on the CC_ROUTER_TARGET / CC_ROUTER_SECRET
-  // env vars being present at runtime.
-  const bundled = addonSourcePath();
-  let src: string;
-  if (existsSync(bundled)) {
-    src = readFileSync(bundled, "utf-8");
-  } else {
-    // Inline fallback — minimal addon (handles /v1/messages and /v1/models
-    // for both api.anthropic.com traffic and requests already pointed at the
-    // CC-Router target, injecting the secret in both cases).
-    src = `
-import os
-from mitmproxy import http
-from urllib.parse import urlparse
-
-_target_raw = os.environ.get("CC_ROUTER_TARGET", "http://localhost:3456")
-_target = _target_raw.rstrip("/")
-_target_parsed = urlparse(_target)
-
-if not _target_parsed.scheme or not _target_parsed.netloc:
-    raise RuntimeError(f"CC_ROUTER_TARGET is not a valid URL: {_target_raw!r}")
-
-_target_host = (_target_parsed.hostname or "").lower()
-_target_port = _target_parsed.port or (443 if _target_parsed.scheme == "https" else 80)
-
-_secret = os.environ.get("CC_ROUTER_SECRET", "")
-
-_REDIRECT_PREFIXES = ("/v1/messages", "/v1/models")
-
-def request(flow: http.HTTPFlow) -> None:
-    host = (flow.request.pretty_host or "").lower()
-    port = flow.request.port
-    is_anthropic = host == "api.anthropic.com"
-    is_target = host == _target_host and port == _target_port
-    if not is_anthropic and not is_target:
-        return
-    if not flow.request.path.startswith(_REDIRECT_PREFIXES):
-        return
-    if is_anthropic:
-        flow.request.scheme = _target_parsed.scheme
-        flow.request.host = _target_host or "localhost"
-        flow.request.port = _target_port
-        flow.request.headers["host"] = flow.request.host + (f":{flow.request.port}" if flow.request.port not in (80, 443) else "")
-    if _secret:
-        flow.request.headers["x-api-key"] = _secret
-`.trimStart();
-  }
-
   // Inject the target URL and (optionally) secret into the default values so
   // the addon works even without the CC_ROUTER_TARGET / CC_ROUTER_SECRET env
   // vars being present at runtime (manual mitmdump restarts, launchd, etc.).
+  let src = readFileSync(resolveAddonSourcePath(), "utf-8");
   src = src.replace('"http://localhost:3456"', JSON.stringify(target));
   if (secret) {
     src = src.replace(
