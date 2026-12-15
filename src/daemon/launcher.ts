@@ -186,6 +186,27 @@ export async function killPortAndWait(
 const DEATH_POLL_MS = 200;
 const POST_KILL_GRACE_MS = 500;
 
+export interface ListeningPidDeps {
+  platform: NodeJS.Platform;
+  /** Runs `file args` without a shell and resolves with its stdout. */
+  run: (file: string, args: string[]) => Promise<string>;
+  /** Never returned: killing by port must not target the caller. */
+  selfPid: number;
+}
+
+async function runCommand(file: string, args: string[]): Promise<string> {
+  const { execFile } = await import("child_process");
+  const { promisify } = await import("util");
+  const { stdout } = await promisify(execFile)(file, args, { windowsHide: true });
+  return stdout;
+}
+
+const defaultListeningPidDeps = (): ListeningPidDeps => ({
+  platform: process.platform,
+  run: runCommand,
+  selfPid: process.pid,
+});
+
 /**
  * PIDs that should die when the proxy on `port` is killed by port: the
  * process LISTENING on it — never connected clients. A bare `lsof -ti :port`
@@ -194,29 +215,65 @@ const POST_KILL_GRACE_MS = 500;
  * Claude Code / Codex session talking to the proxy; `cc-router stop` then
  * SIGTERMed all of them, itself included (`zsh: terminated`).
  */
-export async function listListeningPids(port: number): Promise<number[]> {
-  const { execFile } = await import("child_process");
-  const { promisify } = await import("util");
-  const execFileAsync = promisify(execFile);
-  try {
-    if (isWindows()) {
-      const { stdout } = await execFileAsync("netstat", ["-ano"]);
-      const match = stdout
-        .split("\n")
-        .find(line => line.includes(`:${port}`) && line.includes("LISTENING"));
-      if (!match) return [];
-      const pid = Number(match.trim().split(/\s+/).at(-1));
-      return Number.isNaN(pid) ? [] : [pid];
+export async function listListeningPids(
+  port: number,
+  deps: ListeningPidDeps = defaultListeningPidDeps(),
+): Promise<number[]> {
+  let pids: number[] = [];
+  if (deps.platform === "win32") {
+    // `-p TCP` lists IPv4 only, so the IPv6 loopback listener needs its own
+    // call. Each table is best effort: one failing must not hide the other.
+    for (const proto of ["TCP", "TCPv6"]) {
+      try {
+        pids.push(...parseNetstatListeningPids(await deps.run("netstat", ["-ano", "-p", proto]), port));
+      } catch { /* this table is unavailable */ }
     }
-    const { stdout } = await execFileAsync("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"]);
-    return stdout.trim().split("\n").filter(Boolean).map(Number)
-      .filter(n => !Number.isNaN(n))
-      // Belt and braces: whatever the listing says, killing by port must
-      // never target the process doing the killing.
-      .filter(pid => pid !== process.pid);
-  } catch {
-    return [];
+  } else {
+    try {
+      const stdout = await deps.run("lsof", ["-ti", `tcp:${port}`, "-sTCP:LISTEN"]);
+      pids = stdout.trim().split("\n").filter(Boolean).map(Number);
+    } catch {
+      return [];
+    }
   }
+  return [...new Set(pids)]
+    .filter(pid => Number.isInteger(pid) && pid > 0)
+    // Belt and braces: whatever the listing says, killing by port must
+    // never target the process doing the killing.
+    .filter(pid => pid !== deps.selfPid);
+}
+
+/** Remote-address column of a socket that is listening, not connected. */
+const UNCONNECTED_REMOTES = new Set(["0.0.0.0:0", "[::]:0", "*:*"]);
+
+/**
+ * PIDs listening on exactly `port` in `netstat -ano -p TCP|TCPv6` output.
+ *
+ * Read by columns, not by words: the state column is localized ("ABHÖREN" on
+ * German Windows, in the OEM code page), so a listener is recognised by its
+ * unconnected remote address instead. The port must match exactly; a
+ * substring test also matched :34560-:34569.
+ */
+export function parseNetstatListeningPids(output: string, port: number): number[] {
+  const pids = new Set<number>();
+  for (const line of output.split(/\r?\n/)) {
+    const cols = line.trim().split(/\s+/);
+    if (cols.length < 4 || !/^TCP/i.test(cols[0]!)) continue;
+    const local = cols[1]!;
+    const remote = cols[2]!;
+    if (local.slice(local.lastIndexOf(":") + 1) !== String(port)) continue;
+    if (!UNCONNECTED_REMOTES.has(remote)) continue;
+    const pid = Number(cols[cols.length - 1]);
+    if (Number.isInteger(pid) && pid > 0) pids.add(pid);
+  }
+  return [...pids];
+}
+
+/** What to type when `stop` could not end the proxy itself. */
+export function manualStopHint(port: number, platform: NodeJS.Platform = process.platform): string {
+  return platform === "win32"
+    ? `Or stop it manually: netstat -ano -p TCP | findstr :${port}  then  taskkill /PID <pid> /F`
+    : `Or kill manually: kill $(lsof -ti tcp:${port} -sTCP:LISTEN)`;
 }
 
 async function killByPort(port: number): Promise<boolean> {

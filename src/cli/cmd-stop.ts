@@ -4,7 +4,7 @@ import chalk from "chalk";
 import { removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
 import { removeCodexRouterConfig, readCodexRouterConfig } from "../utils/codex-config.js";
 import { PROXY_PORT } from "../config/paths.js";
-import { stopDaemon } from "../daemon/launcher.js";
+import { manualStopHint, stopDaemon } from "../daemon/launcher.js";
 import { isProxyRunning } from "../daemon/pid.js";
 import { isServiceInstalled, uninstallService } from "../daemon/service.js";
 import { readConfig, writeConfig } from "../config/manager.js";
@@ -44,7 +44,7 @@ async function stopProxy(opts: { keepConfig?: boolean; full?: boolean }): Promis
     } else {
       console.log(chalk.yellow("⚠ Could not stop proxy automatically."));
       console.log(chalk.gray("  If it's running in a terminal, press Ctrl+C there."));
-      console.log(chalk.gray(`  Or kill manually: kill $(lsof -ti:${PROXY_PORT})`));
+      console.log(chalk.gray(`  ${manualStopHint(PROXY_PORT)}`));
     }
   } else {
     console.log(chalk.gray("  Proxy is not running."));
