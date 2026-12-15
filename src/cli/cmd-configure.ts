@@ -98,7 +98,10 @@ export function registerConfigure(program: Command): void {
         }
         const cfg = readConfig();
         const pwStatus = cfg.proxySecret ? chalk.green("yes") : chalk.gray("no");
-        const autoUpdateEnabled = cfg.autoUpdate !== false;
+        // Same rule as the server (src/proxy/server.ts): off unless opted in.
+        const autoUpdateEnabled =
+          (cfg.autoUpdate === true || process.env["CC_ROUTER_AUTO_UPDATE"] === "1") &&
+          process.env["CC_ROUTER_NO_AUTO_UPDATE"] !== "1";
         const auStatus = autoUpdateEnabled ? chalk.green("enabled") : chalk.gray("disabled");
         console.log(`    Password protected:  ${pwStatus}`);
         console.log(`    Auto-update:         ${auStatus}`);
