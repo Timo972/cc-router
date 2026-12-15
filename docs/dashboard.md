@@ -44,7 +44,7 @@ data; Grok rows are an overview only.
 
 | Column | Meaning |
 |---|---|
-| status dot | `●` green healthy · `●` red unhealthy · `◌` yellow busy · `⊘` red rate-limited · `⊘` grey disabled (row dimmed) |
+| status dot | `●` green healthy · `●` red unhealthy · `◌` yellow busy or cooling down (see below) · `⊘` red rate-limited · `⊘` grey disabled (row dimmed) |
 | `req` | Requests served by this account |
 | `s·n` | Bound sessions, and — when any are in flight — `sessions·in-flight` |
 | `5h` / `7d` | Utilisation of the 5-hour and 7-day windows |
@@ -52,7 +52,9 @@ data; Grok rows are an overview only.
 | `↻5h` / `↻7d` | Time until each window resets |
 | `rst` | Banked usage-limit resets (ChatGPT credits, Claude resets; `—` when unknown or ineligible) |
 
-Account IDs are truncated to 22 characters in this column.
+Account IDs are truncated to 22 characters in this column. In a terminal narrower
+than 96 columns the `s·n`, `↻7d` and `rst` columns are left out, IDs are cut to
+18 characters, and the footer shows a short key list.
 
 With ACCOUNTS focused, the selected account lists its dynamic rows below it:
 one per model-scoped allowance (Claude) or named usage bucket (ChatGPT) with its
