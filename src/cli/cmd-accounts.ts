@@ -3,7 +3,7 @@ import chalk from "chalk";
 import { loadAccounts, loadOpenAIAccounts, loadXaiAccounts, accountsFileExists, upsertAccountRecord, removeAccountRecordById, renameAccountRecordById, readConfig } from "../config/manager.js";
 import { saveAccounts } from "../proxy/token-refresher.js";
 import { formatExpiry, redactToken } from "../utils/token-extractor.js";
-import { PROXY_PORT } from "../config/paths.js";
+import { resolveProxyPort } from "../daemon/proxy-port.js";
 import { isValidAccountId } from "../proxy/account-rename.js";
 import {
   failAttemptFromError,
@@ -663,7 +663,7 @@ export async function tryRemoveAccountFromRunningProxy(
   options: LiveAccountRemovalOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -701,7 +701,7 @@ export async function tryRenameAccountOnRunningProxy(
   options: LiveAccountRemovalOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -795,7 +795,7 @@ export async function isAccountApiReachable(
   options: LiveAccountAddOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -821,7 +821,7 @@ export async function tryAddAccountToRunningProxy(
   options: LiveAccountAddOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -902,7 +902,7 @@ async function fetchLiveStats(): Promise<null | Array<{
 }>> {
   try {
     const { proxySecret } = readConfig();
-    const res = await fetch(`http://localhost:${PROXY_PORT}/cc-router/accounts`, {
+    const res = await fetch(`http://localhost:${resolveProxyPort()}/cc-router/accounts`, {
       headers: proxySecret ? { authorization: `Bearer ${proxySecret}` } : {},
       signal: AbortSignal.timeout(1_000),
     });

@@ -3,10 +3,11 @@ import { openSync, closeSync } from "fs";
 import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import chalk from "chalk";
-import { LOG_PATH, PROXY_PORT } from "../config/paths.js";
+import { ACCOUNTS_PATH, LOG_PATH, PROXY_PORT } from "../config/paths.js";
 import { ensureConfigDir } from "../config/manager.js";
 import { writePid, getRunningPid, isProcessAlive, removePid, isProxyRunning } from "./pid.js";
 import { isWindows } from "../utils/platform.js";
+import { findRunningInstance } from "./instance-lock.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -28,6 +29,15 @@ export async function launchDaemon(opts: LaunchOptions = {}): Promise<boolean> {
     console.log(chalk.green(`✓ CC-Router is already running on port ${port}`));
     console.log(chalk.gray(`  Logs: cc-router logs  |  Stop: cc-router stop`));
     return true;
+  }
+
+  // Another proxy on this accounts file, on another port: the child would
+  // only refuse inside the log, so say it here.
+  const holder = await findRunningInstance(opts.accountsPath ?? ACCOUNTS_PATH);
+  if (holder !== null) {
+    console.log(chalk.yellow(`⚠ CC-Router is already running on port ${holder.port} (PID ${holder.pid}) for these accounts.`));
+    console.log(chalk.gray(`  Stop it first: cc-router stop`));
+    return false;
   }
 
   ensureConfigDir();
@@ -63,7 +73,7 @@ export async function launchDaemon(opts: LaunchOptions = {}): Promise<boolean> {
     return false;
   }
 
-  writePid(child.pid);
+  writePid(child.pid, port);
   child.unref();
   closeSync(logFd);
 

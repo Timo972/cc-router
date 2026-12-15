@@ -38,6 +38,8 @@ import { mountAnthropicMessagesRoute, withOAuthBeta } from "./anthropic-messages
 import { PROXY_PORT, LITELLM_URL, ACCOUNTS_PATH } from "../config/paths.js";
 import { loadGrokHealthSnapshots, type GrokAccountSnapshot } from "../providers/xai/overview.js";
 import { writePid, removePid, managesPidFile } from "../daemon/pid.js";
+import { acquireInstanceLock } from "../daemon/instance-lock.js";
+import { describeInstanceConflict, startupConflictExitCode } from "../daemon/startup-conflict.js";
 import type { Account, AccountRateLimits, AccountRecord } from "./types.js";
 import { isTokenOnly } from "./types.js";
 import { applyOpenAIAccountPatch, validateAccountPatchBody } from "./account-patch.js";
@@ -676,6 +678,18 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     console.error(chalk.yellow("  Run: cc-router setup\n"));
     process.exit(1);
   }
+
+  // One proxy per accounts file: a second refresh loop would rotate the same
+  // refresh tokens. Taken before anything below writes the accounts file.
+  const instanceLockResult = await acquireInstanceLock(accountsFile, port);
+  if (!instanceLockResult.acquired) {
+    const [first, ...rest] = describeInstanceConflict(accountsFile, instanceLockResult.holder);
+    console.error(chalk.red(`\n${first}`));
+    for (const line of rest) console.error(chalk.yellow(line));
+    process.exit(startupConflictExitCode());
+  }
+  const instanceLock = instanceLockResult.lock;
+  process.once("exit", () => instanceLock.release());
 
   migrateLegacyAccountProviders(accountsPath);
   const accounts = accountsPath ? readAccountsFromPath(accountsPath) : loadAccounts();
@@ -2107,10 +2121,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   process.on("SIGINT", () => { void shutdown(); });
 
   {
-    // Write PID for daemon/service process management
+    // Write PID and port for daemon/service process management
     if (managesPidFile()) {
-      writePid(process.pid);
+      writePid(process.pid, boundPort);
     }
+    instanceLock.setPort(boundPort);
 
     const totalAccountCount = accounts.length + openAIAccounts.length;
     logStartup(port, host, mode, target, {
