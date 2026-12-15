@@ -133,3 +133,18 @@ export function shutdownSignals(opts: { stdinIsTTY?: boolean; stdoutIsTTY?: bool
   if (opts.stdinIsTTY === true || opts.stdoutIsTTY === true) signals.push("SIGHUP");
   return signals;
 }
+
+/**
+ * Wait for `work` to settle, but never longer than `ms`. True when it
+ * settled (failed work counts), false when the deadline came first. Keeps a
+ * hung token refresh from holding a shutdown open forever.
+ */
+export async function settleWithin(work: Promise<unknown>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), ms); });
+  try {
+    return await Promise.race([work.then(() => true, () => true), deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
