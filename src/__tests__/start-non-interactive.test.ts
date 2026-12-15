@@ -107,3 +107,15 @@ describe("start without accounts and without a terminal", () => {
     expect(text).toContain("on the host");
   });
 });
+
+describe("start --background-service (the Windows Run key)", () => {
+  it("hands off to the daemon without waiting, so the login console closes at once", async () => {
+    const program = new Command();
+    registerStart(program);
+
+    await program.parseAsync(["start", "--background-service", "--port", "4100"], { from: "user" });
+
+    expect(mocks.launchDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 4100, quickHandoff: true }));
+    expect(mocks.startServer).not.toHaveBeenCalled();
+  });
+});

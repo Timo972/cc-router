@@ -22,6 +22,13 @@ export interface LaunchOptions {
   litellmUrl?: string;
   accountsPath?: string;
   serverMode?: boolean;
+  /**
+   * Return once the child is spawned. For the Windows Run key, whose console
+   * window stays open while this runs and whose result nobody reads: the
+   * child checks the accounts lock itself (a refusal lands in the log), so
+   * the up-front lock check (PowerShell) and the health wait are skipped.
+   */
+  quickHandoff?: boolean;
 }
 
 export interface LaunchDeps {
@@ -75,7 +82,7 @@ export async function launchDaemon(
 
   // Another proxy on this accounts file, on another port: the child would
   // only refuse inside the log, so say it here.
-  const holder = await deps.findRunningInstance(opts.accountsPath ?? ACCOUNTS_PATH);
+  const holder = opts.quickHandoff ? null : await deps.findRunningInstance(opts.accountsPath ?? ACCOUNTS_PATH);
   if (holder !== null) {
     deps.log(chalk.yellow(`⚠ CC-Router is already running on port ${holder.port} (PID ${holder.pid}) for these accounts.`));
     deps.log(chalk.gray(`  Stop it first: cc-router stop`));
@@ -124,6 +131,7 @@ export async function launchDaemon(
   deps.writePid(child.pid, port);
   child.unref();
   deps.closeLog(logFd);
+  if (opts.quickHandoff) return true;
 
   // Wait for health endpoint to respond
   deps.log(chalk.gray("  Starting CC-Router in background..."));

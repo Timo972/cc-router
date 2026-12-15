@@ -49,11 +49,13 @@ export function registerStart(program: Command): void {
       backgroundService?: boolean;
     }) => {
       // Windows login: hand off to the detached, windowless daemon (output in
-      // the log file) and exit at once. No prompts: nobody is at this console.
+      // the log file) and exit at once. No prompts: nobody is at this console,
+      // and nothing waits for the proxy to answer.
       if (opts.backgroundService) {
         const launched = await launchDaemon({
           port: parseInt(opts.port, 10),
           accountsPath: opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined,
+          quickHandoff: true,
         });
         if (!launched) process.exitCode = 1;
         return;
