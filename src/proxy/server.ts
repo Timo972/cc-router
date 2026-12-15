@@ -14,7 +14,7 @@ import type { IncomingMessage } from "http";
 import type { Socket } from "net";
 import type { Request, Response } from "express";
 import { EmptyPoolError, NoEligibleAccountError, TokenPool } from "./token-pool.js";
-import { expireTokenOnlyAccount, needsRefresh, refreshAccountIfCurrent, refreshAccountsOnce, saveAccounts, startRefreshLoop } from "./token-refresher.js";
+import { expireTokenOnlyAccount, hasPendingAnthropicCredentialWrite, needsRefresh, refreshAccountIfCurrent, refreshAccountsOnce, refreshAfterUpstream401, saveAccounts, startRefreshLoop } from "./token-refresher.js";
 import { createAccountRefreshRunner, type AccountRefreshResult } from "./account-refresh.js";
 import { loadAccounts, loadOpenAIAccounts, saveOpenAIAccountsToPath, accountsFileExists, readAccountsFromPath, readConfig, writeConfig, getAutoFailoverEnabled, getProxyRequestTimeoutMs, migrateLegacyAccountProviders, setProviderAccountsEnabled, upsertAccountRecord, removeAccountRecordById } from "../config/manager.js";
 import { createRefreshAllRunner, describeRefreshAll, refreshAllAccounts } from "./pool-refresh.js";
@@ -392,6 +392,9 @@ function publicAnthropicAccountView(
     healthy: a.enabled !== false && a.healthy && a.authExpired !== true,
     ...(a.authExpired ? { authExpired: true as const } : {}),
     ...(a.tokens.refreshToken ? {} : { tokenOnly: true as const }),
+    // Rotated credentials in use but not on disk yet: the dashboard shows
+    // "unsaved", the same marker as for OpenAI accounts.
+    ...(hasPendingAnthropicCredentialWrite(a) ? { credentialsPendingWrite: true as const } : {}),
     busy: a.busy || metrics.coolingDown,
     cooldownUntilMs: metrics.cooldownUntilMs ?? 0,
     globalCooldownUntilMs: metrics.globalCooldownUntilMs ?? 0,
@@ -936,14 +939,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       {
         provider: "anthropic",
         getAll: () => pool.getAll(),
-        refreshTokens: async () => {
-          let failed = 0;
-          await refreshAccountsOnce(pool.getAll(), {
-            persist: persistAnthropicAccounts,
-            onError: error => { failed++; onError("anthropic", error); },
-          });
-          return { failed };
-        },
+        // The operator asked for this pass, so accounts pausing after a
+        // transient refresh failure are retried as well. The count covers
+        // failed refreshes, not only thrown errors.
+        refreshTokens: () => refreshAccountsOnce(pool.getAll(), {
+          persist: persistAnthropicAccounts,
+          ignoreBackoff: true,
+          onError: error => onError("anthropic", error),
+        }),
         refreshUsage: account => usageRefresher.refreshNow(account as Account),
       },
       {
@@ -1052,7 +1055,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     // `authExpired`, which is what the refresh step below does for it — and
     // it stays "due" afterwards so every press reports the same unrefreshable
     // token rather than a first `false` and a silent `null` after that.
-    anthropicTokenDue: account => needsRefresh(account)
+    // An unhealthy account counts as due, and a press is not held back by the
+    // pause that follows a transient refresh failure.
+    anthropicTokenDue: account => needsRefresh(account, { ignoreBackoff: true })
       || (isTokenOnly(account.tokens) && account.tokens.expiresAt <= Date.now()),
     refreshAnthropicToken: async account => {
       if (isTokenOnly(account.tokens)) {
@@ -1684,10 +1689,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     onRefreshFailure: onAnthropicRefreshFailure,
     onEmptyPool: onAnthropicEmptyPool,
     onNoEligibleAccount: onAnthropicNoEligibleAccount,
-    // A relayed 401 means the token is stale — refresh in the background so
-    // the next request succeeds without making this client wait on it.
+    // A relayed 401 means the token is stale: refresh in the background so
+    // the next request succeeds without making this client wait on it. A 401
+    // right after a refresh does not rotate again (no refresh storm).
     onUpstream401: account => {
-      void refreshAccountIfCurrent(account, pool, { persist: persistAnthropicAccounts }).catch(console.error);
+      void refreshAfterUpstream401(account, pool, { persist: persistAnthropicAccounts }).catch(console.error);
     },
     // Refresh in the background to narrow only ambiguity-owned global state
     // when fresh usage proves a requested-model exhaustion.
@@ -1787,7 +1793,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
             : "token-invalid";
           logError(account.id, 401, "Token invalid — scheduling background refresh");
 
-          void refreshAccountIfCurrent(account, pool, { persist: persistAnthropicAccounts }).catch(console.error);
+          // Skipped within a minute of the last successful refresh.
+          void refreshAfterUpstream401(account, pool, { persist: persistAnthropicAccounts }).catch(console.error);
         } else if (status === 429) {
           // Rate limited — put account on cooldown for Retry-After seconds.
           stats.totalErrors++;
