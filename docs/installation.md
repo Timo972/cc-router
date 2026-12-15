@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- **Node.js 20 or 22**
+- **Node.js 22 or newer**
 - macOS, Linux or Windows
 - Claude Code installed and logged in at least once (`claude login`) for token extraction
 

@@ -9,7 +9,7 @@ cache-aware, with automatic failover, and without changing how you work.
 
 [![npm](https://img.shields.io/npm/v/@timo972/cc-router)](https://www.npmjs.com/package/@timo972/cc-router)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen)](https://nodejs.org)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen)](https://nodejs.org)
 
 [Quickstart](#quickstart) · [Documentation](docs/) · [Changelog](CHANGELOG.md) · [Disclaimer](#disclaimer)
 
@@ -85,7 +85,7 @@ thinking, tool use and prompt caching — passed through byte for byte.
 
 ## Quickstart
 
-Requires **Node.js 20 or 22** on macOS, Linux or Windows.
+Requires **Node.js 22 or newer** on macOS, Linux or Windows.
 
 ```bash
 # 1. Install
