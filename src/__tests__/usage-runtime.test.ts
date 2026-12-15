@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { startUsageRuntime } from "../usage/runtime.js";
@@ -39,6 +39,29 @@ describe("persistent usage runtime", () => {
     },
   );
 
+  it("retries a claim another writer still holds, reading the accounts again, instead of staying unavailable", () => {
+    vi.useFakeTimers(); const dir = directory(); UsageStore.open(dir).close();
+    // A writer on another host that died a moment ago: its heartbeat takes 30 s to go stale.
+    const foreign = join(dir, `writer.${Buffer.from("other-host").toString("hex")}.1.1-fixture.hb.lock`); mkdirSync(foreign);
+    const now = new Date(); utimesSync(foreign, now, now);
+    let accounts = [{ id: "work", provider: "openai_subscription" as const }];
+    const startedAt = new Date().toISOString(); const r = startUsageRuntime(dir, () => accounts); runtimes.push(r);
+    expect(() => r.snapshot()).toThrow(/unavailable/i);
+    accounts = [{ id: "renamed", provider: "openai_subscription" as const }];
+    vi.advanceTimersByTime(15_000); expect(() => r.snapshot()).toThrow(/unavailable/i);
+    vi.advanceTimersByTime(20_000);
+    const snapshot = r.snapshot(); expect(snapshot.accounts.map(a => a.alias)).toEqual(["renamed"]); expect(existsSync(foreign)).toBe(false);
+    // Requests served while waiting were not recorded: that span is a closed collection gap.
+    expect(snapshot.gaps?.find(gap => /another writer/i.test(gap.reason))).toMatchObject({ start: startedAt, end: new Date().toISOString() });
+    expect(snapshot.health.status).toBe("ok");
+    r.close(); expect(vi.getTimerCount()).toBe(0);
+  });
+  it("stops retrying a held claim when it closes", () => {
+    vi.useFakeTimers(); const dir = directory(); const holder = UsageStore.open(dir);
+    const r = startUsageRuntime(dir, [{ id: "work", provider: "openai_subscription" }]); runtimes.push(r);
+    expect(() => r.snapshot()).toThrow(/unavailable/i); r.close(); holder.close();
+    vi.advanceTimersByTime(120_000); expect(readdirSync(dir).filter(entry => entry.startsWith("writer."))).toEqual([]);
+  });
   it("deduplicates cumulative OpenAI callbacks and finalizes only at settlement", () => {
     const r = runtime(); const e = entry(); r.bind(e, "openai_subscription"); setUsageModel(e, "gpt-5.2");
     applyCodexUsage(e, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 8 });

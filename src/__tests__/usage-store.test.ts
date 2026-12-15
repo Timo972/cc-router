@@ -25,8 +25,9 @@ describe("usage store", () => {
   });
 });
 
-import { appendFileSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from "node:fs";
 import { hostname } from "node:os";
+import { randomUUID } from "node:crypto";
 import { vi } from "vitest";
 import * as fs from "node:fs";
 vi.mock("node:fs", async (importOriginal) => ({ ...await importOriginal<typeof import("node:fs")>() }));
@@ -45,16 +46,17 @@ it("rejects competing writers but allows read-only snapshots", () => {
   expect(UsageStore.read(dir).deltas).toHaveLength(1);
   store.close(); expect(open(dir).snapshot().deltas).toHaveLength(1);
 });
-it("recovers demonstrably dead writer claims from any host, not live ones", () => {
+it("recovers demonstrably dead writer claims from this host, not live or foreign ones", () => {
   const dir = directory(); const store = open(dir); store.close();
   const claim = `writer.${Buffer.from(hostname()).toString("hex")}.2147483647.dead.lock`;
   mkdirSync(join(dir, claim));
   const recovered = open(dir); expect(recovered.snapshot().warnings.join(" ")).toMatch(/unclean|dead|recover/i); recovered.close();
-  // macOS renames the host when the network changes: a dead PID is dead whatever host wrote the claim.
-  mkdirSync(join(dir, `writer.${Buffer.from("other-host").toString("hex")}.2147483647.foreign.lock`));
-  open(dir).close(); expect(readdirSync(dir).filter(entry => entry.startsWith("writer."))).toEqual([]);
+  expect(readdirSync(dir).filter(entry => entry.startsWith("writer."))).toEqual([]);
   // A claim from before heartbeats cannot show that a live PID is a reused one, so it still blocks.
-  mkdirSync(join(dir, `writer.${Buffer.from("other-host").toString("hex")}.${process.pid}.foreign.lock`));
+  const live = join(dir, `writer.${Buffer.from(hostname()).toString("hex")}.${process.ppid}.live.lock`); mkdirSync(live);
+  expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i); rmSync(live, { recursive: true });
+  // Another host's PIDs are not ours to probe, and such a claim has no heartbeat to judge: it blocks.
+  mkdirSync(join(dir, `writer.${Buffer.from("other-host").toString("hex")}.2147483647.foreign.lock`));
   expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
 });
 it("offline reads never repair a torn tail; writer recovery is visible after restart", () => {
@@ -392,22 +394,39 @@ function claim(dir: string, pid: number, ageMs = 0, host = "other-host"): string
   const at = new Date(Date.now() - ageMs); fs.utimesSync(path, at, at); return path;
 }
 const writerClaims = (dir: string) => readdirSync(dir).filter(entry => entry.startsWith("writer."));
-it("treats a heartbeating claim as stale once its PID is gone or its heartbeat is old, on any host", () => {
-  const dir = directory(); open(dir).close(); const realKill = process.kill.bind(process);
+it("treats a heartbeating claim from this host as stale once its PID is gone or its heartbeat is old", () => {
+  const dir = directory(); open(dir).close(); const realKill = process.kill.bind(process); const here = hostname();
   const kill = vi.spyOn(process, "kill").mockImplementation(((pid: number, signal?: string | number) => {
     if (pid === 4242) throw Object.assign(new Error("kill EPERM"), { code: "EPERM" }); return realKill(pid, signal);
   }) as typeof process.kill);
   try {
-    claim(dir, 2147483647); let store = open(dir); expect(store.snapshot().warnings.join(" ")).toMatch(/unclean/i); store.close();
+    claim(dir, 2147483647, 0, here); let store = open(dir); expect(store.snapshot().warnings.join(" ")).toMatch(/unclean/i); store.close();
     // EPERM: the PID belongs to another user, perhaps a reused one. It owns the claim only while it heartbeats.
-    const inaccessible = claim(dir, 4242); expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
+    const inaccessible = claim(dir, 4242, 0, here); expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
     const old = new Date(Date.now() - 31_000); fs.utimesSync(inaccessible, old, old);
     expect(UsageStore.read(dir).health.status).toBe("degraded");
     open(dir).close(); expect(writerClaims(dir)).toEqual([]);
     // A live PID with an old heartbeat is a reused PID or a hung writer.
-    claim(dir, process.pid, 31_000, hostname()); store = open(dir); expect(store.snapshot().warnings.join(" ")).toMatch(/unclean/i); store.close();
-    claim(dir, process.pid); expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
+    claim(dir, process.ppid, 31_000, here); store = open(dir); expect(store.snapshot().warnings.join(" ")).toMatch(/unclean/i); store.close();
+    claim(dir, process.ppid, 0, here); expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
   } finally { kill.mockRestore(); }
+});
+it("judges another host's claim by its heartbeat alone, never by whether its PID exists here", () => {
+  // Docker Desktop: a Windows host cannot see a live container's PID, so probing it reads as dead.
+  const dir = directory(); open(dir).close();
+  const container = claim(dir, 2147483647, 0, "container-host"); expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
+  const old = new Date(Date.now() - 31_000); fs.utimesSync(container, old, old);
+  const store = open(dir); expect(store.snapshot().warnings.join(" ")).toMatch(/unclean/i); store.close(); expect(writerClaims(dir)).toEqual([]);
+});
+it.each([".hb", ""])("treats a leftover claim from this host carrying this process's own PID as stale (%s)", suffix => {
+  // A container restarted by `restart: unless-stopped` runs node as PID 1 again, and its last
+  // heartbeat is seconds old: the claim of the crashed run looks live without this rule.
+  const dir = directory(); open(dir).close();
+  const leftover = join(dir, `writer.${Buffer.from(hostname()).toString("hex")}.${process.pid}.${randomUUID()}${suffix}.lock`); mkdirSync(leftover);
+  const store = open(dir); expect(store.snapshot().warnings.join(" ")).toMatch(/unclean/i); expect(writerClaims(dir)).toHaveLength(1);
+  expect(existsSync(leftover)).toBe(false);
+  // The claim this process does own stays live while its store is open.
+  expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
 });
 it("refreshes the owner's heartbeat and fences the owner whose stale claim another writer took over", () => {
   vi.useFakeTimers();
