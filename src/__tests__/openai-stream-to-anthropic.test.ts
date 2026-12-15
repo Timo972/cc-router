@@ -324,6 +324,36 @@ describe("openAIStreamEventToAnthropicEvents", () => {
     expect(normalizer.convert(event as never)).toEqual([{ type: "error", error }]);
   });
 
+  it("writes one error and nothing after it when `error` is followed by `response.failed`", () => {
+    const normalizer = createOpenAIStreamToAnthropicNormalizer();
+    normalizer.convert({ type: "response.created", response: { id: "resp_1", model: "gpt-5" } });
+    normalizer.convert({ type: "response.output_text.delta", delta: "Par" });
+
+    expect(normalizer.convert({ type: "error", code: "server_error", message: "Something broke" })).toEqual([
+      { type: "error", error: { type: "api_error", message: "Something broke" } },
+    ]);
+    // Codex sends `response.failed` after its `error` event. An Anthropic
+    // stream ends at its error: no second error, no late deltas or stop.
+    const later = [
+      { type: "response.failed", response: { id: "resp_1", error: { code: "server_error", message: "Something broke" } } },
+      { type: "error", message: "again" },
+      { type: "response.output_text.delta", delta: "tial" },
+      { type: "response.output_item.done", output_index: 0, item: { type: "message" } },
+      { type: "response.completed", response: { id: "resp_1", usage: { output_tokens: 1 } } },
+      { type: "response.created", response: { id: "resp_2", model: "gpt-5" } },
+    ];
+    expect(later.flatMap(event => normalizer.convert(event as never))).toEqual([]);
+  });
+
+  it("translates a new stream again after reset() following an error", () => {
+    const normalizer = createOpenAIStreamToAnthropicNormalizer();
+    normalizer.convert({ type: "response.failed", response: { id: "resp_1" } });
+    normalizer.reset();
+
+    expect(normalizer.convert({ type: "response.created", response: { id: "resp_2", model: "gpt-5" } }))
+      .toEqual([expect.objectContaining({ type: "message_start" })]);
+  });
+
   it("rejects streamed function calls without a call_id", () => {
     const normalizer = createOpenAIStreamToAnthropicNormalizer();
     normalizer.convert({ type: "response.created", response: { id: "resp_invalid" } });
