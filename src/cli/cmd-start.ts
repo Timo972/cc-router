@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { select, confirm, password as passwordPrompt } from "@inquirer/prompts";
 import chalk from "chalk";
 import { PROXY_PORT, LITELLM_PORT, ACCOUNTS_PATH } from "../config/paths.js";
@@ -36,19 +36,44 @@ export function registerStart(program: Command): void {
     .option("--litellm [url]", "Forward to LiteLLM instead of Anthropic directly")
     .option("--accounts <path>", "Path to accounts.json", ACCOUNTS_PATH)
     .option("--reconfigure", "Re-ask run preferences (forget saved preferences)")
+    // Internal: what the Windows Run key runs at login (see service.ts).
+    .addOption(new Option("--background-service").hideHelp())
     .action(async (opts: {
       foreground?: boolean;
       port: string;
       litellm?: string | boolean;
       accounts: string;
       reconfigure?: boolean;
+      backgroundService?: boolean;
     }) => {
+      // Windows login: hand off to the detached, windowless daemon (output in
+      // the log file) and exit at once. No prompts: nobody is at this console,
+      // and nothing waits for the proxy to answer.
+      if (opts.backgroundService) {
+        const launched = await launchDaemon({
+          port: parseInt(opts.port, 10),
+          accountsPath: opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined,
+          quickHandoff: true,
+        });
+        if (!launched) process.exitCode = 1;
+        return;
+      }
+
       // ── Step 0: Check for updates ──────────────────────────────────────────
       await maybeUpdate();
 
       // ── Step 1: Ensure accounts exist ──────────────────────────────────────
       if (!accountsFileExists(opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined)) {
         console.log(chalk.yellow("\n  No accounts configured yet.\n"));
+        // Nobody can answer the wizard prompt (a container, CI, a script):
+        // it hit the closed stdin, said "Cancelled." and exited 130, and a
+        // restart policy looped on that without saying what was missing.
+        if (process.stdin.isTTY !== true) {
+          console.log(chalk.gray("  Run 'cc-router setup' in a terminal to add accounts, then start again."));
+          console.log(chalk.gray("  For Docker: run it on the host, which mounts accounts.json into the container.\n"));
+          process.exitCode = 1;
+          return;
+        }
         const runSetup = await confirm({
           message: "Run the setup wizard now?",
           default: true,
@@ -72,6 +97,14 @@ export function registerStart(program: Command): void {
 
       // --foreground flag overrides everything
       if (opts.foreground) {
+        await startForeground(opts);
+        return;
+      }
+
+      // No terminal to answer the run-mode questions (Docker, CI, scripts):
+      // run in the foreground with defaults instead of failing on a prompt.
+      if ((!cfg.runPreferences || opts.reconfigure) && !canPromptForRunPreferences()) {
+        console.log(chalk.gray("  No terminal to ask how to run: starting in the foreground (run 'cc-router start' in a terminal to choose)."));
         await startForeground(opts);
         return;
       }
@@ -115,7 +148,7 @@ export function registerStart(program: Command): void {
       }
 
       if (prefs.mode === "service") {
-        await installService(prefs.serverMode);
+        await installService(prefs.serverMode, port);
         // Installing the service is not the same as the proxy being up: if
         // launchd rejects the load, `installService` only warns. Verify, so a
         // failed start is not reported as a success.
@@ -131,12 +164,17 @@ export function registerStart(program: Command): void {
         }
       } else {
         // background mode
-        await launchDaemon({
+        const launched = await launchDaemon({
           port,
           litellmUrl,
           accountsPath: opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined,
           serverMode: prefs.serverMode,
         });
+        // Not up (busy port, another instance): fail, so `start && claude` stops.
+        if (!launched) {
+          process.exitCode = 1;
+          return;
+        }
       }
 
       // ── Step 6: Print server mode instructions ─────────────────────────────
@@ -262,6 +300,13 @@ export function canPromptForUpdate(
   stdinIsTTY: boolean | undefined = process.stdin.isTTY,
 ): boolean {
   return stdinIsTTY === true && !managesPidFile(env);
+}
+
+/** The run-mode questions need someone at the keyboard. */
+export function canPromptForRunPreferences(
+  stdinIsTTY: boolean | undefined = process.stdin.isTTY,
+): boolean {
+  return stdinIsTTY === true;
 }
 
 async function maybeUpdate(): Promise<void> {
