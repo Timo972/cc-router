@@ -1,9 +1,11 @@
 import { describe, it, expect } from "vitest";
 import {
   detectInstallManager,
+  installPrefixFromScript,
   manualUpdateCommand,
   mayUpdateInPlace,
   resolveUpdateCommand,
+  restartArgv,
   type UpdateEnvironment,
 } from "../utils/self-update.js";
 
@@ -19,8 +21,11 @@ const NODE_WIN = "C:\\Program Files\\nodejs\\node.exe";
 const NPM_CLI_WIN = "C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js";
 const NPM_GLOBAL_WIN = "C:\\Users\\u\\AppData\\Roaming\\npm";
 
-function env(overrides: Partial<UpdateEnvironment> & { files?: string[] }): UpdateEnvironment {
-  const files = new Set(overrides.files ?? []);
+function env(
+  overrides: Partial<UpdateEnvironment> & { files?: string[]; contents?: Record<string, string> },
+): UpdateEnvironment {
+  const { files: fileList, contents = {}, ...rest } = overrides;
+  const files = new Set([...(fileList ?? []), ...Object.keys(contents)]);
   return {
     platform: "linux",
     execPath: "/usr/bin/node",
@@ -28,9 +33,62 @@ function env(overrides: Partial<UpdateEnvironment> & { files?: string[] }): Upda
     prefix: "/usr/local",
     pathEnv: "",
     exists: (path) => files.has(path),
-    ...overrides,
+    readFile: (path) => contents[path],
+    ...rest,
   };
 }
+
+describe("installPrefixFromScript", () => {
+  it("walks up from lib/node_modules on macOS and Linux", () => {
+    expect(installPrefixFromScript(NPM_SCRIPT_POSIX, "linux")).toBe("/usr/local");
+    expect(
+      installPrefixFromScript("/opt/homebrew/lib/node_modules/@timo972/cc-router/dist/cli/index.js", "darwin"),
+    ).toBe("/opt/homebrew");
+    expect(
+      installPrefixFromScript(
+        "/home/u/.nvm/versions/node/v22.11.0/lib/node_modules/@timo972/cc-router/dist/cli/index.js",
+        "linux",
+      ),
+    ).toBe("/home/u/.nvm/versions/node/v22.11.0");
+  });
+
+  it("uses the folder that holds node_modules on Windows, where npm has no lib folder", () => {
+    expect(installPrefixFromScript(NPM_SCRIPT_WIN, "win32")).toBe(NPM_GLOBAL_WIN);
+    expect(
+      installPrefixFromScript(
+        "C:\\Users\\u\\AppData\\Local\\nvm\\v22.11.0\\node_modules\\@timo972\\cc-router\\dist\\cli\\index.js",
+        "win32",
+      ),
+    ).toBe("C:\\Users\\u\\AppData\\Local\\nvm\\v22.11.0");
+  });
+
+  it("finds no prefix outside a global npm layout", () => {
+    expect(installPrefixFromScript("/home/u/src/cc-router/dist/cli/index.js", "linux")).toBeNull();
+    expect(
+      installPrefixFromScript("/home/u/app/node_modules/@timo972/cc-router/dist/cli/index.js", "linux"),
+    ).toBeNull();
+  });
+});
+
+describe("restartArgv", () => {
+  const PNPM_GLOBAL = "/home/u/.local/share/pnpm/global/5";
+  const STABLE = `${PNPM_GLOBAL}/node_modules/@timo972/cc-router/dist/cli/index.js`;
+
+  it("restarts a pnpm install through the link that follows the update", () => {
+    const exists = (path: string) => path === `${PNPM_GLOBAL}/node_modules/@timo972/cc-router` || path === STABLE;
+    expect(restartArgv(["node", PNPM_SCRIPT_POSIX, "start", "--port", "4000"], exists)).toEqual([
+      STABLE,
+      "start",
+      "--port",
+      "4000",
+    ]);
+  });
+
+  it("keeps the script path of an npm install and when the pnpm link is missing", () => {
+    expect(restartArgv(["node", NPM_SCRIPT_POSIX, "start"], () => true)).toEqual([NPM_SCRIPT_POSIX, "start"]);
+    expect(restartArgv(["node", PNPM_SCRIPT_POSIX, "start"], () => false)).toEqual([PNPM_SCRIPT_POSIX, "start"]);
+  });
+});
 
 describe("detectInstallManager", () => {
   it("recognises a pnpm global install by its .pnpm store folder", () => {
@@ -113,6 +171,63 @@ describe("resolveUpdateCommand on Windows", () => {
       }),
     );
     expect(result).toEqual({ manager: "pnpm", file: `${pnpmHome}\\pnpm.exe`, args: ["add", "-g", SPEC] });
+  });
+
+  it("runs corepack's pnpm through the JavaScript entry its pnpm.cmd shim names", () => {
+    const nodeDir = "C:\\Program Files\\nodejs";
+    const shim = `${nodeDir}\\pnpm.cmd`;
+    const entry = `${nodeDir}\\node_modules\\corepack\\dist\\pnpm.js`;
+    const corepackShim = [
+      "@SETLOCAL",
+      '@IF EXIST "%~dp0\\node.exe" (',
+      '  "%~dp0\\node.exe"  "%~dp0\\node_modules\\corepack\\dist\\pnpm.js" %*',
+      ") ELSE (",
+      "  @SET PATHEXT=%PATHEXT:;.JS;=;%",
+      '  node  "%~dp0\\node_modules\\corepack\\dist\\pnpm.js" %*',
+      ")",
+    ].join("\r\n");
+    const result = resolveUpdateCommand(
+      "1.2.3",
+      env({ ...win, scriptPath: PNPM_SCRIPT_WIN, pathEnv: nodeDir, files: [entry], contents: { [shim]: corepackShim } }),
+    );
+    expect(result).toEqual({ manager: "pnpm", file: NODE_WIN, args: [entry, "add", "-g", SPEC] });
+  });
+
+  it("runs a pnpm that installed itself into PNPM_HOME through its shim", () => {
+    const pnpmHome = "C:\\Users\\u\\AppData\\Local\\pnpm";
+    const relative = "global\\5\\.pnpm\\pnpm@10.24.0\\node_modules\\pnpm\\bin\\pnpm.cjs";
+    const shimText = `@IF EXIST "%~dp0\\node.exe" (\r\n  "%~dp0\\node.exe"  "%~dp0\\${relative}" %*\r\n)`;
+    const result = resolveUpdateCommand(
+      "1.2.3",
+      env({
+        ...win,
+        scriptPath: PNPM_SCRIPT_WIN,
+        pathEnv: `"${pnpmHome}" ;C:\\Windows\\system32`,
+        files: [`${pnpmHome}\\${relative}`],
+        contents: { [`${pnpmHome}\\pnpm.cmd`]: shimText },
+      }),
+    );
+    expect(result).toEqual({
+      manager: "pnpm",
+      file: NODE_WIN,
+      args: [`${pnpmHome}\\${relative}`, "add", "-g", SPEC],
+    });
+  });
+
+  it("skips a shim whose entry is gone and keeps looking on PATH", () => {
+    const stale = "C:\\stale";
+    const pnpmCjs = `${NPM_GLOBAL_WIN}\\node_modules\\pnpm\\bin\\pnpm.cjs`;
+    const result = resolveUpdateCommand(
+      "1.2.3",
+      env({
+        ...win,
+        scriptPath: PNPM_SCRIPT_WIN,
+        pathEnv: `${stale};${NPM_GLOBAL_WIN}`,
+        files: [`${NPM_GLOBAL_WIN}\\pnpm.cmd`, pnpmCjs],
+        contents: { [`${stale}\\pnpm.cmd`]: '"%~dp0\\node_modules\\pnpm\\bin\\pnpm.cjs" %*' },
+      }),
+    );
+    expect(result).toEqual({ manager: "pnpm", file: NODE_WIN, args: [pnpmCjs, "add", "-g", SPEC] });
   });
 
   it("gives up when pnpm cannot be found without a shell", () => {
