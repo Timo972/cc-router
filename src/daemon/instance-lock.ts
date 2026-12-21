@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { isProcessAlive } from "./pid.js";
-import { isCcRouterProcess } from "./process-identity.js";
+import { isProxyCommandLine, readCommandLine } from "./process-identity.js";
 import { createShutdownToken } from "./shutdown.js";
 
 /**
@@ -44,8 +44,8 @@ export interface InstanceLockDeps {
   pid: number;
   now: () => Date;
   isAlive: (pid: number) => boolean;
-  /** Is `pid` a cc-router proxy, by its command line? */
-  isCcRouter: (pid: number) => Promise<boolean>;
+  /** Is `pid`, recorded with `port`, a running cc-router proxy? */
+  isCcRouter: (pid: number, port: number) => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
   newToken: () => string;
 }
@@ -54,10 +54,40 @@ const defaultDeps = (): InstanceLockDeps => ({
   pid: process.pid,
   now: () => new Date(),
   isAlive: isProcessAlive,
-  isCcRouter: pid => isCcRouterProcess(pid),
+  isCcRouter: (pid, port) => holdsInstanceLock(pid, port),
   sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
   newToken: createShutdownToken,
 });
+
+async function answersHealth(port: number): Promise<boolean> {
+  try {
+    const res = await fetch(`http://localhost:${port}/cc-router/health`, { signal: AbortSignal.timeout(2_000) });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Whether the live process `pid` is the proxy that recorded `port`.
+ *
+ * The command line decides. When it cannot be read (on Windows the lookup
+ * starts PowerShell, which can exceed its time limit on a busy machine, for
+ * example right after login), "unknown" must not count as a recycled PID:
+ * that removed a live lock and let a second proxy rotate the same tokens. A
+ * proxy that answers on the recorded port then counts as the holder.
+ */
+export async function holdsInstanceLock(
+  pid: number,
+  port: number,
+  deps: {
+    readCommandLine: (pid: number) => Promise<string | null>;
+    answersHealth: (port: number) => Promise<boolean>;
+  } = { readCommandLine: id => readCommandLine(id), answersHealth },
+): Promise<boolean> {
+  const commandLine = await deps.readCommandLine(pid);
+  return commandLine === null ? deps.answersHealth(port) : isProxyCommandLine(commandLine);
+}
 
 /** Where the lock for `accountsFile` lives. */
 export function instanceLockPath(accountsFile: string): string {
@@ -115,7 +145,7 @@ export async function findRunningInstance(
 ): Promise<InstanceRecord | null> {
   const holder = readInstanceRecord(instanceLockPath(accountsFile));
   if (holder === null || holder.pid === deps.pid || !deps.isAlive(holder.pid)) return null;
-  return await deps.isCcRouter(holder.pid) ? holder : null;
+  return await deps.isCcRouter(holder.pid, holder.port) ? holder : null;
 }
 
 /** How often a contested lock is re-examined before giving up. */
@@ -160,7 +190,7 @@ export async function acquireInstanceLock(
     // Our own PID in the lock is a leftover of an earlier run that had the
     // same PID (PID 1 in a restarted container): it cannot be alive.
     if (holder !== null && holder.pid !== deps.pid && deps.isAlive(holder.pid)
-      && await deps.isCcRouter(holder.pid)) {
+      && await deps.isCcRouter(holder.pid, holder.port)) {
       return { acquired: false, holder };
     }
 

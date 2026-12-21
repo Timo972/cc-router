@@ -5,6 +5,7 @@ import { join } from "node:path";
 import {
   acquireInstanceLock,
   findRunningInstance,
+  holdsInstanceLock,
   instanceLockPath,
   readInstanceRecord,
   readShutdownToken,
@@ -73,7 +74,7 @@ describe("instance lock", () => {
     const result = await acquireInstanceLock(accountsFile, 3456, deps({ isAlive: pid => pid === 2000, isCcRouter }));
 
     expect(result).toEqual({ acquired: false, holder: { pid: 2000, port: 4100, startedAt: "2026-12-15T09:00:00.000Z" } });
-    expect(isCcRouter).toHaveBeenCalledWith(2000);
+    expect(isCcRouter).toHaveBeenCalledWith(2000, 4100);
     // The holder's lock is left alone.
     expect(readInstanceRecord(instanceLockPath(accountsFile))?.pid).toBe(2000);
   });
@@ -157,6 +158,29 @@ describe("instance lock", () => {
     } finally {
       warn.mockRestore();
     }
+  });
+});
+
+describe("holdsInstanceLock", () => {
+  // Windows reads the command line through PowerShell, which can take longer
+  // than its time limit on a busy machine (right after login). "Could not
+  // tell" was taken for "recycled PID": the live lock was removed and a second
+  // proxy rotated the same refresh tokens.
+  it("asks the recorded port when the command line cannot be read", async () => {
+    const answersHealth = vi.fn(async (port: number) => port === 4100);
+
+    expect(await holdsInstanceLock(2000, 4100, { readCommandLine: async () => null, answersHealth })).toBe(true);
+    expect(await holdsInstanceLock(2000, 4200, { readCommandLine: async () => null, answersHealth })).toBe(false);
+  });
+
+  it("trusts a readable command line over whatever answers on the port", async () => {
+    const answersHealth = vi.fn(async () => true);
+
+    expect(await holdsInstanceLock(2000, 4100, { readCommandLine: async () => "notepad.exe", answersHealth })).toBe(false);
+    expect(await holdsInstanceLock(2000, 4100, {
+      readCommandLine: async () => "node /x/dist/cli/index.js start --foreground", answersHealth,
+    })).toBe(true);
+    expect(answersHealth).not.toHaveBeenCalled();
   });
 });
 
