@@ -280,6 +280,9 @@ function readTextFile(path: string): string | undefined {
 
 // ─── Perform update ──────────────────────────────────────────────────────────
 
+/** The version this process installed, so its exit banner does not offer it again. */
+let installedVersion: string | undefined;
+
 export async function performUpdate(targetVersion: string): Promise<boolean> {
   // Defense in depth: never build an install command from an unvalidated
   // version, even if a caller bypassed checkForUpdate.
@@ -331,6 +334,7 @@ export async function performUpdate(targetVersion: string): Promise<boolean> {
       if (code === 0) {
         console.log(chalk.green(`✓ Updated to v${targetVersion}`));
         writeLastGood(targetVersion);
+        installedVersion = targetVersion;
         resolve(true);
       } else {
         console.error(chalk.red(`✗ ${manager} exited with code ${code}`));
@@ -429,7 +433,7 @@ export async function autoUpdateIfAvailable(): Promise<boolean> {
 // ─── Notification banner (for interactive CLI) ──────────────────────────────
 
 export function printUpdateBanner(check: UpdateCheckResult): void {
-  if (!check.updateAvailable) return;
+  if (!check.updateAvailable || check.latest === installedVersion) return;
 
   const border = "─".repeat(50);
   console.log();
