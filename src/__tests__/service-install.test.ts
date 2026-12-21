@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { installService, type ServiceDeps } from "../daemon/service.js";
+import { installService, isStartupDisabledValue, type ServiceDeps } from "../daemon/service.js";
 import { windowsSystemTool } from "../utils/windows-tools.js";
 
 const REG = windowsSystemTool("reg.exe");
@@ -33,6 +33,7 @@ function fakeDeps(platform: ServiceDeps["platform"], overrides: Partial<ServiceD
       if (file === "launchctl" && args[0] === "print") throw new Error("Could not find service");
     },
     launchDaemon: vi.fn(async () => { events.push("launchDaemon"); return true; }),
+    isStartupDisabled: async () => false,
     uid: "501",
     sleep: async () => {},
     now: () => 0,
@@ -72,6 +73,27 @@ describe("installService on Windows", () => {
     );
     expect(reg).not.toContain("--foreground");
     expect(deps.launchDaemon).toHaveBeenCalledWith({ port: 4100, serverMode: true });
+  });
+
+  it("warns when the entry is switched off in Task Manager instead of reporting success", async () => {
+    // Windows then skips the Run key at login, and rewriting the key does not
+    // switch it back on.
+    const lines: string[] = [];
+    const { deps } = fakeDeps("windows", { isStartupDisabled: async () => true, log: line => lines.push(line) });
+
+    await installService(false, 4100, deps);
+
+    expect(lines.join("\n")).toContain("Task Manager");
+    expect(lines.join("\n")).not.toContain("✓ Auto-start");
+    expect(deps.launchDaemon).toHaveBeenCalled();
+  });
+
+  it("reads the Task Manager switch from the first byte", () => {
+    const row = (hex: string) => `\r\nHKEY_CURRENT_USER\\X\r\n    CC-Router    REG_BINARY    ${hex}\r\n\r\n`;
+    expect(isStartupDisabledValue(row("030000000000000000000000"))).toBe(true);
+    expect(isStartupDisabledValue(row("020000000000000000000000"))).toBe(false);
+    expect(isStartupDisabledValue(row("060000000000000000000000"))).toBe(false);
+    expect(isStartupDisabledValue("")).toBe(false);
   });
 
   it("still starts the proxy when the Run key cannot be written", async () => {

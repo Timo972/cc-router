@@ -19,7 +19,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("../proxy/server.js", () => ({ startServer: mocks.startServer }));
 vi.mock("@inquirer/prompts", () => ({ select: mocks.select, confirm: mocks.confirm, password: mocks.select }));
 vi.mock("../daemon/launcher.js", () => ({ launchDaemon: mocks.launchDaemon, waitForHealth: vi.fn() }));
-vi.mock("../daemon/service.js", () => ({ installService: vi.fn() }));
+vi.mock("../daemon/service.js", () => ({ installService: vi.fn(), isServiceInstalled: () => true }));
 vi.mock("../config/manager.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../config/manager.js")>()),
   accountsFileExists: mocks.accountsFileExists,

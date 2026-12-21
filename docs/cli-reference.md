@@ -6,6 +6,7 @@ cc-router setup --add        Add another account to an existing configuration
 
 cc-router start              Start proxy (asks preferences on first run, then remembers)
 cc-router start --foreground Run in the foreground (stays in terminal)
+cc-router start --autostart  Start now and after every reboot (remembered)
 cc-router start --reconfigure  Re-ask run preferences (background/service/server mode)
 cc-router start --litellm    Start with LiteLLM in Docker (advanced mode)
 

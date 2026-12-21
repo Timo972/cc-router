@@ -74,7 +74,8 @@ async function stopProxy(opts: { keepConfig?: boolean; full?: boolean }): Promis
     }
     if (removeService) {
       await uninstallService();
-      // Also clear the service preference so next `start` re-asks
+      console.log(chalk.gray("  To turn it on again: cc-router start --autostart"));
+      // The next `start` must not install it again on its own
       const cfg = readConfig();
       if (cfg.runPreferences?.mode === "service") {
         cfg.runPreferences.mode = "background";

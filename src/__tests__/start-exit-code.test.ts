@@ -14,7 +14,7 @@ vi.mock("../daemon/launcher.js", () => ({
   launchDaemon: mocks.launchDaemon,
   waitForHealth: vi.fn(async () => true),
 }));
-vi.mock("../daemon/service.js", () => ({ installService: vi.fn(async () => {}) }));
+vi.mock("../daemon/service.js", () => ({ installService: vi.fn(async () => {}), isServiceInstalled: () => true }));
 vi.mock("../utils/claude-config.js", () => ({
   writeClaudeSettings: vi.fn(),
   readClaudeProxySettings: () => ({ baseUrl: "http://localhost:3456" }),
