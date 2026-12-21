@@ -35,6 +35,9 @@ const SYSTEMD_DIR = join(os.homedir(), ".config", "systemd", "user");
 const SYSTEMD_SERVICE = join(SYSTEMD_DIR, "cc-router.service");
 const WINDOWS_REG_KEY = "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 const WINDOWS_REG_NAME = "CC-Router";
+/** Where Task Manager's "Startup apps" page keeps its on/off switches. */
+const WINDOWS_STARTUP_APPROVED_KEY =
+  "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 
 // ─── Public API ──────────────────────────────────────────────────────────────
 
@@ -49,6 +52,8 @@ export interface ServiceDeps {
   /** Runs `file args` without a shell; rejects on a non-zero exit. */
   run: (file: string, args: string[]) => Promise<void>;
   launchDaemon: (opts: LaunchOptions) => Promise<boolean>;
+  /** Windows: is the Run key entry switched off in Task Manager? */
+  isStartupDisabled: () => Promise<boolean>;
   uid: string;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
@@ -64,6 +69,7 @@ const defaultServiceDeps = (): ServiceDeps => ({
   rotateLog: path => rotateLogIfLarge(path),
   run: async (file, args) => { await execFileAsync(file, args); },
   launchDaemon: opts => launchDaemon(opts),
+  isStartupDisabled: isWindowsStartupDisabled,
   uid: String(process.getuid?.() ?? 501),
   sleep: sleepMs,
   now: Date.now,
@@ -417,7 +423,12 @@ async function installWindows(serverMode: boolean, port: number, deps: ServiceDe
       "/d", cmd,
       "/f",
     ]);
-    deps.log(chalk.green("✓ Auto-start on login configured (Windows Registry)"));
+    if (await deps.isStartupDisabled()) {
+      deps.log(chalk.yellow(`⚠ Auto-start is configured, but "${WINDOWS_REG_NAME}" is switched off in Task Manager.`));
+      deps.log(chalk.gray("  Windows skips it at login until you enable it there: Task Manager > Startup apps."));
+    } else {
+      deps.log(chalk.green("✓ Auto-start on login configured (Windows Registry)"));
+    }
   } catch (err) {
     deps.log(chalk.yellow(`⚠ Registry write failed: ${(err as Error).message}`));
     deps.log(chalk.gray(`  Add manually via Task Scheduler or registry editor.`));
@@ -426,6 +437,26 @@ async function installWindows(serverMode: boolean, port: number, deps: ServiceDe
   // The Run key only fires at the next login. Start the proxy now through the
   // same detached daemon path, or `start` waits for a proxy nobody started.
   await deps.launchDaemon({ port, serverMode });
+}
+
+/**
+ * Whether `reg query` output for a StartupApproved value means "disabled".
+ * The first byte carries the state: odd (03) is off, even (02, 06) is on.
+ */
+export function isStartupDisabledValue(output: string): boolean {
+  const firstByte = /REG_BINARY\s+([0-9a-f]{2})/i.exec(output)?.[1];
+  return firstByte !== undefined && parseInt(firstByte, 16) % 2 === 1;
+}
+
+async function isWindowsStartupDisabled(): Promise<boolean> {
+  try {
+    const { stdout } = await execFileAsync(windowsSystemTool("reg.exe"), [
+      "query", WINDOWS_STARTUP_APPROVED_KEY, "/v", WINDOWS_REG_NAME,
+    ]);
+    return isStartupDisabledValue(stdout);
+  } catch {
+    return false; // never switched in Task Manager: enabled
+  }
 }
 
 async function uninstallWindows(): Promise<void> {
@@ -445,7 +476,8 @@ async function uninstallWindows(): Promise<void> {
 
 function isWindowsServiceInstalled(): boolean {
   try {
-    execFileSync(windowsSystemTool("reg.exe"), ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
+    // reg.exe reports a missing value on stderr; keep that off the terminal.
+    execFileSync(windowsSystemTool("reg.exe"), ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME], { stdio: "ignore" });
     return true;
   } catch {
     return false;

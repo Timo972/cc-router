@@ -10,6 +10,7 @@ cc-router setup --add        Add another account to an existing configuration
 
 cc-router start              Start proxy (asks preferences on first run, then remembers)
 cc-router start --foreground Run in the foreground (stays in terminal)
+cc-router start --autostart  Start now and after every reboot (remembered)
 cc-router start --reconfigure  Re-ask run preferences (background/service/server mode)
 cc-router start --port 3457  Listen on another port (background and foreground runs)
 cc-router start --accounts <path>  Use another accounts.json (default ~/.cc-router/accounts.json)

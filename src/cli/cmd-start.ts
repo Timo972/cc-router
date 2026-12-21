@@ -14,7 +14,7 @@ import { writeClaudeSettings } from "../utils/claude-config.js";
 import { checkForUpdate, manualUpdateCommand, performUpdate, restartArgv } from "../utils/self-update.js";
 import { launchDaemon, waitForHealth } from "../daemon/launcher.js";
 import { isProxyRunning, managesPidFile } from "../daemon/pid.js";
-import { installService } from "../daemon/service.js";
+import { installService, isServiceInstalled } from "../daemon/service.js";
 import { getLocalIPs } from "../utils/network.js";
 
 /**
@@ -37,6 +37,7 @@ export function registerStart(program: Command): void {
     .option("--litellm [url]", "Forward to LiteLLM instead of Anthropic directly")
     .option("--accounts <path>", "Path to accounts.json", ACCOUNTS_PATH)
     .option("--reconfigure", "Re-ask run preferences (forget saved preferences)")
+    .option("--autostart", "Also start automatically after a reboot (saved for next time)")
     // Internal: what the Windows Run key runs at login (see service.ts).
     .addOption(new Option("--background-service").hideHelp())
     .action(async (opts: {
@@ -45,6 +46,7 @@ export function registerStart(program: Command): void {
       litellm?: string | boolean;
       accounts: string;
       reconfigure?: boolean;
+      autostart?: boolean;
       backgroundService?: boolean;
     }) => {
       // Windows login: hand off to the detached, windowless daemon (output in
@@ -104,7 +106,8 @@ export function registerStart(program: Command): void {
 
       // No terminal to answer the run-mode questions (Docker, CI, scripts):
       // run in the foreground with defaults instead of failing on a prompt.
-      if ((!cfg.runPreferences || opts.reconfigure) && !canPromptForRunPreferences()) {
+      // --autostart answers the run-mode question itself.
+      if ((!cfg.runPreferences || opts.reconfigure) && !opts.autostart && !canPromptForRunPreferences()) {
         console.log(chalk.gray("  No terminal to ask how to run: starting in the foreground (run 'cc-router start' in a terminal to choose)."));
         await startForeground(opts);
         return;
@@ -119,9 +122,17 @@ export function registerStart(program: Command): void {
       let prefs = cfg.runPreferences;
 
       if (!prefs) {
-        // First time: ask the user
-        prefs = await askRunPreferences();
+        // First time: ask the user. With --autostart in a script nobody can
+        // answer, so take the defaults and leave Claude Code's settings alone.
+        prefs = canPromptForRunPreferences()
+          ? await askRunPreferences()
+          : { mode: "service", serverMode: false, port: PROXY_PORT, configureClaudeCode: false };
         cfg.runPreferences = prefs;
+        writeConfig(cfg);
+      }
+
+      if (opts.autostart && prefs.mode !== "service") {
+        prefs.mode = "service";
         writeConfig(cfg);
       }
 
@@ -175,6 +186,9 @@ export function registerStart(program: Command): void {
         if (!launched) {
           process.exitCode = 1;
           return;
+        }
+        if (!isServiceInstalled()) {
+          console.log(chalk.gray("  It will not start by itself after a reboot. To change that: cc-router start --autostart"));
         }
       }
 

@@ -247,9 +247,12 @@ The proxy is not set to auto-start. Either:
 # Option A: manual start after reboot
 cc-router start
 
-# Option B: auto-start on boot (re-answer the run-mode prompts, pick background + start on boot)
-cc-router start --reconfigure
+# Option B: start the proxy now and after every reboot
+cc-router start --autostart
 ```
+
+On Windows the entry can also be switched off under Task Manager > Startup apps
+("CC-Router"). `cc-router start --autostart` says so if that is the case.
 
 ---
 
