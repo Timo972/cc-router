@@ -166,8 +166,14 @@ By hand, because it needs a real login and a phone:
 3. Switch a conversation in both directions, once after an OpenAI model was used.
 4. Renew a router account, wait for a refresh, start `cc-router rc` again.
 
-## Open risk
+## Manual test results
 
-No real Remote Control session has been started yet, because the login on the
-test machine is dead. Manual test 1 comes first in the implementation. If it
-fails, stop and revisit this design.
+Windows 11, Claude Code 2.1.355, 2026-12-22:
+
+- `cc-router rc` connects, a message sent through Remote Control reaches the
+  session, and Claude answers. Two sessions can be connected at the same time.
+- A plain `claude` in another terminal keeps using the router meanwhile.
+
+Still open: answering a permission prompt from the phone, switching a
+conversation in both directions, renewing a router account and waiting for its
+refresh, and everything on macOS.
