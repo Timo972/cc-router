@@ -86,7 +86,15 @@ export function renderDashboard(
     },
     press: async (sequence, times = 1) => {
       for (let i = 0; i < times; i++) {
+        const before = frames.length;
         (stdin as unknown as PassThrough).push(sequence);
+        // A slow CI runner can need longer than any fixed pause. The limit is
+        // for keys without an effect: they draw nothing.
+        const deadline = Date.now() + 500;
+        while (frames.length === before && Date.now() < deadline) {
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        // The frame is written just before the key handler sees the new state.
         await new Promise(resolve => setTimeout(resolve, 60));
       }
     },
