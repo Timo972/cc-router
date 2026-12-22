@@ -37,6 +37,36 @@ healthy/total counts, cross-route readiness, and which CLIs are currently pointe
 at the router. Grok appears here with its own count because it is tracked but
 never routed (see [Grok / xAI](grok.md)).
 
+### REMOTE CONTROL
+
+Only shown while a Claude Code session on this computer is connected to
+[Remote Control](remote-control.md). Each session has a row with its name,
+folder, state, the last message and how long it has been running. These sessions
+bypass the router, so their requests do not appear under TOTALS or RECENT
+ACTIVITY.
+
+Press `Tab` to focus the panel and `↑` / `↓` to pick a session. Its details open
+below the rows:
+
+| Line | Meaning |
+|---|---|
+| Last message | When a person last wrote, and from where: `phone/browser` (through Remote Control) or `this computer`. `iPhone/iPad`, `Android`, `browser` or `desktop app` if Claude Code recorded which one. Without a place if it recorded nothing |
+| Account | The claude.ai account, if it is the one Claude Code is signed in with |
+| Model | Model and size of the conversation as of the last answer |
+| Permissions | Permission mode, such as `default` or `auto` |
+| Folder | Working directory and git branch |
+| Open | Link to the session on claude.ai |
+
+A line is left out while its value is unknown. Claude Code 2.1.355 does not
+record which kind of device wrote to a session in a terminal, so expect
+`phone/browser` there. It never records the model of the phone, or which devices
+are connected right now.
+
+The dashboard reads this from the files Claude Code keeps in `~/.claude`, and it
+never shows the text of a message. Their format is undocumented; if it changes,
+lines or the whole panel stay hidden. `cc-router status --json` leaves the
+sessions out, because its output ends up in bug reports.
+
 ### ACCOUNTS
 
 Accounts are grouped by provider. Claude and ChatGPT rows carry routing and usage
@@ -110,12 +140,12 @@ token expiry or usage resets. Stored Grok accounts currently supply plan metadat
 Identity metadata is retrieved through the authenticated account endpoint, never
 through health responses or telemetry. It is not written to `accounts.json`.
 
-Focus moves between three panels (logs, accounts and models), and some keys
-depend on which has focus.
+Focus moves between the panels (logs, Remote Control, accounts and models), and
+some keys depend on which has focus.
 
 | Key | Action |
 |---|---|
-| `Tab` | Cycle focus: logs → accounts → models (skips logs in compact view) |
+| `Tab` | Cycle focus: logs → Remote Control → accounts → models (skips logs in compact view, and Remote Control without a connected session) |
 | `↑` / `↓` | Move the selection within the focused panel |
 | `Esc` | Return to logs, or quit if logs already has focus |
 | `q` | Quit |

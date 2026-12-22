@@ -8,6 +8,25 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cc-router rc` starts one Claude Code session past the router with Remote
+  Control (`/rc`) on. Claude Code turns Remote Control off behind a proxy, so
+  this session talks to Anthropic directly with your claude.ai login, while all
+  other sessions stay on the router. `~/.claude/settings.json` is not changed.
+  See [Remote Control](docs/remote-control.md).
+- `cc-router status` shows the sessions on this computer that are connected to
+  Remote Control. `Tab` opens the details of a session: whether the last message
+  came from a phone or browser or from this computer, account, model, permission
+  mode, folder, branch and a link to it.
+
+### Changed
+
+- On Windows and Linux, `cc-router accounts login claude`, `accounts reauth` and
+  the setup wizard sign in with a temporary config directory. They used to
+  replace Claude Code's own login and share its refresh token, which the next
+  token refresh then invalidated. macOS still shares the login and now says so.
+
 ---
 
 ## [0.13.1] · 2026-11-06

@@ -17,6 +17,7 @@ import {
   type ClaudeRoutingStatus,
   type CodexRoutingStatus,
 } from "../utils/cli-routing.js";
+import { createRemoteSessionReader, type RemoteControlSession } from "../utils/remote-sessions.js";
 import { mergeGrokIntoHealth, loadGrokHealthSnapshotsWithSubscription } from "../providers/xai/overview.js";
 import type { GrokAccountSnapshot } from "../providers/xai/overview.js";
 import { formatAccountInfo, type AccountInfo } from "../providers/account-info.js";
@@ -39,6 +40,7 @@ const MIN_LOG_VISIBLE = 3;
  *  rows below the clip that the selection could land on invisibly. */
 const MIN_MODELS_VISIBLE = 1;
 const MODEL_VISIBLE_ROWS = 16;
+const REMOTE_VISIBLE_ROWS = 4;
 const DASHBOARD_VERSION = getCurrentVersion();
 // Distinguishes "this machine's daemon" (restartable from this shell) from a
 // remote router the dashboard is merely pointed at.
@@ -816,7 +818,7 @@ interface ProviderOperationalStatus {
   enabled: number;
 }
 
-type Focus = "logs" | "accounts" | "models";
+type Focus = "logs" | "remote" | "accounts" | "models";
 /** A redemption id kept for retry; `maybeSubmitted` once an attempt with it had an unknown outcome. */
 interface PendingReset { requestId: string; maybeSubmitted: boolean }
 interface ResetSession { inFlight: boolean; pendingIds: Map<string, PendingReset> }
@@ -1067,6 +1069,13 @@ function LiveDashboard({
     const timer = setInterval(refreshCliRouting, POLL_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [refreshCliRouting]);
+  // Read on this computer, also in client mode: the router never sees them.
+  const [readRemoteSessions] = useState(() => createRemoteSessionReader());
+  const [remoteSessions, setRemoteSessions] = useState(readRemoteSessions);
+  useEffect(() => {
+    const timer = setInterval(() => setRemoteSessions(readRemoteSessions()), POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [readRemoteSessions]);
   const { exit } = useApp();
   const orderedAccounts = orderAccountsForDashboard(data.accounts);
   const healthyCount = orderedAccounts.filter(a => a.healthy).length;
@@ -1094,6 +1103,14 @@ function LiveDashboard({
   // long fleet (e.g. showing 1 of 11 accounts). Toggled with [z], view-only,
   // never touches the default layout's carefully-tuned fit.
   const [compact, setCompact] = useState(false);
+
+  const [selectedSessionPid, setSelectedSessionPid] = useState<number | null>(null);
+  const selectedSessionIndex = Math.max(0, remoteSessions.findIndex(s => s.pid === selectedSessionPid));
+  const selectedSession = remoteSessions[selectedSessionIndex] ?? null;
+  // The panel disappears with its last session, so the focus must not stay on it.
+  useEffect(() => {
+    if (focus === "remote" && remoteSessions.length === 0) setFocus(compact ? "accounts" : "logs");
+  }, [focus, remoteSessions.length, compact]);
 
   // Selected log by timestamp (existing)
   const [selectedTs, setSelectedTs] = useState<number | null>(null);
@@ -1148,11 +1165,12 @@ function LiveDashboard({
     // scrolling (like every other content mutation the key cannot see) is
     // covered by the denial TTL instead. The selected account IS part of it
     // while ACCOUNTS has focus: it lists its capacity rows, so moving the
-    // selection (a keypress, never the controller) changes row heights.
+    // selection (a keypress, never the controller) changes row heights. The
+    // same goes for the details of the selected Remote Control session.
     const selectedRowsKey = focus === "accounts" && selectedAccount
       ? `${selectedAccount.id}+${selectedCapacityRows(selectedAccount).length}`
-      : "";
-    const fitKey = `${terminalRows}:${terminalColumns}:${orderedAccounts.length}:${modelsStatus?.models.length ?? 0}:${logs[0]?.ts ?? 0}:${compact}:${selectedRowsKey}`;
+      : focus === "remote" ? `remote+${selectedSession?.pid}` : "";
+    const fitKey = `${terminalRows}:${terminalColumns}:${orderedAccounts.length}:${modelsStatus?.models.length ?? 0}:${logs[0]?.ts ?? 0}:${compact}:${remoteSessions.length}:${selectedRowsKey}`;
     if (fitKeyRef.current !== fitKey) {
       fitKeyRef.current = fitKey;
       fitMemoryRef.current = { attempts: {}, denials: {} };
@@ -1642,7 +1660,7 @@ function LiveDashboard({
     // The outer dashboardLoop reads `pendingIntent` after waitUntilExit().
     if (input === "q") { onIntent?.({ kind: "quit" }); exit(); return; }
     if (key.escape) {
-      if (focus === "accounts" || focus === "models") { setFocus("logs"); return; }
+      if (focus !== "logs") { setFocus("logs"); return; }
       onIntent?.({ kind: "quit" }); exit();
       return;
     }
@@ -1676,9 +1694,14 @@ function LiveDashboard({
     }
 
     if (key.tab) {
-      // Compact view hides the activity list, so skip "logs" in the cycle.
-      if (compact) { setFocus(f => f === "models" ? "accounts" : "models"); return; }
-      setFocus(f => f === "logs" ? "accounts" : f === "accounts" ? "models" : "logs");
+      // From top to bottom, skipping what is not on screen: compact view hides
+      // the activity list, and REMOTE CONTROL needs a session.
+      const cycle: Focus[] = [
+        ...(compact ? [] : ["logs" as const]),
+        ...(remoteSessions.length > 0 ? ["remote" as const] : []),
+        "accounts", "models",
+      ];
+      setFocus(f => cycle[(cycle.indexOf(f) + 1) % cycle.length]!);
       return;
     }
 
@@ -1694,6 +1717,12 @@ function LiveDashboard({
         setSelectedTs(logs[next]?.ts ?? null);
         setLogScrollTop(followScrollWindow(logWindowTop, next, logs.length, logVisible));
       }
+    }
+
+    if (focus === "remote" && (key.upArrow || key.downArrow)) {
+      const next = remoteSessions[selectedSessionIndex + (key.upArrow ? -1 : 1)];
+      if (next) setSelectedSessionPid(next.pid);
+      return;
     }
 
     if (focus === "accounts") {
@@ -1925,6 +1954,18 @@ function LiveDashboard({
         </>
       )}
 
+      {remoteSessions.length > 0 && (
+        <>
+          <RemoteControlPanel
+            sessions={remoteSessions}
+            selectedIndex={selectedSessionIndex}
+            focused={focus === "remote"}
+            narrow={terminalColumns > 0 && terminalColumns < NARROW_COLUMNS}
+          />
+          <Box marginTop={1} />
+        </>
+      )}
+
       {(focus === "models" || modelsStatus) && (
         <>
           <ModelsPanel
@@ -2051,6 +2092,10 @@ function LiveDashboard({
 /** Key hints per focus. The full line where it fits; otherwise a short one
  *  that still fits 80 columns, rather than a hint wrapped over two lines. */
 const FOOTER_HINTS: Record<Focus, { full: string; short: string }> = {
+  remote: {
+    full: " [Tab]  [↑/↓] session  [Esc] logs  [R] reload  [z] compact  [q] quit",
+    short: " [Tab] [↑/↓] session [Esc] logs [R] [z] [q]",
+  },
   accounts: {
     full: " [Tab]  [e] toggle  [a]/[o]/[g] provider  [n] add  [l] re-auth  [d] delete  [w] 7d  [s] 5h  [Ctrl+R] reset  [R] reload  [z] compact  [q]",
     short: " [Tab] [e]/[a/o/g] on/off [n] add [l] auth [d] del [w/s] cap [^R] [R] [z] [q]",
@@ -2108,6 +2153,96 @@ function OperationsPanel({ operational, baseUrl, focus, cliRouting }: {
       <Text color={focus === "models" ? "white" : "cyan"}>[m]</Text>
     </Box>
   );
+}
+
+/** Sessions that bypass the router, one per row, and the details of the selected one. */
+function RemoteControlPanel({ sessions, selectedIndex, focused, narrow }: {
+  sessions: RemoteControlSession[];
+  selectedIndex: number;
+  focused: boolean;
+  narrow: boolean;
+}) {
+  const top = followScrollWindow(0, selectedIndex, sessions.length, REMOTE_VISIBLE_ROWS);
+  const visible = sessions.slice(top, top + REMOTE_VISIBLE_ROWS);
+  const rows = visible.map(session => ({
+    session,
+    label: session.name ?? session.folder ?? `PID ${session.pid}`,
+    // Without a name the folder is the label already.
+    folder: session.name ? session.folder ?? "" : "",
+    status: session.status ?? "-",
+    message: describeLastMessage(session.lastMessage),
+  }));
+  const width = (values: string[], max: number) => Math.min(max, Math.max(...values.map(value => [...value].length)));
+  const labelWidth = width(rows.map(row => row.label), narrow ? 16 : 28);
+  const folderWidth = width(rows.map(row => row.folder), narrow ? 12 : 24);
+  const statusWidth = width(rows.map(row => row.status), 10);
+  const messageWidth = width(rows.map(row => row.message), 28);
+
+  return (
+    <Box flexDirection="column">
+      <Text bold>
+        {" REMOTE CONTROL  "}
+        <Text color="green">{sessions.length} connected</Text>
+        {visible.length < sessions.length && (
+          <Text color="gray">{`  ·  showing ${top + 1}–${top + visible.length}`}</Text>
+        )}
+      </Text>
+      {rows.map(({ session, label, folder, status, message }, i) => {
+        const selected = focused && top + i === selectedIndex;
+        const fg = (color: string | undefined) => selected ? "black" : color;
+        return (
+          <Text key={session.pid} wrap="truncate-end" backgroundColor={selected ? "white" : undefined} color={fg(undefined)}>
+            {selected ? "▶ " : "  "}
+            <Text color={fg("green")}>● </Text>
+            {fitColumn(label, labelWidth)}
+            {folderWidth > 0 && <Text color={fg("gray")}>{`  ${fitColumn(folder, folderWidth)}`}</Text>}
+            <Text color={fg(status === "busy" ? "cyan" : "gray")}>{`  ${fitColumn(status, statusWidth)}`}</Text>
+            <Text color={fg(session.lastMessage ? "magenta" : "gray")}>{`  ${fitColumn(message, messageWidth)}`}</Text>
+            {session.startedAt !== undefined && (
+              <Text color={fg("gray")}>{`  up ${formatUptime(secondsSince(session.startedAt))}`}</Text>
+            )}
+          </Text>
+        );
+      })}
+      {focused && sessions[selectedIndex] && <SessionDetailPanel session={sessions[selectedIndex]} />}
+    </Box>
+  );
+}
+
+function SessionDetailPanel({ session }: { session: RemoteControlSession }) {
+  const { lastMessage, account, model, contextTokens, permissionMode, cwd, branch, url } = session;
+  const join = (...parts: (string | undefined | false)[]) => parts.filter(Boolean).join(" · ");
+  const details: [label: string, value: string, color?: string][] = [
+    ["Last message", lastMessage
+      ? `${formatMoment(lastMessage.at)}${lastMessage.from ? ` from ${lastMessage.from}` : ""}`
+      : "none yet", lastMessage ? "magenta" : "gray"],
+    ["Account", account ?? ""],
+    ["Model", join(model, contextTokens !== undefined && `${fmtTok(contextTokens)} context`)],
+    ["Permissions", permissionMode ?? ""],
+    ["Folder", join(cwd, branch && `branch ${branch}`)],
+    ["Open", url ?? "", "cyan"],
+  ];
+  return (
+    <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1}>
+      <Text bold color="cyan"> SESSION DETAILS </Text>
+      {details.filter(([, value]) => value !== "").map(([label, value, color]) => (
+        <Box key={label}>
+          <Box width={14} flexShrink={0}><Text color="gray">{label}</Text></Box>
+          <Text color={color}>{value}</Text>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+function describeLastMessage(message: RemoteControlSession["lastMessage"]): string {
+  if (!message) return "no message yet";
+  const minutes = Math.floor(secondsSince(message.at) / 60);
+  const age = minutes < 1 ? "just now"
+    : minutes < 60 ? `${minutes}m ago`
+    : minutes < 24 * 60 ? `${Math.floor(minutes / 60)}h ago`
+    : `${Math.floor(minutes / (24 * 60))}d ago`;
+  return `${message.from ?? "message"} ${age}`;
 }
 
 function ModelsPanel({
@@ -2676,6 +2811,25 @@ function sourceFullLabel(source: LogEntry["source"]): string {
 }
 
 // ─── Formatters ───────────────────────────────────────────────────────────────
+
+function secondsSince(timestamp: number): number {
+  return Math.max(0, Math.floor((Date.now() - timestamp) / 1_000));
+}
+
+/** Time of day, with the date in front unless it is today. */
+function formatMoment(timestamp: number): string {
+  const date = new Date(timestamp);
+  const time = date.toLocaleTimeString("en-GB", { hour12: false });
+  return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString("en-GB")} ${time}`;
+}
+
+/** Exactly `width` characters, cut with an ellipsis or filled up with spaces. */
+function fitColumn(value: string, width: number): string {
+  const characters = [...value];
+  return characters.length > width
+    ? `${characters.slice(0, width - 1).join("")}…`
+    : value + " ".repeat(width - characters.length);
+}
 
 function formatUptime(seconds: number): string {
   const h = Math.floor(seconds / 3_600);
