@@ -21,6 +21,7 @@ import { serialize, loadOpenAIAccounts, loadXaiAccounts } from "../config/manage
 import type { Account, AccountRecord, OAuthTokens } from "../proxy/types.js";
 import { DEFAULT_RATE_LIMITS, ACCOUNT_USER_DEFAULTS } from "../proxy/types.js";
 import {
+  claudeLoginIsShared,
   loginWithClaudeCli,
   createLongLivedTokenWithClaudeCli,
   LONG_LIVED_TOKEN_TTL_MS,
@@ -84,6 +85,16 @@ function claudeMethodChoices(offer: "login" | "import" | "all"): Array<{ name: s
   return offer === "login" ? login : offer === "import" ? imports : [...login, ...imports];
 }
 
+/**
+ * Refresh tokens rotate, so the router's first refresh leaves Claude Code with
+ * one that no longer works. Routed sessions never notice; `cc-router rc` does.
+ */
+function printSharedLoginNote(lead = "Claude Code and the router now share this login."): void {
+  console.log(chalk.yellow(`  Note: ${lead}`));
+  console.log(chalk.gray("  The router's token refresh can sign Claude Code out. Before you use Remote Control"));
+  console.log(chalk.gray("  (cc-router rc), sign in again with `claude auth login`."));
+}
+
 /** Only an unexpected failure gets a diagnostic ID worth quoting in a bug report. */
 function printDiagnosticId(outcome: SetupFailureOutcome): void {
   if (!outcome.unexpected) return;
@@ -142,7 +153,8 @@ async function collectAnthropicAccount(
     console.log(chalk.gray("\n  Handing the terminal to Claude Code. Sign in with the account you want to add.\n"));
     tokens = await loginWithClaudeCli({ email: options.email }, undefined);
     console.log(chalk.green(`  ✓ Signed in: token ${redactToken(tokens.accessToken)}, expires ${formatExpiry(tokens.expiresAt)}`));
-    console.log(chalk.gray("  Note: Claude Code on this machine is now logged in as this account."));
+    if (claudeLoginIsShared()) printSharedLoginNote("Claude Code on this machine is now logged in as this account.");
+    else console.log(chalk.gray("  Claude Code's own login on this machine is unchanged."));
   }
 
   if (method === "setup_token") {
@@ -173,6 +185,7 @@ async function collectAnthropicAccount(
       console.log(chalk.green("✓"));
       console.log(chalk.gray(`  Token: ${redactToken(tokens.accessToken)}`));
       console.log(chalk.gray(`  Expiry: ${formatExpiry(tokens.expiresAt)}`));
+      printSharedLoginNote();
     } else {
       console.log(chalk.red("✗"));
       console.log(chalk.yellow("  Could not find credentials in Keychain."));
@@ -192,6 +205,7 @@ async function collectAnthropicAccount(
       console.log(chalk.green(`  ✓ Found credentials in ~/.claude/.credentials.json`));
       console.log(chalk.gray(`    Token: ${redactToken(tokens.accessToken)}`));
       console.log(chalk.gray(`    Expiry: ${formatExpiry(tokens.expiresAt)}`));
+      printSharedLoginNote();
     } else {
       console.log(chalk.red("  ✗ ~/.claude/.credentials.json not found or unreadable."));
       console.log(chalk.gray("  Make sure Claude Code is installed and you've run `claude login`."));

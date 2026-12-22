@@ -99,8 +99,11 @@ export function extractFromCredentialsFile(): OAuthTokens | null {
   return result.ok ? result.tokens : null;
 }
 
-export function extractFromCredentialsFileDetailed(): CredentialExtractionResult {
-  const credPath = join(os.homedir(), ".claude", ".credentials.json");
+/** @param configDir - a `CLAUDE_CONFIG_DIR`; defaults to ~/.claude */
+export function extractFromCredentialsFileDetailed(
+  configDir: string = join(os.homedir(), ".claude"),
+): CredentialExtractionResult {
+  const credPath = join(configDir, ".credentials.json");
   if (!existsSync(credPath)) {
     return {
       ok: false,

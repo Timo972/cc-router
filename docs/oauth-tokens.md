@@ -66,9 +66,8 @@ To add a second Claude Max account, sign it in from cc-router:
 cc-router accounts login claude --id max-2
 ```
 
-cc-router drives the sign-in, reads the resulting credentials out of the
-Keychain (macOS) or `~/.claude/.credentials.json` (Linux/Windows) and stores
-them under the id you gave. Repeat it per account; there is no need to log out
+cc-router drives the sign-in, reads the resulting credentials and stores them
+under the id you gave. Repeat it per account; there is no need to log out
 and back in between them. If you already hold credentials elsewhere (a running
 Claude Code login, or tokens you can paste), `cc-router accounts add claude`
 imports those instead of starting a new sign-in.
@@ -76,9 +75,20 @@ imports those instead of starting a new sign-in.
 ## Signing in from cc-router
 
 `cc-router accounts login claude` runs `claude auth login --claudeai` for you and
-imports the result. Claude Code on this machine ends up logged in as the last
-account you signed in; Claude Code routed through cc-router does not use that
-login, so nothing breaks, but `claude` run directly will act as that account.
+imports the result. What happens to Claude Code's own login depends on the
+platform:
+
+- **Windows and Linux:** nothing. The sign-in runs in a temporary config
+  directory below `~/.cc-router`, which is deleted right after the import.
+- **macOS:** Claude Code ends up logged in as the last account you signed in,
+  and shares that login with the router.
+
+A shared login does not last. Refresh tokens rotate, so the router's next
+refresh leaves Claude Code with a token that no longer works. The same goes for
+a Claude Code login imported with `cc-router accounts add claude`. Sessions
+routed through cc-router do not notice, but [Remote Control](remote-control.md)
+and `claude` run without the router do. Run `claude auth login` to give Claude
+Code a login of its own again, and do not import that one.
 
 `cc-router accounts login claude --long-lived` runs `claude setup-token` instead.
 The resulting token is valid for one year, has no refresh token and carries the

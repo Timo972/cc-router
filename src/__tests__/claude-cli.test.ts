@@ -1,10 +1,11 @@
 import { EventEmitter } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  claudeLoginIsShared,
   createLongLivedTokenWithClaudeCli,
   extractLongLivedToken,
   locateClaudeCli,
@@ -57,28 +58,122 @@ describe("resolveClaudeCli", () => {
   });
 });
 
-describe("loginWithClaudeCli", () => {
+describe("loginWithClaudeCli on macOS, inside Claude Code's own login", () => {
   it("passes --claudeai and --email and returns the newly stored credentials", async () => {
     const { spawn, calls } = fakeSpawn(0);
     const extract = vi.fn()
       .mockResolvedValueOnce({ ok: true, tokens: tokens("sk-ant-oat01-old") })
       .mockResolvedValueOnce({ ok: true, tokens: tokens("sk-ant-oat01-new") });
-    const result = await loginWithClaudeCli({ email: "me@example.com" }, { spawn, extract, execFile: okExecFile(), platform: "linux" });
+    const result = await loginWithClaudeCli({ email: "me@example.com" }, { spawn, extract, execFile: okExecFile(), platform: "darwin" });
     expect(result.accessToken).toBe("sk-ant-oat01-new");
     expect(calls[0]).toEqual({ command: "claude", args: ["auth", "login", "--claudeai", "--email", "me@example.com"] });
+    expect(extract.mock.calls).toEqual([[], []]);
   });
 
   it("fails when login exits 0 but the stored token is unchanged", async () => {
     const { spawn } = fakeSpawn(0);
     const extract = ok(tokens("sk-ant-oat01-same"));
-    await expect(loginWithClaudeCli({}, { spawn, extract, execFile: okExecFile(), platform: "linux" }))
+    await expect(loginWithClaudeCli({}, { spawn, extract, execFile: okExecFile(), platform: "darwin" }))
       .rejects.toMatchObject({ classification: { stage: "credential_read", reason: "not_found" } });
   });
 
   it("treats a non-zero exit as a cancellation", async () => {
     const { spawn } = fakeSpawn(1);
-    await expect(loginWithClaudeCli({}, { spawn, extract: ok(tokens("x")), execFile: okExecFile(), platform: "linux" }))
+    await expect(loginWithClaudeCli({}, { spawn, extract: ok(tokens("x")), execFile: okExecFile(), platform: "darwin" }))
       .rejects.toMatchObject({ classification: { stage: "credential_read", reason: "user_cancelled" } });
+  });
+});
+
+describe("loginWithClaudeCli on Windows and Linux, in a directory of its own", () => {
+  let root: string;
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), "cc-router-login-test-")); });
+  afterEach(() => { rmSync(root, { recursive: true, force: true }); });
+
+  /** A `claude auth login` that writes `accessToken` into the CLAUDE_CONFIG_DIR it was given. */
+  function fakeLogin(accessToken: string | null, code = 0) {
+    const calls: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
+    const spawn = vi.fn((_command: string, args: string[], options: { env: NodeJS.ProcessEnv }) => {
+      calls.push({ args, env: options.env });
+      const child = new EventEmitter();
+      setImmediate(() => {
+        if (accessToken) {
+          writeFileSync(
+            join(options.env["CLAUDE_CONFIG_DIR"]!, ".credentials.json"),
+            JSON.stringify({ claudeAiOauth: tokens(accessToken) }),
+          );
+        }
+        child.emit("exit", code, null);
+      });
+      return child;
+    }) as never;
+    return { calls, deps: { spawn, execFile: okExecFile(), platform: "linux" as const, loginRoot: root } };
+  }
+
+  it("signs in below the root, returns those tokens and leaves nothing behind", async () => {
+    const { calls, deps } = fakeLogin("sk-ant-oat01-new");
+    const result = await loginWithClaudeCli({ email: "me@example.com" }, deps);
+    expect(result).toEqual(tokens("sk-ant-oat01-new"));
+    expect(calls[0]!.args).toEqual(["auth", "login", "--claudeai", "--email", "me@example.com"]);
+    expect(dirname(calls[0]!.env["CLAUDE_CONFIG_DIR"]!)).toBe(root);
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("creates a missing root", async () => {
+    const { deps } = fakeLogin("sk-ant-oat01-new");
+    await expect(loginWithClaudeCli({}, { ...deps, loginRoot: join(root, "new", ".cc-router") }))
+      .resolves.toMatchObject({ accessToken: "sk-ant-oat01-new" });
+  });
+
+  it("keeps the router variables away from the sign-in", async () => {
+    const { calls, deps } = fakeLogin("sk-ant-oat01-new");
+    await loginWithClaudeCli({}, { ...deps, env: { HOME: "/home/me", ANTHROPIC_BASE_URL: "http://localhost:3456", ANTHROPIC_AUTH_TOKEN: "x" } });
+    expect(Object.keys(calls[0]!.env).sort()).toEqual(["CLAUDE_CONFIG_DIR", "HOME"]);
+  });
+
+  it("cleans up after a cancelled sign-in", async () => {
+    const { deps } = fakeLogin("sk-ant-oat01-new", 1);
+    await expect(loginWithClaudeCli({}, deps))
+      .rejects.toMatchObject({ classification: { stage: "credential_read", reason: "user_cancelled" } });
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("cleans up when the sign-in stored nothing or never started", async () => {
+    await expect(loginWithClaudeCli({}, fakeLogin(null).deps))
+      .rejects.toMatchObject({ classification: { stage: "credential_read", reason: "not_found" } });
+    const spawn = vi.fn(() => {
+      const child = new EventEmitter();
+      setImmediate(() => child.emit("error", new Error("spawn failed")));
+      return child;
+    }) as never;
+    await expect(loginWithClaudeCli({}, { ...fakeLogin(null).deps, spawn })).rejects.toThrow("spawn failed");
+    expect(readdirSync(root)).toEqual([]);
+  });
+
+  it("returns the account although the directory cannot be deleted, and removes the tokens in it", async () => {
+    const { calls, deps } = fakeLogin("sk-ant-oat01-new");
+    const removeDir = vi.fn(() => { throw Object.assign(new Error("busy"), { code: "EBUSY" }); });
+    await expect(loginWithClaudeCli({}, { ...deps, removeDir })).resolves.toMatchObject({ accessToken: "sk-ant-oat01-new" });
+    expect(existsSync(join(calls[0]!.env["CLAUDE_CONFIG_DIR"]!, ".credentials.json"))).toBe(false);
+  });
+
+  it("removes old leftovers and spares a sign-in running in another terminal", async () => {
+    const old = join(root, "claude-login-old");
+    const running = join(root, "claude-login-running");
+    const unrelated = join(root, "usage");
+    for (const dir of [old, running, unrelated]) mkdirSync(dir);
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    utimesSync(old, twoHoursAgo, twoHoursAgo);
+    utimesSync(unrelated, twoHoursAgo, twoHoursAgo);
+    await loginWithClaudeCli({}, fakeLogin("sk-ant-oat01-new").deps);
+    expect(readdirSync(root).sort()).toEqual(["claude-login-running", "usage"]);
+  });
+});
+
+describe("claudeLoginIsShared", () => {
+  it("is true on macOS only", () => {
+    expect(claudeLoginIsShared("darwin")).toBe(true);
+    expect(claudeLoginIsShared("win32")).toBe(false);
+    expect(claudeLoginIsShared("linux")).toBe(false);
   });
 });
 
@@ -266,13 +361,15 @@ describe("Claude Code CLI on Windows with an npm install", () => {
       setImmediate(() => child.emit("exit", 0, null));
       return child;
     }) as never;
-    const extract = vi.fn()
-      .mockResolvedValueOnce({ ok: true, tokens: tokens("sk-ant-oat01-old") })
-      .mockResolvedValueOnce({ ok: true, tokens: tokens("sk-ant-oat01-new") });
-    await loginWithClaudeCli(
-      { email: "me@example.com" },
-      { spawn, extract, execFile: okExecFile(), platform: "win32", env, fs, execPath: NODE },
-    );
+    const loginRoot = mkdtempSync(join(tmpdir(), "cc-router-login-test-"));
+    try {
+      await loginWithClaudeCli(
+        { email: "me@example.com" },
+        { spawn, extract: ok(tokens("sk-ant-oat01-new")), execFile: okExecFile(), platform: "win32", env, fs, execPath: NODE, loginRoot },
+      );
+    } finally {
+      rmSync(loginRoot, { recursive: true, force: true });
+    }
     expect(seen[0]!.command).toBe(NODE);
     expect(seen[0]!.args).toEqual([NPM_ENTRY, "auth", "login", "--claudeai", "--email", "me@example.com"]);
     expect(seen[0]!.options.shell).toBeUndefined();
