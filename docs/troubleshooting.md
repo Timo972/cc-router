@@ -321,6 +321,20 @@ image: ghcr.io/berriai/litellm:v1.72.0  # pin a specific version
 
 ---
 
+## `/rc` (Remote Control) is not available
+
+Claude Code turns Remote Control off while it runs through a proxy. Start the
+session you want on your phone with:
+
+```bash
+cc-router rc
+```
+
+See [Remote Control](remote-control.md) for moving a conversation over, limits
+and sign-in problems.
+
+---
+
 ## How do I go back to using Claude Code normally?
 
 ```bash

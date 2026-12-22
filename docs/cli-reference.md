@@ -83,6 +83,11 @@ cc-router cli codex resume   Same as cli codex start
 cc-router cli codex status [--json]  Codex CLI's routing state only
 cc-router claude … / cc-router codex …   Hidden shortcuts for the same commands
 
+cc-router rc [name]          Start one Claude Code session past the router, with Remote Control (/rc) on
+cc-router rc --continue      Same, continuing the latest conversation in this folder (-c)
+cc-router rc --resume [id]   Same, resuming a conversation (-r)
+cc-router rc --model sonnet  Any other option is passed on to Claude Code (except --settings)
+
 cc-router client connect <url>       Connect Claude Code to a remote CC-Router (asks for the URL if omitted)
 cc-router client connect <url> --secret <secret>  Pass the remote router's password (-s for short; asked if omitted)
 cc-router client connect <url> --model <model>  Also set Claude Code's default model
@@ -125,6 +130,10 @@ opens the verification page, with the one-time code already filled in for
 OpenAI, plus the email on a re-auth. `cc-router accounts add` never opens
 anything; it only imports credentials that already exist on the machine or that
 you paste in.
+
+On Windows and Linux the Claude sign-in uses a temporary config directory, so
+Claude Code's own login stays as it is. On macOS it replaces that login, see
+[OAuth tokens](oauth-tokens.md#signing-in-from-cc-router).
 
 `cc-router accounts reauth <id>` signs an existing account in again under the
 same id, looking up its provider and cached email. The dashboard does the same
@@ -216,6 +225,9 @@ These rewrite `~/.claude/settings.json` or the managed block in
 `~/.codex/config.toml`. The proxy keeps listening. Restart any already-running
 Claude Code or Codex process so it picks up the new config. From
 `cc-router status`, `[c]` / `[x]` do the same toggles.
+
+To bypass the router for a single session only, for example for `/rc`, use
+`cc-router rc`. It rewrites nothing. See [Remote Control](remote-control.md).
 
 ## Persistent token usage and savings
 

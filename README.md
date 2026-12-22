@@ -77,7 +77,7 @@ thinking, tool use and prompt caching, passed through byte for byte.
 
 | Harness | Support | Notes |
 |---|---|---|
-| Claude Code | First class | Configured automatically by `cc-router setup` |
+| Claude Code | First class | Configured automatically by `cc-router setup`. Remote Control through `cc-router rc` ([how](docs/remote-control.md)) |
 | Codex CLI | First class | Configured by `cc-router configure codex` ([setup](docs/codex.md)) |
 | Claude Desktop (chat + Cowork) | Opt-in | Needs a mitmproxy interceptor ([setup](docs/claude-desktop.md)) |
 | Any Anthropic Messages client | Works | Point `ANTHROPIC_BASE_URL` at the router |
@@ -147,6 +147,7 @@ configuration, keyboard controls, estimation limits and offline/remote access.
 | [Grok / xAI](docs/grok.md) | Adding Grok accounts, and why they're overview-only |
 | [Claude Desktop](docs/claude-desktop.md) | mitmproxy interception setup |
 | [Client mode](docs/client-mode.md) | Connecting your other devices |
+| [Remote Control](docs/remote-control.md) | Steering a session from your phone with `/rc` |
 | [LiteLLM](docs/litellm-setup.md) | Optional logging and rate-limiting layer |
 | [OAuth tokens](docs/oauth-tokens.md) | How subscription tokens and refresh rotation work |
 | [Security](docs/security.md) | Token storage, proxy auth, threat model |

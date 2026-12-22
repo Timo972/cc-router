@@ -12,6 +12,7 @@ Start with the [README](../README.md) for what CC-Router is and a quickstart.
 | [Grok / xAI](grok.md) | Adding Grok accounts, and why they are overview-only |
 | [Claude Desktop](claude-desktop.md) | Routing Claude Desktop / Cowork through mitmproxy |
 | [Client mode](client-mode.md) | Connecting another device you own to your router |
+| [Remote Control](remote-control.md) | Steering a session from your phone with `/rc`, next to the router |
 | [LiteLLM](litellm-setup.md) | Optional logging, rate limiting and web dashboard layer |
 
 ## Operating it
