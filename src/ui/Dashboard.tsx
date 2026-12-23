@@ -1362,6 +1362,11 @@ function LiveDashboard({
       showBanner(`${label} already ${result.enabled ? "on" : "off"}`, "gray");
       return;
     }
+    if (result.tokenEnvKey) {
+      // Without the variable Codex refuses to start, so leave time to read it.
+      showBanner(`${label} → proxy  (set ${result.tokenEnvKey} to the proxy secret, restart Codex)`, "green", 10_000);
+      return;
+    }
     showBanner(
       `${label} → ${result.enabled ? "proxy" : "native"}  (restart the CLI to pick up)`,
       result.enabled ? "green" : "yellow",
