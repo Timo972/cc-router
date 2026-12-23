@@ -150,18 +150,24 @@ proxy reads the password only when it starts, so restart it afterwards
 (`cc-router stop`, then `cc-router start`) and restart running Claude Code
 sessions. Every other client needs the new password too: run
 `cc-router client connect <url> --secret <password>` again on a client machine,
-and update `CC_ROUTER_TOKEN` for Codex CLI
-([Codex CLI & OpenAI](codex.md#when-the-router-has-a-password)).
+and set `CC_ROUTER_TOKEN` to it for Codex CLI. These commands also add or remove
+the `env_key` line that makes Codex send the variable. If the router already had
+a password before and the line is missing, run `cc-router configure codex` again
+(`cc-router client configure-codex` on a client machine); see
+[Codex CLI & OpenAI](codex.md#when-the-router-has-a-password).
 
 ## Updates
 
-Every command checks npm for a newer version in the background (at most once
-every 6 hours) and prints a notice when it exits. An interactive
+Every command run in a terminal checks npm for a newer version in the background
+(at most once every 6 hours) and prints a notice when it exits. Piped output and
+`--json` never contain it. An interactive
 `cc-router start` offers to install a minor or patch release before it starts.
 `cc-router update` installs the latest minor or patch release right away, and
 `cc-router update --check` only reports it. A major release is never installed
 for you: both print the command to install it yourself. Restart the proxy after
-an update.
+an update. A copy that is neither a global npm nor a global pnpm install (bun, a
+project folder, npx, a checkout) is not updated either; the command says how to
+do it.
 
 A running proxy only checks and prints a notice by default. After
 `cc-router configure --enable-auto-update` (or with `CC_ROUTER_AUTO_UPDATE=1`)

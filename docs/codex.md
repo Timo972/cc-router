@@ -103,9 +103,16 @@ codex -m openai/gpt-5.5
 
 To keep it, add the `export` line to `~/.bashrc` or `~/.zshrc`, or on Windows
 run `setx CC_ROUTER_TOKEN "cc-rtr-your-secret"` once and open a new terminal.
-After you change the router's password, update the variable as well; a wrong
-value is answered with a 401 (see
+
+Setting or removing the password later (`cc-router configure --set-password`,
+`--generate-password`, `--remove-password`, or a new `cc-router client connect`
+on a client machine) adds or removes the `env_key` line in an existing block and
+leaves the rest of the file alone. After a change, update the variable as well; a
+wrong value is answered with a 401 (see
 [Troubleshooting](troubleshooting.md#invalid-or-missing-proxy-authentication-token)).
+If the router already had a password and the block has no `env_key`, Codex ignores
+the variable: run `cc-router configure codex` again with the options you used
+before, or `cc-router client configure-codex` on a client machine.
 
 ## Model routing
 

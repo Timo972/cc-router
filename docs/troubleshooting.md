@@ -122,7 +122,10 @@ the current password:
 - **Claude Code on another device (client mode):** run
   `cc-router client connect <url> --secret <password>` again.
 - **Codex CLI:** set `CC_ROUTER_TOKEN` to the password in the terminal you start
-  Codex from; see [Codex CLI & OpenAI](codex.md#when-the-router-has-a-password).
+  Codex from. If the cc-router block in `~/.codex/config.toml` has no `env_key`
+  line, Codex ignores the variable: run `cc-router configure codex` again, or
+  `cc-router client configure-codex` on a client machine. See
+  [Codex CLI & OpenAI](codex.md#when-the-router-has-a-password).
 - **Other clients:** send `Authorization: Bearer <password>` or
   `x-api-key: <password>`.
 

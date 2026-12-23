@@ -55,29 +55,31 @@ pnpm test
 ## Releasing (maintainers)
 
 Releases are tag-driven. Pushing a `v*` tag runs
-[`.github/workflows/release.yml`](.github/workflows/release.yml), which builds
+[`.github/workflows/release.yml`](.github/workflows/release.yml), which tests
 exactly that tag and publishes it to npm.
 
-1. On `main`, move the entries under `[Unreleased]` in `CHANGELOG.md` into a
-   section for the new version, and set the same version in `package.json`.
-2. Tag that commit and push the tag:
+1. Move the entries under `[Unreleased]` in `CHANGELOG.md` into a section for
+   the new version, set the same version in `package.json`, and merge that
+   commit to `main`.
+2. Tag the merged commit on `main` and push the tag:
 
    ```bash
+   git switch main && git pull
    git tag v0.14.0
    git push origin v0.14.0
    ```
 
 The workflow then:
 
-- checks that the tag points at the checked-out commit
+- checks that the tag is on `main`, and stops within seconds if it is not
+- type-checks, builds and tests the tagged commit on Linux, macOS and Windows.
+  Nothing is published unless all three pass.
 - sets `package.json` to the tag's version for the build. The tag is the source
   of truth, so a forgotten bump cannot block a release, but keep `main` in sync.
 - picks the npm dist-tag from the version: `0.14.0` is published as `latest`,
   `0.14.0-rc.1` as `rc`, so a prerelease never becomes the default install
-- runs `pnpm install --frozen-lockfile`, `pnpm build`, `pnpm lint` and
-  `pnpm test`
-- publishes with `pnpm publish` through npm Trusted Publishing (OIDC). There is
-  no npm token in the repository.
+- builds again from the frozen lockfile and publishes with `pnpm publish` through
+  npm Trusted Publishing (OIDC). There is no npm token in the repository.
 
 If a run fails before it reaches npm, publish the existing tag again from the
 Actions tab: **Release** → **Run workflow**, with the tag (for example
