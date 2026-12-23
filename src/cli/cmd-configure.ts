@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import chalk from "chalk";
 import { writeClaudeSettings, removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
 import { writeCodexRouterConfig, removeCodexRouterConfig } from "../utils/codex-config.js";
-import { readConfig, writeConfig, generateProxySecret } from "../config/manager.js";
+import { readConfig, readConfigStrict, writeConfig, generateProxySecret } from "../config/manager.js";
 import { PROXY_PORT, CLAUDE_SETTINGS_PATH } from "../config/paths.js";
 import { buildModelRoutingUpdate } from "../protocol/model-routing-config.js";
 
@@ -68,7 +68,7 @@ export function registerConfigure(program: Command): void {
           console.error(chalk.red("Provide at least one model: --claude-model or --openai-model"));
           process.exit(1);
         }
-        const cfg = readConfig();
+        const cfg = readConfigStrict();
         const modelRouting = buildModelRoutingUpdate(cfg.modelRouting, {
           claudeModel: opts.claudeModel,
           openAIModel: opts.openaiModel,
@@ -106,7 +106,7 @@ export function registerConfigure(program: Command): void {
       }
 
       if (opts.enableAutoUpdate) {
-        writeConfig({ ...readConfig(), autoUpdate: true });
+        writeConfig({ ...readConfigStrict(), autoUpdate: true });
         console.log(chalk.green("✓ Auto-update enabled."));
         console.log(chalk.gray("  The proxy will check for updates every 6h and install patch/minor releases."));
         console.log(chalk.gray("  Restart cc-router for the change to take effect."));
@@ -114,7 +114,7 @@ export function registerConfigure(program: Command): void {
       }
 
       if (opts.disableAutoUpdate) {
-        writeConfig({ ...readConfig(), autoUpdate: false });
+        writeConfig({ ...readConfigStrict(), autoUpdate: false });
         console.log(chalk.green("✓ Auto-update disabled."));
         console.log(chalk.gray("  Use `cc-router update` to update manually."));
         console.log(chalk.gray("  Restart cc-router for the change to take effect."));
@@ -130,7 +130,7 @@ export function registerConfigure(program: Command): void {
 
       if (opts.generatePassword) {
         const secret = generateProxySecret();
-        writeConfig({ ...readConfig(), proxySecret: secret });
+        writeConfig({ ...readConfigStrict(), proxySecret: secret });
         const { baseUrl } = readClaudeProxySettings();
         writeClaudeSettings(parseInt(opts.port, 10), baseUrl);
         console.log(chalk.green("✓ Proxy password set."));
@@ -146,7 +146,7 @@ export function registerConfigure(program: Command): void {
           console.error(chalk.red("Secret cannot be empty."));
           process.exit(1);
         }
-        writeConfig({ ...readConfig(), proxySecret: secret });
+        writeConfig({ ...readConfigStrict(), proxySecret: secret });
         const { baseUrl } = readClaudeProxySettings();
         writeClaudeSettings(parseInt(opts.port, 10), baseUrl);
         console.log(chalk.green("✓ Proxy password updated."));
@@ -155,7 +155,7 @@ export function registerConfigure(program: Command): void {
       }
 
       if (opts.removePassword) {
-        const cfg = readConfig();
+        const cfg = readConfigStrict();
         delete cfg.proxySecret;
         writeConfig(cfg);
         const { baseUrl } = readClaudeProxySettings();
