@@ -95,7 +95,7 @@ import {
   createAnthropicRoutingMiddleware,
 } from "./anthropic-routing.js";
 import { createAllowanceView } from "./allowance.js";
-import { createRequestGuard, stripProxySecretHeaders } from "./request-guard.js";
+import { createForwardedHeaderFilter, createRequestGuard } from "./request-guard.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts, type AccountProvider } from "../config/manager.js";
@@ -844,6 +844,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       next();
     });
   }
+
+  // The proxy secret authenticates the client to cc-router only; it must never
+  // reach api.anthropic.com or LiteLLM. Mounted in front of both proxies below.
+  const filterForwardedHeaders = createForwardedHeaderFilter(secretMatches);
 
   app.use("/cc-router/usage", createUsageRouter(usageRuntime));
 
@@ -1981,7 +1985,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     );
 
     next();
-  }, proxy);
+  }, filterForwardedHeaders, proxy);
 
   // /cc-router/* is cc-router's own namespace: a path no route above handled
   // is a 404 here, never a request for the upstream.
@@ -1990,12 +1994,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   });
 
   // ─── Catch-all: forward everything else (LiteLLM UI, /v1/models, etc.) ──
-  // The proxy secret authenticates the client to cc-router only; it must never
-  // reach api.anthropic.com or LiteLLM with a request forwarded unchanged.
-  app.use("/", createProxyMiddleware<Request, ServerResponse>({
+  app.use("/", filterForwardedHeaders, createProxyMiddleware<Request, ServerResponse>({
     target,
     changeOrigin: true,
-    on: { proxyReq: proxyReq => stripProxySecretHeaders(proxyReq, secretMatches) },
   }));
 
   // ─── Graceful shutdown ────────────────────────────────────────────────────

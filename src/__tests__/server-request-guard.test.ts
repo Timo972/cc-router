@@ -62,6 +62,50 @@ async function startFixture(config: Record<string, unknown>, extraEnv: Record<st
   return port;
 }
 
+interface UpstreamRequest {
+  method: string;
+  path: string;
+  headers: IncomingHttpHeaders;
+  body: Buffer;
+}
+
+/** A stand-in for LiteLLM (and so for api.anthropic.com) that records every request it gets. */
+async function startUpstream(): Promise<{ url: string; requests: UpstreamRequest[] }> {
+  const requests: UpstreamRequest[] = [];
+  const upstream: Server = createServer((req, res) => {
+    const chunks: Buffer[] = [];
+    req.on("data", chunk => { chunks.push(chunk); });
+    req.on("end", () => {
+      requests.push({ method: req.method ?? "", path: req.url ?? "", headers: req.headers, body: Buffer.concat(chunks) });
+      res.setHeader("content-type", "application/json");
+      res.end(JSON.stringify({ upstream: true, path: req.url }));
+    });
+  });
+  await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", () => resolve()));
+  cleanup.push(() => new Promise<void>(resolve => upstream.close(() => resolve())));
+  return { url: `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`, requests };
+}
+
+/** POST a chunked body the way curl sends a large one: headers first, the body only after `100 Continue`. */
+function sendAfterContinue(port: number, path: string, headers: OutgoingHttpHeaders, body: Buffer): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest({
+      host: "127.0.0.1", port, path, method: "POST", setHost: false,
+      headers: { ...headers, "content-type": "application/json", "transfer-encoding": "chunked", expect: "100-continue" },
+    }, res => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode ?? 0));
+    });
+    req.on("error", reject);
+    req.on("continue", () => {
+      const half = Math.floor(body.length / 2);
+      req.write(body.subarray(0, half));
+      setTimeout(() => req.end(body.subarray(half)), 20);
+    });
+    req.flushHeaders();
+  });
+}
+
 function send(
   port: number,
   path: string,
@@ -113,18 +157,9 @@ it("local mode answers loopback names only and refuses cross-site management cal
 }, 30_000);
 
 it("server mode skips the Host check, keeps the cross-site check, and never forwards the secret", async () => {
-  const upstreamHeaders: IncomingHttpHeaders[] = [];
-  const upstream: Server = createServer((req, res) => {
-    upstreamHeaders.push(req.headers);
-    res.setHeader("content-type", "application/json");
-    res.end(JSON.stringify({ upstream: true, path: req.url }));
-  });
-  await new Promise<void>(resolve => upstream.listen(0, "127.0.0.1", () => resolve()));
-  cleanup.push(() => new Promise<void>(resolve => upstream.close(() => resolve())));
-  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
-
+  const upstream = await startUpstream();
   const secret = "fixture-router-secret";
-  const port = await startFixture({ proxySecret: secret }, { LITELLM_URL: upstreamUrl });
+  const port = await startFixture({ proxySecret: secret }, { LITELLM_URL: upstream.url });
   const bearer = { authorization: `Bearer ${secret}` };
 
   // LAN and reverse-proxy names are fine once the secret is checked.
@@ -143,17 +178,45 @@ it("server mode skips the Host check, keeps the cross-site check, and never forw
     host: `localhost:${port}`, "x-api-key": secret, authorization: "Basic dXNlcjpwYXNz",
   });
   expect(viaApiKey.status).toBe(200);
-  expect(upstreamHeaders).toHaveLength(2);
-  expect(upstreamHeaders[0]!.authorization).toBeUndefined();
-  expect(upstreamHeaders[0]!["x-api-key"]).toBeUndefined();
+  expect(upstream.requests).toHaveLength(2);
+  expect(upstream.requests[0]!.headers.authorization).toBeUndefined();
+  expect(upstream.requests[0]!.headers["x-api-key"]).toBeUndefined();
   // Credentials that are not the proxy secret keep flowing as before.
-  expect(upstreamHeaders[1]!.authorization).toBe("Basic dXNlcjpwYXNz");
-  expect(upstreamHeaders[1]!["x-api-key"]).toBeUndefined();
-  expect(JSON.stringify(upstreamHeaders)).not.toContain(secret);
+  expect(upstream.requests[1]!.headers.authorization).toBe("Basic dXNlcjpwYXNz");
+  expect(upstream.requests[1]!.headers["x-api-key"]).toBeUndefined();
+  expect(JSON.stringify(upstream.requests)).not.toContain(secret);
 
   // cc-router's own namespace never falls through to the upstream.
   const unknown = await send(port, "/cc-router/no-such-route", { host: `localhost:${port}`, ...bearer });
   expect(unknown.status).toBe(404);
   expect((await send(port, "/CC-Router/No-Such-Route", { host: `localhost:${port}`, ...bearer })).status).toBe(404);
-  expect(upstreamHeaders).toHaveLength(2);
+  expect(upstream.requests).toHaveLength(2);
+}, 30_000);
+
+it("never forwards the secret of a request sent with Expect: 100-continue", async () => {
+  // http-proxy does not emit `proxyReq` for these, so nothing that runs there
+  // may be what removes the secret or adds the account token.
+  const upstream = await startUpstream();
+  const secret = "fixture-router-secret";
+  const port = await startFixture({ proxySecret: secret }, { LITELLM_URL: upstream.url });
+  const body = Buffer.from(JSON.stringify({ model: "claude-sonnet-4-5", messages: [], padding: "x".repeat(300_000) }));
+
+  for (const path of ["/ui/upload", "/v1/messages/count_tokens", "/v1/files", "/v1/messages"]) {
+    expect(await sendAfterContinue(port, path, {
+      host: `localhost:${port}`, authorization: `Bearer ${secret}`, "x-api-key": secret,
+      traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+    }, body), path).toBe(200);
+    const seen = upstream.requests.at(-1)!;
+    expect(seen.path).toBe(path);
+    expect(JSON.stringify(seen.headers), path).not.toContain(secret);
+    expect(seen.body.equals(body), path).toBe(true);
+    if (path.startsWith("/v1/")) {
+      expect(seen.headers.authorization, path).toBe("Bearer fixture-access-secret");
+      expect(seen.headers["anthropic-beta"], path).toContain("oauth-2025-04-20");
+      expect(seen.headers.traceparent, path).toBeUndefined();
+    } else {
+      expect(seen.headers.authorization, path).toBeUndefined();
+    }
+  }
+  expect(upstream.requests).toHaveLength(4);
 }, 30_000);

@@ -1,8 +1,9 @@
-import express from "express";
-import { request as httpRequest, type OutgoingHttpHeaders, type Server } from "node:http";
+import express, { type Request, type Response } from "express";
+import { request as httpRequest, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  createForwardedHeaderFilter,
   createRequestGuard,
   parseHostname,
   stripProxySecretHeaders,
@@ -208,33 +209,34 @@ describe("stripProxySecretHeaders", () => {
   const secret = "cc-rtr-secret";
   const matches = (value: string) => value === secret;
 
-  function fakeRequest(headers: Record<string, string>) {
-    const current = new Map(Object.entries(headers));
-    return {
-      getHeader: (name: string) => current.get(name),
-      removeHeader: (name: string) => { current.delete(name); },
-      headers: current,
-    };
+  function strip(headers: IncomingHttpHeaders): IncomingHttpHeaders {
+    stripProxySecretHeaders(headers, matches);
+    return headers;
   }
 
   it("removes Authorization and x-api-key when they carry the proxy secret", () => {
-    const req = fakeRequest({ authorization: `Bearer ${secret}`, "x-api-key": secret, accept: "*/*" });
-    stripProxySecretHeaders(req, matches);
-    expect([...req.headers.keys()]).toEqual(["accept"]);
+    expect(strip({ authorization: `Bearer ${secret}`, "x-api-key": secret, accept: "*/*" })).toEqual({ accept: "*/*" });
   });
 
   it("matches the bearer scheme case-insensitively and a bare secret too", () => {
-    const lower = fakeRequest({ authorization: `bearer ${secret}` });
-    stripProxySecretHeaders(lower, matches);
-    expect(lower.headers.has("authorization")).toBe(false);
-    const bare = fakeRequest({ authorization: secret });
-    stripProxySecretHeaders(bare, matches);
-    expect(bare.headers.has("authorization")).toBe(false);
+    expect(strip({ authorization: `bearer ${secret}` })).toEqual({});
+    expect(strip({ authorization: secret })).toEqual({});
+  });
+
+  it("finds the secret in a repeated x-api-key, which Node joins", () => {
+    expect(strip({ "x-api-key": `other, ${secret}` })).toEqual({});
   });
 
   it("keeps credentials that are not the proxy secret", () => {
-    const req = fakeRequest({ authorization: "Bearer litellm-key", "x-api-key": "sk-other" });
-    stripProxySecretHeaders(req, matches);
-    expect(Object.fromEntries(req.headers)).toEqual({ authorization: "Bearer litellm-key", "x-api-key": "sk-other" });
+    const headers = { authorization: "Bearer litellm-key", "x-api-key": "sk-other" };
+    expect(strip({ ...headers })).toEqual(headers);
+  });
+
+  it("createForwardedHeaderFilter also drops Expect, with which http-proxy skips proxyReq", () => {
+    const req = { headers: { expect: "100-continue", "x-api-key": secret, accept: "*/*" } as IncomingHttpHeaders };
+    let passed = 0;
+    createForwardedHeaderFilter(matches)(req as Request, {} as Response, () => { passed++; });
+    expect(req.headers).toEqual({ accept: "*/*" });
+    expect(passed).toBe(1);
   });
 });

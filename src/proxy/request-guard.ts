@@ -1,3 +1,4 @@
+import type { IncomingHttpHeaders } from "node:http";
 import type { NextFunction, Request, RequestHandler, Response } from "express";
 
 /**
@@ -124,27 +125,41 @@ export function createRequestGuard(options: RequestGuardOptions): RequestHandler
   };
 }
 
-/** The part of an outgoing request this module needs: Node's ClientRequest fits. */
-export interface OutgoingHeaders {
-  getHeader(name: string): number | string | string[] | undefined;
-  removeHeader(name: string): void;
+/**
+ * Remove the proxy secret from the headers of a request cc-router forwards. In
+ * server mode clients present it as `Authorization: Bearer <secret>` or
+ * `x-api-key: <secret>`; neither may reach api.anthropic.com or LiteLLM. Other
+ * credentials are forwarded as before.
+ */
+export function stripProxySecretHeaders(
+  headers: IncomingHttpHeaders,
+  secretMatches: (presented: string) => boolean,
+): void {
+  const { authorization } = headers;
+  if (authorization !== undefined) {
+    const token = /^bearer\s+(.*)$/i.exec(authorization.trim())?.[1] ?? authorization;
+    if (secretMatches(token.trim())) delete headers.authorization;
+  }
+  const apiKey = headers["x-api-key"];
+  if (apiKey !== undefined) {
+    // Node joins a repeated x-api-key with ", ".
+    const joined = String(apiKey);
+    if ([joined, ...joined.split(",")].some(key => secretMatches(key.trim()))) delete headers["x-api-key"];
+  }
 }
 
 /**
- * Remove the proxy secret from a request cc-router forwards upstream unchanged
- * (the catch-all proxy). In server mode clients present the secret as
- * `Authorization: Bearer <secret>` or `x-api-key: <secret>`; neither may reach
- * api.anthropic.com or LiteLLM. Other credentials are forwarded as before.
+ * Goes directly in front of every http-proxy-middleware instance. http-proxy
+ * copies `req.headers` into the outgoing request and does not emit `proxyReq`
+ * when they contain `Expect: 100-continue`, so an `on.proxyReq` handler alone
+ * neither removes the secret nor sets the account token on such a request.
+ * Dropping Expect is correct as well: Node has already answered the client with
+ * `100 Continue`.
  */
-export function stripProxySecretHeaders(
-  proxyReq: OutgoingHeaders,
-  secretMatches: (presented: string) => boolean,
-): void {
-  const auth = proxyReq.getHeader("authorization");
-  if (typeof auth === "string") {
-    const token = /^bearer\s+(.*)$/i.exec(auth.trim())?.[1] ?? auth.trim();
-    if (secretMatches(token.trim())) proxyReq.removeHeader("authorization");
-  }
-  const apiKey = proxyReq.getHeader("x-api-key");
-  if (typeof apiKey === "string" && secretMatches(apiKey.trim())) proxyReq.removeHeader("x-api-key");
+export function createForwardedHeaderFilter(secretMatches: (presented: string) => boolean): RequestHandler {
+  return (req, _res, next) => {
+    delete req.headers.expect;
+    stripProxySecretHeaders(req.headers, secretMatches);
+    next();
+  };
 }
