@@ -8,6 +8,21 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- A slow or incomplete answer from Anthropic's token endpoint no longer logs
+  an account out. The refresh token rotates before the answer arrives, so a
+  refresh now runs for up to 2 minutes and a late answer is still saved, while
+  requests stop waiting for it after 15 seconds.
+- A Claude account stays in rotation after a temporary refresh failure while
+  its access token still works, and requests wait for a refresh only when
+  their token cannot be sent as it is.
+- Repeated 401 responses, or a token granted without a usable lifetime or for
+  only a few minutes, no longer refresh the token on every request.
+- A failed save of refreshed Claude credentials no longer fails requests. It
+  is retried in the background, and the health view marks the account.
+- A Claude account that is limited (`rejected`) no longer reads as allowed.
+
 ---
 
 ## [0.13.1] — 2026-11-06
