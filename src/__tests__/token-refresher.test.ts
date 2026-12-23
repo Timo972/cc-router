@@ -15,6 +15,8 @@ import {
   reserveAccountForDeletion,
   saveAccounts,
 } from "../proxy/token-refresher.js";
+import { replaceAnthropicAccountTransaction } from "../proxy/account-replace.js";
+import { RETRY_REFRESH_TIMEOUT_MS } from "../proxy/upstream-retry.js";
 import { TokenPool } from "../proxy/token-pool.js";
 import type { Account, AccountRecord } from "../proxy/types.js";
 import { DEFAULT_RATE_LIMITS, isTokenOnly } from "../proxy/types.js";
@@ -632,9 +634,11 @@ describe("refresh response handling", () => {
     // next loop check refreshes it again with the new refresh token, while
     // requests keep using it instead of each waiting for a refresh.
     expect(account.tokens.expiresAt).toBe(1_800_000_000_000 + 9 * 60 * 1000);
-    expect(needsRefresh(account)).toBe(true);
     expect(accessTokenNeedsReplacement(account)).toBe(false);
     expect(account.healthy).toBe(true);
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(needsRefresh(account)).toBe(true);
+    expect(accessTokenNeedsReplacement(account)).toBe(false);
   });
 
   it("abandons a stalled token endpoint at the deadline and releases the refresh lock", async () => {
@@ -758,15 +762,16 @@ describe("transient refresh failures", () => {
   it("clears the backoff after a successful refresh", async () => {
     vi.useFakeTimers();
     const account = makeAccount(Date.now() + 9 * 60 * 1000);
-    vi.mocked(fetch)
-      .mockImplementationOnce(async () => ({ ok: false, status: 503, text: async () => "" }) as Response)
-      .mockImplementationOnce(async () => refreshPayloadResponseFor(300));
-
-    await refreshAccountToken(account);
+    vi.mocked(fetch).mockImplementation(async () => ({ ok: false, status: 503, text: async () => "" }) as Response);
+    // Enough failures for the longest pause, 5 minutes.
+    for (let i = 0; i < 5; i++) await refreshAccountToken(account);
+    vi.mocked(fetch).mockImplementationOnce(async () => refreshPayloadResponseFor(540));
     expect(await refreshAccountToken(account)).toBe(true);
 
     // The new token is short-lived and already inside the refresh window: it
-    // is due right away, not after the old failure's pause.
+    // is due after the interval that follows a success, not after the old
+    // failures' longer pause.
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
     expect(needsRefresh(account)).toBe(true);
   });
 
@@ -830,6 +835,166 @@ function refreshPayloadResponseFor(expiresIn: number): Response {
     }),
   } as Response;
 }
+
+// ─── a token endpoint that answers late ──────────────────────────────────────
+
+describe("a token endpoint that answers late", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn());
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /**
+   * Like the real endpoint: the refresh token rotates when the request
+   * arrives, however long the answer takes, and a used one is rejected (at
+   * once, so a lost rotation shows as `authExpired`).
+   */
+  function rotatingEndpoint(delayMs: number): void {
+    let valid = "sk-ant-ort01-old";
+    let rotations = 0;
+    vi.mocked(fetch).mockImplementation((_input, init) => {
+      if (new URLSearchParams(init?.body as string).get("refresh_token") !== valid) {
+        return Promise.resolve({ ok: false, status: 400, text: async () => '{"error":"invalid_grant"}' } as Response);
+      }
+      const suffix = `ROTATED-${++rotations}`;
+      valid = `sk-ant-ort01-${suffix}`;
+      return new Promise<Response>((resolve, reject) => {
+        const timer = setTimeout(() => resolve(successfulRefreshResponse(suffix)), delayMs);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(init.signal?.reason);
+        }, { once: true });
+      });
+    });
+  }
+
+  it.each([20_000, 100_000])("keeps the rotated token of an answer that takes %i ms", async delayMs => {
+    rotatingEndpoint(delayMs);
+    const account = makePoolAccount(Date.now() - 1_000);
+    const accounts = [account];
+    const saved: Array<string | undefined> = [];
+    const persist = (all: Account[]): void => { saved.push(all[0]!.tokens.refreshToken); };
+
+    void refreshAccountsOnce(accounts, { persist });
+    await vi.advanceTimersByTimeAsync(delayMs);
+    // The loop's next check sends whatever refresh token the account holds.
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    void refreshAccountsOnce(accounts, { persist });
+    await vi.advanceTimersByTimeAsync(delayMs);
+
+    expect(account.authExpired).toBeFalsy();
+    expect(account.healthy).toBe(true);
+    expect(account.tokens.accessToken).toBe("sk-ant-oat01-ROTATED-1");
+    expect(saved).toEqual(["sk-ant-ort01-ROTATED-1"]);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops every caller's wait at the same moment and routes around the account until the answer lands", async () => {
+    rotatingEndpoint(20_000);
+    const account = makePoolAccount(Date.now() - 1_000);
+    const spare = { ...makePoolAccount(Date.now() + 8 * 60 * 60 * 1000), id: "spare" };
+    const pool = new TokenPool([account, spare]);
+    const persist = vi.fn();
+    const settled: string[] = [];
+
+    void refreshAccountIfCurrent(account, pool, { persist }).then(ok => settled.push(`first ${ok}`));
+    await vi.advanceTimersByTimeAsync(RETRY_REFRESH_TIMEOUT_MS - 1_000);
+    void refreshAccountIfCurrent(account, pool, { persist }).then(ok => settled.push(`late joiner ${ok}`));
+    await vi.advanceTimersByTimeAsync(999);
+    expect(settled).toEqual([]);
+    expect(account.healthy).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    // The one that joined a second ago does not wait another full period.
+    expect(settled).toEqual(["first false", "late joiner false"]);
+
+    // New requests go elsewhere, and one that asks again is not held at all.
+    expect(account.healthy).toBe(false);
+    expect(pool.getNext()).toBe(spare);
+    expect(pool.getNext()).toBe(spare);
+    void refreshAccountIfCurrent(account, pool, { persist }).then(ok => settled.push(`afterwards ${ok}`));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled.at(-1)).toBe("afterwards false");
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(account.healthy).toBe(true);
+    expect(account.tokens.refreshToken).toBe("sk-ant-ort01-ROTATED-1");
+    expect(persist).toHaveBeenCalledTimes(1);
+    expect(pool.isEligible(account.id)).toBe(true);
+  });
+
+  it("keeps routing to a token that still works, and stops once it expires", async () => {
+    rotatingEndpoint(60_000);
+    const account = makePoolAccount(Date.now() + 30_000);
+    const pool = new TokenPool([account]);
+
+    const refresh = refreshAccountIfCurrent(account, pool, { persist: vi.fn() });
+    await vi.advanceTimersByTimeAsync(RETRY_REFRESH_TIMEOUT_MS);
+    expect(await refresh).toBe(false);
+    expect(account.healthy).toBe(true);
+    expect(accessTokenNeedsReplacement(account)).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await refreshAccountIfCurrent(account, pool, { persist: vi.fn() })).toBe(false);
+    expect(account.healthy).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(account.healthy).toBe(true);
+  });
+
+  it("does not make a pass over several stalled accounts longer", async () => {
+    vi.mocked(fetch).mockImplementation((_input, init) => new Promise<Response>((_resolve, reject) => {
+      init?.signal?.addEventListener("abort", () => reject(init.signal?.reason), { once: true });
+    }));
+    const accounts = ["a", "b", "c"].map(id => ({ ...makePoolAccount(Date.now() - 1_000), id }));
+    let result: { failed: number } | undefined;
+
+    void refreshAccountsOnce(accounts, { persist: vi.fn(), ignoreBackoff: true }).then(value => { result = value; });
+    await vi.advanceTimersByTimeAsync(3 * RETRY_REFRESH_TIMEOUT_MS);
+
+    expect(result).toEqual({ failed: 3 });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("lets a new sign-in replace the account meanwhile, and drops the late answer", async () => {
+    rotatingEndpoint(60_000);
+    const account = makePoolAccount(Date.now() - 1_000);
+    const pool = new TokenPool([account]);
+    const saved: Array<string | undefined> = [];
+    const persist = (all: Account[]): void => { saved.push(all[0]!.tokens.refreshToken); };
+    void refreshAccountIfCurrent(account, pool, { persist });
+
+    let added: Account | undefined;
+    void replaceAnthropicAccountTransaction({
+      record: {
+        id: account.id,
+        provider: "anthropic_subscription",
+        accessToken: "sk-ant-oat01-SIGNED-IN",
+        refreshToken: "sk-ant-ort01-SIGNED-IN",
+        expiresAt: Date.now() + 8 * 60 * 60 * 1000,
+        scopes: ["user:inference"],
+      },
+      pool,
+      sessionRouter: { invalidateAccount: vi.fn() },
+      persist,
+    }).then(value => { added = value; });
+    await vi.advanceTimersByTimeAsync(RETRY_REFRESH_TIMEOUT_MS);
+    expect(added?.tokens.refreshToken).toBe("sk-ant-ort01-SIGNED-IN");
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(pool.findById(account.id)).toBe(added);
+    expect(added?.tokens.refreshToken).toBe("sk-ant-ort01-SIGNED-IN");
+    expect(saved).toEqual(["sk-ant-ort01-SIGNED-IN"]);
+  });
+});
 
 // ─── saving refreshed credentials ────────────────────────────────────────────
 

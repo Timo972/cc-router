@@ -4,6 +4,7 @@ import { writeAnthropicAccountsPreservingOtherProviders, serialize } from "../co
 import { logRefresh } from "./logger.js";
 import { stats } from "./stats.js";
 import { createHeaderDeadline } from "./transport-timing.js";
+import { RETRY_REFRESH_TIMEOUT_MS } from "./upstream-retry.js";
 import {
   classifyExpectedRuntimeFailure,
   httpOutcome,
@@ -50,12 +51,13 @@ const UNKNOWN_LIFETIME_MS = REFRESH_BUFFER_MS - ACCESS_TOKEN_EXPIRY_SKEW_MS;
 export const MIN_UPSTREAM_401_REFRESH_INTERVAL_MS = 60_000;
 
 /**
- * Longest one refresh may take, response headers and body together. Without
- * it a stalled token endpoint held the refresh lock, and every request
- * waiting on it, for undici's 300 s header timeout. Mirrors the OpenAI
- * refresher.
+ * When the refresh fetch is given up, response headers and body together.
+ * Generous on purpose: the server rotates the refresh token before it
+ * answers, so an answer given up on costs the account its sign-in. No caller
+ * waits this long (see OwnedRefresh); the deadline only frees the refresh
+ * lock of a dead connection, and does so before the loop's next check.
  */
-export const ANTHROPIC_REFRESH_TIMEOUT_MS = 15_000;
+export const ANTHROPIC_REFRESH_TIMEOUT_MS = 120_000;
 
 /** First pause after a transient refresh failure; it doubles with each further failure. */
 const REFRESH_RETRY_BASE_MS = 30_000;
@@ -80,7 +82,19 @@ const rejectedAccessTokens = new WeakMap<Account, string>();
 
 /** Exact-object locks prevent stale account incarnations from sharing work. */
 const rawRefreshLocks = new Map<Account, Promise<boolean>>();
-const ownedRefreshLocks = new Map<Account, Promise<boolean>>();
+const ownedRefreshes = new Map<Account, OwnedRefresh>();
+
+/**
+ * A running refresh including its persistence. `answer`, which every caller
+ * gets, settles with it, or with false once it has been running for
+ * RETRY_REFRESH_TIMEOUT_MS (`overdue`). That limit counts from the start of
+ * the refresh, not of the wait: a caller that joins a slow refresh late, or
+ * after the limit, must not be held for another full period.
+ */
+interface OwnedRefresh {
+  answer: Promise<boolean>;
+  overdue: boolean;
+}
 
 /** A count is required because concurrent deletion attempts may reserve the same object. */
 const deletionReservations = new Map<Account, number>();
@@ -256,6 +270,11 @@ function markRefreshFailure(account: Account, terminal: boolean, now: number = D
   });
   // A rejected token left in rotation went out on every new request and came
   // back 401 while other accounts were free.
+  leaveRotationIfUnusable(account, now);
+}
+
+/** Only a successful refresh puts the account back. */
+function leaveRotationIfUnusable(account: Account, now: number = Date.now()): void {
   if (accessTokenUnusable(account, now)) account.healthy = false;
 }
 
@@ -386,20 +405,20 @@ export async function refreshAccountToken(account: Account): Promise<boolean> {
   }
 }
 
-/** Wait for refresh work owned by this exact account incarnation, if any. */
+/**
+ * Wait for refresh work owned by this exact account incarnation, if any, but
+ * no longer than its other callers do. A refresh that runs on past that is
+ * safe to leave behind: performOwnedRefresh saves nothing for an account the
+ * pool no longer owns, and still saves the rotation of one that stayed.
+ */
 export async function waitForAccountRefresh(account: Account): Promise<void> {
-  const activeRefresh = rawRefreshLocks.get(account);
-  const activeOwnedRefresh = ownedRefreshLocks.get(account);
-  await Promise.allSettled(
-    [activeRefresh, activeOwnedRefresh].filter(
-      (promise): promise is Promise<boolean> => promise !== undefined,
-    ),
-  );
+  await Promise.allSettled([ownedRefreshes.get(account)?.answer ?? rawRefreshLocks.get(account)]);
 }
 
 /**
- * Prevent new refreshes for an exact account object and wait for all work that
- * started before the reservation, including owned persistence, to settle.
+ * Prevent new refreshes for an exact account object and wait for work that
+ * started before the reservation, including owned persistence, to settle (see
+ * waitForAccountRefresh for the limit).
  */
 export async function reserveAccountForDeletion(account: Account): Promise<() => void> {
   deletionReservations.set(account, (deletionReservations.get(account) ?? 0) + 1);
@@ -457,6 +476,11 @@ async function performOwnedRefresh(
 /**
  * Refresh and persist only while the pool still owns this exact object.
  * Production callers for the same object coalesce through persistence.
+ *
+ * Resolves false when the refresh failed, or when it has no answer
+ * RETRY_REFRESH_TIMEOUT_MS after it started. In the second case it carries on
+ * in the background, and a late success still updates, saves and restores the
+ * account; until then an account without a usable token is out of rotation.
  */
 export function refreshAccountIfCurrent(
   account: Account,
@@ -465,21 +489,35 @@ export function refreshAccountIfCurrent(
 ): Promise<boolean> {
   if (isReservedForDeletion(account)) return Promise.resolve(false);
 
-  const existing = ownedRefreshLocks.get(account);
-  if (existing) return existing;
+  const running = ownedRefreshes.get(account);
+  if (running) {
+    // The token may have expired, or been rejected, since the limit passed.
+    if (running.overdue) leaveRotationIfUnusable(account);
+    return running.answer;
+  }
 
-  let operation!: Promise<boolean>;
-  operation = (async () => {
+  let overdueTimer: ReturnType<typeof setTimeout> | undefined;
+  const operation = (async () => {
     try {
       return await performOwnedRefresh(account, pool, options);
     } finally {
-      if (ownedRefreshLocks.get(account) === operation) {
-        ownedRefreshLocks.delete(account);
-      }
+      clearTimeout(overdueTimer);
+      ownedRefreshes.delete(account);
     }
   })();
-  ownedRefreshLocks.set(account, operation);
-  return operation;
+  const limit = new Promise<false>(resolve => {
+    overdueTimer = setTimeout(() => {
+      refresh.overdue = true;
+      leaveRotationIfUnusable(account);
+      console.error(
+        `  Account ${account.id}: the token endpoint has not answered for ${RETRY_REFRESH_TIMEOUT_MS / 1000} s; requests stop waiting, the refresh carries on in the background.`,
+      );
+      resolve(false);
+    }, RETRY_REFRESH_TIMEOUT_MS);
+  });
+  const refresh: OwnedRefresh = { answer: Promise.race([operation, limit]), overdue: false };
+  ownedRefreshes.set(account, refresh);
+  return refresh.answer;
 }
 
 interface ParsedRefreshResponse {
@@ -566,8 +604,8 @@ async function _doRefresh(account: Account, span: ActiveTelemetrySpan): Promise<
   });
 
   let payload: unknown;
-  // A small JSON exchange: the deadline covers the body as well as the
-  // headers, so a stalled body cannot hold the refresh lock either.
+  // The deadline covers the body as well as the headers, so a stalled body
+  // cannot hold the refresh lock either.
   const deadline = createHeaderDeadline(ANTHROPIC_REFRESH_TIMEOUT_MS);
   try {
     const res = await fetch(TOKEN_ENDPOINT, {
@@ -655,8 +693,8 @@ export interface RefreshAccountsOnceOptions {
 
 /**
  * Run one ownership-aware scheduled refresh pass. Resolves with how many
- * accounts came out of it without usable credentials, a failed refresh as
- * well as a thrown error, matching the OpenAI pass.
+ * accounts came out of it without new credentials: a refresh that failed or
+ * is overdue as well as a thrown error, matching the OpenAI pass.
  */
 export async function refreshAccountsOnce(
   accounts: Account[],

@@ -540,7 +540,8 @@ export function mountAnthropicMessagesRoute(
             // inside it, and this single continuation on a once-settling
             // promise can neither miss it nor report it twice. Like the
             // first-attempt middleware, it books only an account left without
-            // a usable token; a refresh that eventually succeeds books nothing.
+            // a usable token. The router's own `refresh` also resolves false
+            // for one that is overdue: this request goes without it.
             void refreshOutcome.then(settled => {
               if (settled === "failed" && accessTokenUnusable(failoverAccount)) {
                 opts.onRefreshFailure(failoverAccount);
