@@ -41,8 +41,11 @@ export interface ClaudeCommand {
   args: string[];
 }
 
-/** The quoted JS entry in an npm/pnpm shim: `%dp0%\` and `%~dp0\` (.cmd) or `$basedir/` (.ps1). */
-const SHIM_ENTRY = /"(?:%dp0%|%~dp0|\$basedir)[\\/]([^"]+?\.[cm]?js)"/i;
+/**
+ * The quoted programs in an npm/pnpm shim, after `%dp0%\` or `%~dp0\` (.cmd)
+ * or `$basedir/` (.ps1). pnpm writes an absolute path for another drive.
+ */
+const SHIM_TARGETS = /"(?:(?:%dp0%|%~dp0|\$basedir)[\\/]|(?=[a-z]:[\\/]))([^"]+?\.(?:exe|[cm]?js))"/gi;
 
 function defaultExtract(): Promise<CredentialExtractionResult> {
   return isMacos()
@@ -56,26 +59,28 @@ function envValue(env: NodeJS.ProcessEnv, name: string): string | undefined {
   return key === undefined ? undefined : env[key];
 }
 
-function shimEntry(shim: string, fs: ClaudeCliFs): string | undefined {
+/** The file a shim starts: claude.exe since 2.1.113, cli.js before that. */
+function shimTarget(shim: string, fs: ClaudeCliFs): string | undefined {
   let text: string;
   try {
     text = fs.readFileSync(shim, "utf8");
   } catch {
     return undefined;
   }
-  const relative = SHIM_ENTRY.exec(text)?.[1];
-  if (!relative) return undefined;
-  const entry = path.win32.resolve(path.win32.dirname(shim), relative);
-  return fs.existsSync(entry) ? entry : undefined;
+  const target = [...text.matchAll(SHIM_TARGETS)]
+    .map(match => path.win32.resolve(path.win32.dirname(shim), match[1]!))
+    // A shim for a JS file names the node.exe next to it first.
+    .find(file => path.win32.basename(file).toLowerCase() !== "node.exe");
+  return target && fs.existsSync(target) ? target : undefined;
 }
 
 /**
  * Without a shell, Windows starts only real executables, so the claude.cmd
  * and claude.ps1 shims of an npm or pnpm install fail with ENOENT. Prefer a
- * claude.exe (the native installer) anywhere on PATH; otherwise run the JS
- * entry a shim points at with this Node, shims tried in PATH and PATHEXT
- * order (.ps1 last). Anything else falls back to the bare name, whose
- * failure reads as "not found". macOS and Linux run `claude` as is.
+ * claude.exe (the native installer) anywhere on PATH; otherwise start what a
+ * shim points at, an .exe directly and a JS file with this Node, shims tried
+ * in PATH and PATHEXT order (.ps1 last). Anything else falls back to the bare
+ * name, whose failure reads as "not found". macOS and Linux run `claude` as is.
  */
 export function locateClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCommand {
   if ((deps.platform ?? process.platform) !== "win32") return { command: CLAUDE, args: [] };
@@ -95,8 +100,11 @@ export function locateClaudeCli(deps: ClaudeCliDeps = {}): ClaudeCommand {
     for (const ext of shimExts) {
       const shim = path.win32.join(dir, `${CLAUDE}${ext}`);
       if (!fs.existsSync(shim)) continue;
-      const entry = shimEntry(shim, fs);
-      if (entry) return { command: deps.execPath ?? process.execPath, args: [entry] };
+      const target = shimTarget(shim, fs);
+      if (!target) continue;
+      return target.toLowerCase().endsWith(".exe")
+        ? { command: target, args: [] }
+        : { command: deps.execPath ?? process.execPath, args: [target] };
     }
   }
   return { command: CLAUDE, args: [] };
@@ -107,17 +115,23 @@ export function resolveClaudeCli(deps: ClaudeCliDeps = {}): Promise<ClaudeComman
   const execFile = deps.execFile ?? nodeExecFile;
   const claude = locateClaudeCli(deps);
   return new Promise((resolve, reject) => {
-    execFile(claude.command, [...claude.args, "--version"], error => {
-      if (!error) {
-        resolve(claude);
-        return;
-      }
-      reject(new SetupDiagnosticError(
-        "Claude Code CLI not found on PATH. Install it or use `cc-router accounts add claude` to import an existing login.",
-        { stage: "credential_read", reason: "not_found", expected: true },
-        { cause: error },
-      ));
-    });
+    const fail = (cause: unknown) => reject(new SetupDiagnosticError(
+      claude.command === CLAUDE
+        ? "Claude Code CLI not found on PATH. Install it or use `cc-router accounts add claude` to import an existing login."
+        : "Claude Code is installed, but it does not start. npm or pnpm may have skipped its install script: reinstall it with install scripts allowed, or use `cc-router accounts add claude` to import an existing login.",
+      { stage: "credential_read", reason: "not_found", expected: true },
+      { cause },
+    ));
+    try {
+      execFile(claude.command, [...claude.args, "--version"], error => {
+        if (error) fail(error);
+        else resolve(claude);
+      });
+    } catch (error) {
+      // Node throws, instead of calling back, for an .exe that is no program.
+      // bin/claude.exe is a text file until its postinstall script has run.
+      fail(error);
+    }
   });
 }
 
