@@ -18,7 +18,8 @@ function describeReason(reason: unknown): string {
  * the whole daemon (and every other client's stream) down with it. With a
  * listener installed Node only reports the rejection, and this logs it.
  *
- * Install it in the server process only: the CLI should still fail loudly.
+ * Install it in the server process only, and only once it serves: the CLI and
+ * a failed start should still fail loudly.
  */
 export function installProcessGuards(
   target: EventEmitter = process,

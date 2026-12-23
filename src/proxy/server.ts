@@ -655,7 +655,6 @@ export function createOpenAIPersister(
 }
 
 export async function startServer(opts: ServerOptions = {}): Promise<void> {
-  installProcessGuards();
   // Best effort and non-throwing: a telemetry runtime that cannot start just
   // leaves every later facade call inert.
   startTelemetryRuntime({ tracing: true, runtimeMode: runtimeMode() });
@@ -2168,4 +2167,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     startProxyHeartbeat(() => pool.getAll().length + openAIPool.getAll().length);
   }
   server.once("close", () => usageRuntime.close());
+
+  // Last on purpose. Until here a rejection means the start failed, and the CLI
+  // relies on it going unhandled to exit non-zero, which is what makes launchd
+  // and systemd restart the proxy. Guarded any earlier, a busy port would leave
+  // a process that the refresh loop keeps alive and that never serves.
+  installProcessGuards();
 }
