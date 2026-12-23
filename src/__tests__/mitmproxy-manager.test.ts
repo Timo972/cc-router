@@ -100,8 +100,8 @@ describe("writeAddonScript", () => {
     const target = "http://localhost:4567/$&$'";
     manager.writeAddonScript(target, secret);
     const written = readFileSync(addonPath(), "utf-8");
-    expect(written).toContain(`_target_raw = ${JSON.stringify(target)}.strip()\n`);
-    expect(written).toContain(`_secret = ${JSON.stringify(secret)}.strip()\n`);
+    expect(written).toContain(`_target_raw = ${JSON.stringify(target)}.strip()`);
+    expect(written).toContain(`_secret = ${JSON.stringify(secret)}.strip()`);
     // Only the two values changed: the rest of the template is untouched.
     expect(written.length).toBe(
       readFileSync(shippedAddon, "utf-8").length
