@@ -341,18 +341,62 @@ it("deduplicates a late duplicate inside the tombstone window and prunes older t
     store.observe({ ...old, attemptId: "new", ts: "2026-03-02T00:00:00.001Z" }); expect(tokenSum(store)).toBe(120);
   } finally { vi.useRealTimers(); }
 });
-it("reads tombstones written before they carried a compaction time and ages them from the next compaction", () => {
+it("reads tombstones whose compaction time an older release never wrote and ages them from the next compaction", () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   try {
     vi.setSystemTime(new Date("2026-03-01T00:00:00.000Z")); const dir = directory(); let store = open(dir);
     const done = observation(store, { complete: true }); store.observe(done); store.compact(); store.close();
     const path = join(dir, JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).state); const state = JSON.parse(readFileSync(path, "utf8"));
-    for (const entry of state.completedAttempts) delete entry.compactedAt;
-    writeFileSync(path, JSON.stringify(state));
+    expect(Object.keys(state.completedAttempts[0])).toEqual(["attemptId", "revision", "fingerprint"]);
+    rmSync(path.replace("state-", "tombstones-"));
     vi.setSystemTime(new Date("2026-03-05T00:00:00.000Z")); store = open(dir); store.compact();
     expect(tombstones(dir)).toEqual(["a"]); store.observe(done); expect(tokenSum(store)).toBe(40);
     vi.setSystemTime(new Date("2026-03-06T00:00:00.001Z")); store.compact(); expect(tombstones(dir)).toEqual([]);
   } finally { vi.useRealTimers(); }
+});
+// 0.13.1 refuses a state file with any field it does not know ("Invalid usage field"). These are the
+// fields of its parser (validateState, ledgerEntry and validateGap in src/usage/store.ts at 0.13.1).
+const FIELDS_0_13_1 = {
+  state: ["version", "trackingSince", "observations", "deltas", "aggregates", "accounts", "subscriptions", "warnings", "health", "completedAttempts", "gaps"],
+  completedAttempts: ["attemptId", "revision", "fingerprint"],
+  aggregates: ["accountKey", "provider", "model", "tokens", "rates", "start", "end"],
+  deltas: ["accountKey", "provider", "model", "tokens", "rates", "attemptId", "ts"],
+  gaps: ["id", "start", "end", "reason", "provider"],
+};
+it("writes history that 0.13.1 still reads after a downgrade, and keeps tombstone ages beside it", () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  try {
+    vi.setSystemTime(new Date("2026-03-01T00:00:00.000Z")); const dir = directory(); let store = open(dir);
+    store.observe(observation(store, { attemptId: "pruned", complete: true, ts: "2026-03-01T00:00:00.000Z" })); store.compact();
+    vi.setSystemTime(new Date("2026-03-02T12:00:00.000Z")); store.observe(observation(store, { attemptId: "active", ts: "2026-03-02T12:00:00.000Z" }));
+    store.observe(observation(store, { attemptId: "kept", settled: true, ts: "2026-03-02T12:00:00.000Z" })); store.compact(); store.close();
+    const path = join(dir, JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).state); const state = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+    const unknown = (value: object, known: string[]) => Object.keys(value).filter(key => !known.includes(key));
+    expect(unknown(state, FIELDS_0_13_1.state)).toEqual([]);
+    for (const name of ["completedAttempts", "aggregates", "deltas", "gaps"] as const) {
+      const entries = state[name] as object[]; expect(entries.length, name).toBeGreaterThan(0);
+      for (const entry of entries) expect(unknown(entry, FIELDS_0_13_1[name]), name).toEqual([]);
+    }
+    expect(JSON.parse(readFileSync(path.replace("state-", "tombstones-"), "utf8"))).toEqual({ version: 1, prunedThrough: "2026-03-01T00:00:00.000Z", compactedAt: [["kept", "2026-03-02T12:00:00.000Z"]] });
+    // The ages survive the restart: "kept" is pruned on time, and "pruned" is still refused.
+    store = open(dir); expect(() => store.observe(observation(store, { attemptId: "pruned", complete: true, ts: "2026-03-01T00:00:00.000Z" }))).toThrow(/too old|deduplicat/i);
+    vi.setSystemTime(new Date("2026-03-03T12:00:00.001Z")); store.compact(); expect(tombstones(dir)).toEqual([]);
+    expect(readdirSync(dir).filter(entry => entry.startsWith("tombstones-"))).toHaveLength(1);
+    // A damaged file only costs the ages, never the history.
+    store.close(); for (const entry of readdirSync(dir)) if (entry.startsWith("tombstones-")) writeFileSync(join(dir, entry), "{");
+    expect(tokenSum(open(dir))).toBe(120);
+  } finally { vi.useRealTimers(); }
+});
+it("still reads tombstone ages from the state file, where builds before the release kept them", () => {
+  const dir = directory(); let store = open(dir); store.observe(observation(store, { complete: true })); store.compact(); store.close();
+  const path = join(dir, JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")).state); const state = JSON.parse(readFileSync(path, "utf8"));
+  rmSync(path.replace("state-", "tombstones-")); state.prunedThrough = "2026-01-01T00:00:00.000Z"; state.completedAttempts[0].compactedAt = "2026-01-02T00:00:00.000Z"; writeFileSync(path, JSON.stringify(state));
+  store = open(dir); store.compact(); expect(tombstones(dir)).toEqual([]); expect(tokenSum(store)).toBe(40);
+});
+it("names its claims so that 0.13.1 judges them by PID instead of refusing them for good", () => {
+  const dir = directory(); open(dir);
+  expect(writerClaims(dir)).toHaveLength(1);
+  expect(/^writer\.([a-f0-9]+)\.(\d+)\.[a-zA-Z0-9-]+\.lock$/.exec(writerClaims(dir)[0]!)?.slice(1)).toEqual([Buffer.from(hostname()).toString("hex"), String(process.pid)]);
 });
 it("skips compaction when nothing changed since the last one", () => {
   const dir = directory(); const store = open(dir); store.observe(observation(store, { complete: true })); store.compact();
@@ -390,7 +434,7 @@ it("fails the store and records the unsynced span when a deferred fsync fails", 
 });
 
 function claim(dir: string, pid: number, ageMs = 0, host = "other-host"): string {
-  const path = join(dir, `writer.${Buffer.from(host).toString("hex")}.${pid}.${pid}-fixture.hb.lock`); mkdirSync(path);
+  const path = join(dir, `writer.${Buffer.from(host).toString("hex")}.${pid}.${pid}-fixture-hb.lock`); mkdirSync(path);
   const at = new Date(Date.now() - ageMs); fs.utimesSync(path, at, at); return path;
 }
 const writerClaims = (dir: string) => readdirSync(dir).filter(entry => entry.startsWith("writer."));
@@ -418,7 +462,7 @@ it("judges another host's claim by its heartbeat alone, never by whether its PID
   const old = new Date(Date.now() - 31_000); fs.utimesSync(container, old, old);
   const store = open(dir); expect(store.snapshot().warnings.join(" ")).toMatch(/unclean/i); store.close(); expect(writerClaims(dir)).toEqual([]);
 });
-it.each([".hb", ""])("treats a leftover claim from this host carrying this process's own PID as stale (%s)", suffix => {
+it.each(["-hb", ".hb", ""])("treats a leftover claim from this host carrying this process's own PID as stale (%s)", suffix => {
   // A container restarted by `restart: unless-stopped` runs node as PID 1 again, and its last
   // heartbeat is seconds old: the claim of the crashed run looks live without this rule.
   const dir = directory(); open(dir).close();

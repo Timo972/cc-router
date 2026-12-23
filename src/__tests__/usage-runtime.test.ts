@@ -42,7 +42,7 @@ describe("persistent usage runtime", () => {
   it("retries a claim another writer still holds, reading the accounts again, instead of staying unavailable", () => {
     vi.useFakeTimers(); const dir = directory(); UsageStore.open(dir).close();
     // A writer on another host that died a moment ago: its heartbeat takes 30 s to go stale.
-    const foreign = join(dir, `writer.${Buffer.from("other-host").toString("hex")}.1.1-fixture.hb.lock`); mkdirSync(foreign);
+    const foreign = join(dir, `writer.${Buffer.from("other-host").toString("hex")}.1.1-fixture-hb.lock`); mkdirSync(foreign);
     const now = new Date(); utimesSync(foreign, now, now);
     let accounts = [{ id: "work", provider: "openai_subscription" as const }];
     const startedAt = new Date().toISOString(); const r = startUsageRuntime(dir, () => accounts); runtimes.push(r);

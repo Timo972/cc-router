@@ -99,9 +99,11 @@ function atomicWrite(directory: string, name: string, value: unknown): void {
   finally { try { fs.unlinkSync(temp); } catch (error) { if (!isMissing(error)) throw error; } }
 }
 
-/** A writer claim is a directory `writer.<hex host>.<pid>.<instance id>[.hb].lock`. Owners
- * that heartbeat (".hb") refresh its mtime every HEARTBEAT_MS; older releases never did. */
-const CLAIM = /^writer\.([a-f0-9]*)\.(\d+)\.([a-zA-Z0-9-]+)(\.hb)?\.lock$/;
+/** A writer claim is a directory `writer.<hex host>.<pid>.<instance id>[-hb].lock`. Owners
+ * that heartbeat ("-hb") refresh its mtime every HEARTBEAT_MS; older releases never did. They read
+ * "-hb" as part of the instance ID, so after a downgrade they still judge such a claim by its PID.
+ * ".hb" was written by builds of this format before its release. */
+const CLAIM = /^writer\.([a-f0-9]*)\.(\d+)\.([a-zA-Z0-9-]+?)([.-]hb)?\.lock$/;
 const HEARTBEAT_MS = 10_000;
 const STALE_HEARTBEAT_MS = 3 * HEARTBEAT_MS;
 /** Another writer holds the store. A retry can succeed once that writer exits or its heartbeat
@@ -135,7 +137,7 @@ function touch(path: string): void { const now = new Date(); fs.utimesSync(path,
  * the stale-lock unlink race that can remove a newly acquired writer's lock. */
 function acquire(directory: string): { claim: string; deadClaims: string[] } {
   const host = Buffer.from(hostname()).toString("hex");
-  const name = `writer.${host}.${process.pid}.${randomUUID()}.hb.lock`;
+  const name = `writer.${host}.${process.pid}.${randomUUID()}-hb.lock`;
   const claim = join(directory, name); fs.mkdirSync(claim, { mode: 0o700 }); ownedClaims.add(name);
   const deadClaims: string[] = [];
   try {
@@ -153,6 +155,30 @@ function acquire(directory: string): { claim: string; deadClaims: string[] } {
  * any leftover, so a later writer in this process records its gap and takes it over. */
 function disown(claim: string): void { ownedClaims.delete(basename(claim)); }
 
+/** The state file holds only the fields 0.13.1 and older know. They refuse a state with any other
+ * field, which would end a downgrade with "Invalid usage field", so the tombstone ages have a file
+ * of their own that older releases never look at. */
+function stateFile(state: State): unknown {
+  const { prunedThrough: _, ...rest } = state;
+  return { ...rest, completedAttempts: state.completedAttempts.map(({ attemptId, revision, fingerprint }) => ({ attemptId, revision, fingerprint })) };
+}
+function tombstonesName(manifest: Manifest): string { return manifest.state.replace(/^state-/, "tombstones-"); }
+function tombstonesFile(state: State): unknown {
+  return { version: 1, ...(state.prunedThrough === undefined ? {} : { prunedThrough: state.prunedThrough }),
+    compactedAt: state.completedAttempts.flatMap(entry => entry.compactedAt === undefined ? [] : [[entry.attemptId, entry.compactedAt]]) };
+}
+/** Never fails: an older release that compacted meanwhile left no ages for its generation, and
+ * tombstones of unknown age only live one full window longer. */
+function readTombstoneAges(directory: string, manifest: Manifest, state: State): void {
+  try {
+    const input = object(parse(fs.readFileSync(join(directory, tombstonesName(manifest)), "utf8")), ["version", "prunedThrough", "compactedAt"]);
+    if (input.version !== 1) return;
+    const prunedThrough = input.prunedThrough === undefined ? undefined : utcTimestamp(input.prunedThrough);
+    const ages = new Map((input.compactedAt as [string, unknown][]).map(([attemptId, at]) => [attemptId, utcTimestamp(at)]));
+    for (const entry of state.completedAttempts) { const at = ages.get(entry.attemptId); if (at !== undefined) entry.compactedAt = at; }
+    if (prunedThrough !== undefined) state.prunedThrough = prunedThrough;
+  } catch { /* See above. */ }
+}
 function manifestFrom(text: string): Manifest {
   const input = object(parse(text), ["version", "state", "journal"]);
   if (input.version !== 1 || typeof input.state !== "string" || typeof input.journal !== "string" || !/^state-[a-f0-9-]+\.json$/.test(input.state) || !/^journal-[a-f0-9-]+\.jsonl$/.test(input.journal)) throw new Error("Invalid usage manifest");
@@ -174,6 +200,7 @@ function ledgerEntry(value: unknown, aggregate: boolean): UsageDelta | UsageAggr
   if (Date.parse(start) % 3600000 || Date.parse(end) - Date.parse(start) !== 3600000) throw new Error("Invalid hourly aggregate");
   return { ...entry, start, end };
 }
+/** Accepts tombstone ages in the state too: builds from before the release of this format kept them there. */
 function validateState(value: unknown): State {
   const input = object(value, ["version", "trackingSince", "observations", "deltas", "aggregates", "accounts", "subscriptions", "warnings", "health", "completedAttempts", "gaps", "prunedThrough"]);
   if (input.version !== 1) throw new Error("Invalid usage state version");
@@ -355,8 +382,9 @@ function load(directory: string): Loaded {
           addGap(state, { id: entry, start, reason: "Usage persistence failure may have lost observations." });
         }
         // A heartbeating claim's mtime is its last heartbeat, so the gap starts there, not at the writer's start.
-        if (CLAIM.test(entry)) {
-          try { if (claimState(directory, entry) === "stale") addGap(state, { id: `dead-${entry.split(".")[3]}`, start: new Date(fs.statSync(join(directory, entry)).mtimeMs).toISOString(), reason: "Unclean shutdown detected: a dead writer may have lost unrecorded usage." }); }
+        const claim = CLAIM.exec(entry);
+        if (claim) {
+          try { if (claimState(directory, entry) === "stale") addGap(state, { id: `dead-${claim[3]}`, start: new Date(fs.statSync(join(directory, entry)).mtimeMs).toISOString(), reason: "Unclean shutdown detected: a dead writer may have lost unrecorded usage." }); }
           catch { /* Unreadable, or retired meanwhile by the writer recovering it: that writer records the gap. */ }
         }
       }
@@ -403,6 +431,7 @@ export class UsageStore {
       if (fs.existsSync(initializing)) {
         fs.unlinkSync(initializing); syncDirectory(directory);
       }
+      if (loaded.manifest) readTombstoneAges(directory, loaded.manifest, state);
       store = new UsageStore(directory, lock.claim, state, manifest);
       if (loaded.tornBytes !== undefined) {
         if (!store.recordGap(tailGapStart(state))) throw new Error("Unable to preserve torn-tail recovery boundary");
@@ -587,12 +616,12 @@ export class UsageStore {
     const id = randomUUID(); const manifest: Manifest = { version: 1, state: `state-${id}.json`, journal: `journal-${id}.jsonl` };
     const previous = this.manifest; let nextFd: number | undefined;
     try {
-      createFile(join(this.directory, manifest.state), JSON.stringify(next)); createFile(join(this.directory, manifest.journal), "");
+      createFile(join(this.directory, manifest.state), JSON.stringify(stateFile(next))); createFile(join(this.directory, tombstonesName(manifest)), JSON.stringify(tombstonesFile(next))); createFile(join(this.directory, manifest.journal), "");
       nextFd = fs.openSync(join(this.directory, manifest.journal), "a");
       atomicWrite(this.directory, "manifest.json", manifest);
       fs.closeSync(this.fd!); this.fd = nextFd; nextFd = undefined; this.state = next; this.manifest = manifest;
       // Publication is committed. Leftover old generations are harmless on crash.
-      fs.unlinkSync(join(this.directory, previous.state)); fs.unlinkSync(join(this.directory, previous.journal)); syncDirectory(this.directory);
+      fs.unlinkSync(join(this.directory, previous.state)); fs.rmSync(join(this.directory, tombstonesName(previous)), { force: true }); fs.unlinkSync(join(this.directory, previous.journal)); syncDirectory(this.directory);
     } catch (error) { if (nextFd !== undefined) fs.closeSync(nextFd); this.storageFailure(error); }
   }
   close(): void {
