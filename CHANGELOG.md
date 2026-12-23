@@ -8,6 +8,26 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- When every usable account is past its configured cap, a session now stays on
+  the account it is bound to instead of being placed again on every request.
+  This keeps its prompt cache, but the overrun is no longer spread: one busy
+  session can take its account far past the cap while another capped account
+  stays where it was. This matters if you cap a teammate's subscription to hold
+  capacity back. See
+  [session routing](docs/session-routing.md#per-account-throttles).
+
+### Fixed
+
+- An Anthropic `529` (overloaded) holds an account back only for the requested
+  model family, for 30 seconds, instead of for every model, and one request
+  fails over at most once because of it. An overload on Opus no longer makes
+  Haiku and Sonnet requests fail with a local 429. The logs name the family that
+  is held back.
+- The "all accounts capped" message appears once per account until the router
+  has an account below its cap again, instead of on every request.
+
 ---
 
 ## [0.13.1] — 2026-11-06

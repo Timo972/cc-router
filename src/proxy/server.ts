@@ -74,6 +74,7 @@ import { attachAnthropicResponseCapture } from "./anthropic-response-capture.js"
 import { canUseExtraUsage } from "../providers/anthropic/usage.js";
 import {
   applyUpstreamFailureRoutingDetailed,
+  overloadLogMessage,
   reconcileAmbiguousRateLimitCooldown,
   routeFailureDetails,
   routeReasonDetails,
@@ -733,8 +734,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   const initialConfig = readConfig();
   const modelRouting = initialConfig.modelRouting ?? {};
 
-  // Log when the pool falls back to a capped account — makes the cap bypass
-  // visible in the dashboard's "RECENT ACTIVITY" instead of being silent.
+  // Log when the pool falls back to a capped account, so the cap bypass is
+  // visible in the dashboard's "RECENT ACTIVITY" instead of being silent. The
+  // pool reports each account once until it routes within caps again, not per
+  // request, so a capped pool does not flush the activity log with these rows.
   pool.onCapBypass = (a) => {
     const msg = `all accounts capped — routing to ${a.id} (5h: ${Math.round(a.rateLimits.fiveHourUtil * 100)}%, 7d: ${Math.round(a.rateLimits.sevenDayUtil * 100)}%)`;
     logError(a.id, 0, msg);
@@ -1846,14 +1849,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
             });
           });
         } else if (status === 529) {
-          // Anthropic service overloaded — short cooldown on this account.
+          // Anthropic service overloaded: a short hold on this account for the
+          // requested model's family (the whole account when it is unknown).
           stats.totalErrors++;
           account.errorCount++;
           pendingLog.type = "error";
           pendingLog.details = route
-            ? routeFailureDetails(route, "service-overloaded")
+            ? routeFailureDetails(route, "service-overloaded", failureRouting?.limitingScope)
             : "service-overloaded";
-          logError(account.id, 529, "Service overloaded — cooldown 30s");
+          logError(account.id, 529, overloadLogMessage(failureRouting));
         } else if (status >= 500) {
           // Any other upstream 5xx passes through byte-transparent — but it
           // must not pass through the DIAGNOSTICS silently: an overnight

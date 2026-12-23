@@ -66,6 +66,10 @@ const NO_ELIGIBLE_ACCOUNT_MESSAGE =
   "All configured accounts are unavailable for the requested model";
 // "rate_limited" covers every cooldown, including the short one a 529
 // overload sets, so the text names both causes instead of claiming a limit.
+// The status stays 429 even when only overload holds block the request. A 529
+// would be the closer match, but Claude Code (checked with 2.1.357) ends an
+// Opus turn at its third 529, upstream ones included, while it retries a 429
+// whose Retry-After is at most 60 seconds up to 10 times.
 const ALL_LIMITED_MESSAGE =
   "All available accounts are paused for the requested model (limit reached or overloaded)";
 

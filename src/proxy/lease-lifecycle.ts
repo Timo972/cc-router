@@ -39,6 +39,7 @@ export interface CooldownSetter<TAccount extends { readonly id: string }> {
     usageWindow?: UsageWindowScope,
   ): void;
   setModelCooldownForAccount?(account: TAccount, modelFamily: string, durationMs: number): void;
+  setModelOverloadCooldownForAccount?(account: TAccount, modelFamily: string, durationMs: number): void;
   setAmbiguousGlobalCooldownForAccount?(
     account: TAccount,
     durationMs: number,
@@ -379,10 +380,29 @@ export function applyUpstreamFailureRoutingDetailed<TAccount extends FailureAcco
     };
   }
   if (status === 529) {
+    // Anthropic usually sheds load for one model (Opus under load, say), so a
+    // whole-account hold would turn a model overload into local 429s for
+    // every family on every account the failover touched. Only a request with
+    // no known family, or a pool without model holds, cools the account.
+    const family = normalizeModelFamily(route.modelFamily);
+    if (family && pool.setModelOverloadCooldownForAccount) {
+      pool.setModelOverloadCooldownForAccount(route.account, family, OVERLOAD_COOLDOWN_MS);
+      return { cooldownSeconds: OVERLOAD_COOLDOWN_MS / 1_000, limitingScope: `model:${family}` };
+    }
     setGlobalCooldown(pool, route.account, OVERLOAD_COOLDOWN_MS, false);
-    return { cooldownSeconds: OVERLOAD_COOLDOWN_MS / 1_000 };
+    return { cooldownSeconds: OVERLOAD_COOLDOWN_MS / 1_000, limitingScope: "global" };
   }
   return {};
+}
+
+/** Console text for a 529. Names what the hold covers, because a bare "30s
+ *  cooldown" next to an account id reads as the whole account being held. */
+export function overloadLogMessage(applied: AppliedFailureRouting | undefined): string {
+  if (applied?.cooldownSeconds === undefined) return "Service overloaded";
+  const held = applied.limitingScope?.startsWith("model:")
+    ? `model family ${applied.limitingScope.slice("model:".length)}`
+    : "the whole account";
+  return `Service overloaded: ${applied.cooldownSeconds}s cooldown for ${held}`;
 }
 
 export function applyUpstreamFailureRouting<TAccount extends FailureAccount>(

@@ -41,9 +41,15 @@ export interface OpenAICooldownView {
 export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
   private readonly inFlight = new Map<string, number>();
   private readonly cooldowns = new Map<OpenAIAccount, OpenAICooldowns>();
+  /** Accounts already announced through `onCapBypass`, each with the context
+   *  of the request that was announced; cleared once the account is seen under
+   *  its cap or the pool routes within caps again (`endCapBypasses`). */
+  private readonly capBypassAnnounced = new WeakMap<OpenAIAccount, RouteContext | undefined>();
   private readonly now: () => number;
   private currentIndex = 0;
 
+  /** Fires once per account until it drops back under its cap or the pool
+   *  routes within caps again, not on every request. */
   public onCapBypass?: (account: OpenAIAccount) => void;
   public onCooldownExpired?: (account: OpenAIAccount) => void;
 
@@ -74,13 +80,14 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     if (withinUserCaps.length > 0) {
       const account = this.selectEligible(withinUserCaps, activeSessions, context);
       this.advanceCursor(account);
+      this.endCapBypasses(account);
       return this.createLease(account, false);
     }
 
     if (hardEligible.length > 0) {
       const account = this.selectEligible(hardEligible, activeSessions, context);
       this.advanceCursor(account);
-      this.onCapBypass?.(account);
+      this.announceCapBypass(account, context);
       return this.createLease(account, true);
     }
 
@@ -95,14 +102,48 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     );
   }
 
+  /**
+   * Acquire a specific account for an existing sticky session. A capped
+   * account keeps its session while no account is within its caps, with the
+   * trade-off given at `TokenPool.tryAcquire`: prompt-cache hits over an even
+   * overrun.
+   */
   tryAcquire(accountId: string, context?: RouteContext): AccountLease<OpenAIAccount> | null {
     const account = this.findById(accountId);
     if (!account) return null;
     const now = this.now();
     sweepCodexRateLimits(account, now, { isRetained: limitId => this.isBucketCoolingDown(account, limitId, now) });
     this.clearExpiredCooldownState(account);
-    if (this.hardBlock(account, context) || this.overUserCap(account)) return null;
-    return this.createLease(account, false);
+    if (this.hardBlock(account, context)) return null;
+    if (!this.overUserCap(account)) {
+      this.capBypassAnnounced.delete(account);
+      this.endCapBypasses(account);
+      return this.createLease(account, false);
+    }
+    this.sweepExpiredCooldowns();
+    const anyWithinUserCaps = this.accounts.some(candidate =>
+      this.hardBlock(candidate, context) === null && !this.overUserCap(candidate));
+    if (anyWithinUserCaps) return null;
+    this.announceCapBypass(account, context);
+    return this.createLease(account, true);
+  }
+
+  /** Report a cap bypass once per account until `capBypassAnnounced` is cleared. */
+  private announceCapBypass(account: OpenAIAccount, context?: RouteContext): void {
+    if (this.capBypassAnnounced.has(account)) return;
+    this.capBypassAnnounced.set(account, context);
+    this.onCapBypass?.(account);
+  }
+
+  /** End the bypasses `withinCaps` makes unnecessary, but not one for a model
+   *  it cannot serve, for the reason given at `TokenPool.endCapBypasses`. */
+  private endCapBypasses(withinCaps: OpenAIAccount): void {
+    for (const account of this.accounts) {
+      if (
+        this.capBypassAnnounced.has(account) &&
+        this.hardBlock(withinCaps, this.capBypassAnnounced.get(account)) === null
+      ) this.capBypassAnnounced.delete(account);
+    }
   }
 
   getInFlight(accountId: string): number {
@@ -249,6 +290,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
         if (!exhausted) account.rateLimits.status = "ok";
       }
       if (windowRecovered || cooldownRecovered) this.onCooldownExpired?.(account);
+      if (!this.overUserCap(account)) this.capBypassAnnounced.delete(account);
     }
   }
 

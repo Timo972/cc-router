@@ -294,6 +294,75 @@ describe("mountAnthropicMessagesRoute", () => {
     expect(activity[2]!.details).not.toContain(":will-retry");
   });
 
+  it("fails a 529 over to another account once and serves the request there", async () => {
+    const { server, calls } = scriptedUpstream((call, _req, res) => {
+      if (call === 1) {
+        res.writeHead(529, { "content-type": "application/json" });
+        res.end("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{\"id\":\"msg_1\"}");
+    });
+    const upstreamPort = await listen(server);
+    const { app } = mountRoute([makeAccount("a"), makeAccount("b")], upstreamPort);
+
+    try {
+      await withApp(app, async baseUrl => {
+        const response = await postMessages(baseUrl, { "x-claude-code-session-id": "session-1" });
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe("{\"id\":\"msg_1\"}");
+      });
+    } finally {
+      await close(server);
+    }
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.authorization).not.toBe(calls[0]!.authorization);
+  });
+
+  it("fails a 529 over at most once and keeps the overload hold on the requested model", async () => {
+    const { server, calls } = scriptedUpstream((_call, _req, res) => {
+      res.writeHead(529, { "content-type": "application/json", "x-attempt-marker": "overloaded" });
+      res.end("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}");
+    });
+    const upstreamPort = await listen(server);
+    const accounts = [makeAccount("a"), makeAccount("b"), makeAccount("c")];
+    const { app, pool, activity } = mountRoute(accounts, upstreamPort);
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    let logged = "";
+
+    try {
+      await withApp(app, async baseUrl => {
+        const response = await postMessages(baseUrl, { "x-claude-code-session-id": "session-1" });
+        expect(response.status).toBe(529);
+        expect(response.headers.get("x-attempt-marker")).toBe("overloaded");
+        expect(await response.json()).toEqual({ type: "error", error: { type: "overloaded_error" } });
+      });
+    } finally {
+      logged = consoleLog.mock.calls.flat().join("\n");
+      consoleLog.mockRestore();
+      await close(server);
+    }
+
+    // One failover, not the whole attempt budget: a third account is not
+    // spent on an overload that is most likely model-wide.
+    expect(calls).toHaveLength(2);
+    expect(activity).toHaveLength(2);
+    expect(activity[0]!.details).toContain(":will-retry");
+    expect(activity[1]!.details).not.toContain(":will-retry");
+    // Both logs name the held model, so the hold does not read as account-wide.
+    for (const entry of activity) expect(entry.details).toContain(":service-overloaded:model:sonnet");
+    expect(logged.match(/Service overloaded: 30s cooldown for model family sonnet/g)).toHaveLength(2);
+    const tried = new Set(calls.map(call => call.authorization.slice("Bearer access-".length)));
+    expect(tried.size).toBe(2);
+    for (const account of accounts) {
+      // The overload hold covers only the requested family.
+      expect(pool.isEligible(account.id, { modelFamily: "haiku" })).toBe(true);
+      expect(pool.isEligible(account.id, { modelFamily: "sonnet" })).toBe(!tried.has(account.id));
+    }
+  });
+
   it("forwards auth, oauth beta, host, and query string; keeps SSE byte-transparent", async () => {
     const chunks = [
       Buffer.from("event: message_start\nda"),

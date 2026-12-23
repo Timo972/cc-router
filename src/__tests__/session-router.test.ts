@@ -518,6 +518,114 @@ describe("SessionRouter", () => {
   });
 });
 
+describe("SessionRouter when every account is past its user cap", () => {
+  /**
+   * Route `requests` turns round-robin across `sessions` sessions on two
+   * accounts sitting at 85% and 86% of their five-hour window, raising the
+   * served account's utilization after every turn the way response headers
+   * do. Returns how often a session moved to another account (each move loses
+   * prompt-cache hits) and how often the pool announced a cap bypass.
+   */
+  function simulate(capPercent: number, sessions: number, requests: number) {
+    const now = 1_000_000;
+    const a = makeAccount("a");
+    const b = makeAccount("b");
+    a.rateLimits.fiveHourUtil = 0.85;
+    b.rateLimits.fiveHourUtil = 0.86;
+    for (const account of [a, b]) account.sessionLimitPercent = capPercent;
+    const pool = new TokenPool([a, b], { now: () => now });
+    const capBypass = vi.fn();
+    pool.onCapBypass = capBypass;
+    const router = new SessionRouter(pool, { now: () => now });
+
+    const lastAccount = new Map<string, string>();
+    const routes: RoutedAccountLease[] = [];
+    let switches = 0;
+    for (let i = 0; i < requests; i++) {
+      const session = `session-${i % sessions}`;
+      const route = router.acquire(session);
+      const previous = lastAccount.get(session);
+      if (previous !== undefined && previous !== route.account.id) switches++;
+      lastAccount.set(session, route.account.id);
+      route.account.rateLimits.fiveHourUtil += 0.004;
+      routes.push(route);
+      route.release();
+    }
+    return { switches, capBypassCalls: capBypass.mock.calls.length, routes };
+  }
+
+  it("does not move sessions between accounts when no cap is set", () => {
+    expect(simulate(100, 1, 24).switches).toBe(0);
+    expect(simulate(100, 3, 24).switches).toBe(0);
+  });
+
+  it("keeps one session on its account instead of flipping with utilization", () => {
+    const { switches, routes } = simulate(80, 1, 24);
+
+    expect(switches).toBe(0);
+    for (const route of routes.slice(1)) {
+      expect(route.reason).toBe("sticky");
+      expect(route.fallback).toBe(true);
+    }
+  });
+
+  it("keeps several sessions on their accounts instead of flipping with utilization", () => {
+    expect(simulate(80, 3, 24).switches).toBe(0);
+  });
+
+  it("announces the cap bypass once per account rather than on every request", () => {
+    const single = simulate(80, 1, 24);
+    expect(single.capBypassCalls).toBe(1);
+
+    const several = simulate(80, 3, 24);
+    // Three sessions spread over two accounts: each account is announced
+    // once when it first takes traffic past its cap.
+    expect(several.capBypassCalls).toBe(2);
+  });
+
+  it("still moves the session when its capped account is hard blocked", () => {
+    const a = makeAccount("a");
+    const b = makeAccount("b");
+    for (const account of [a, b]) {
+      account.sessionLimitPercent = 80;
+      account.rateLimits.fiveHourUtil = 0.9;
+    }
+    const pool = new TokenPool([a, b]);
+    const router = new SessionRouter(pool);
+    const first = router.acquire("session-a");
+    first.release();
+    expect(first.account).toBe(a);
+
+    pool.setCooldown("a", 60_000);
+    const failover = router.acquire("session-a");
+
+    expect(failover.account).toBe(b);
+    expect(failover.reason).toBe("failover");
+    expect(failover.fallback).toBe(true);
+    failover.release();
+  });
+
+  it("moves a capped session once another account has room again", () => {
+    const a = makeAccount("a");
+    const b = makeAccount("b");
+    for (const account of [a, b]) {
+      account.sessionLimitPercent = 80;
+      account.rateLimits.fiveHourUtil = 0.9;
+    }
+    const pool = new TokenPool([a, b]);
+    const router = new SessionRouter(pool);
+    router.acquire("session-a").release();
+
+    b.rateLimits.fiveHourUtil = 0.1;
+    const moved = router.acquire("session-a");
+
+    expect(moved.account).toBe(b);
+    expect(moved.reason).toBe("failover");
+    expect(moved.fallback).toBe(false);
+    moved.release();
+  });
+});
+
 interface FakePoolAccount {
   readonly id: string;
   readonly flavor: "codex";

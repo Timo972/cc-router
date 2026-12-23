@@ -71,7 +71,8 @@ retries the request itself, up to **3 upstream attempts** per request.
 
 | Upstream failure | What cc-router does |
 |---|---|
-| `429`, or a provider overload it cools down (Anthropic `529`; Codex `503`/`529`) | Always fails over to a **different** account |
+| `429`, or a Codex overload it cools down (`503`/`529`) | Always fails over to a **different** account |
+| Anthropic `529` overload | Fails over to a **different** account at most once per request, then passes the `529` through |
 | Any other `5xx`, session-bound request | Retries on the **same** account after a short pause |
 | Any other `5xx`, session-less request | Re-routes like a fresh request — typically an idle other account |
 | `401` | Always passed through, with a background token refresh |
@@ -94,12 +95,12 @@ mid-stream failures reach the client untouched.
 
 When every account is hard-blocked before forwarding begins, cc-router makes no
 Anthropic Messages request. It returns an Anthropic-shaped local **429** when
-any block is rate-limit or quota related. The 429 includes `Retry-After`, rounded
-up from the earliest trustworthy unblock time, only when that time is known. It
-returns a local **503** only when the accounts are entirely unavailable for
-non-rate-limit reasons, such as all being disabled or unhealthy. A local error
-is distinguishable from an upstream response in recent activity as
-`no-eligible:rate-limited` or `no-eligible:unavailable`.
+any block is a rate limit, a spent quota or a `529` overload hold. The 429
+includes `Retry-After`, rounded up from the earliest trustworthy unblock time,
+only when that time is known. It returns a local **503** only when the accounts
+are entirely unavailable for non-rate-limit reasons, such as all being disabled
+or unhealthy. A local error is distinguishable from an upstream response in
+recent activity as `no-eligible:rate-limited` or `no-eligible:unavailable`.
 
 ---
 
@@ -142,8 +143,12 @@ These are **hard exclusions**, as are disabled or unhealthy accounts, invalid
 authentication, global cooldowns, and cooldowns for the requested model. They
 are never bypassed by fallback routing. A model-specific 429 narrows the
 cooldown only when the response and current model-scoped evidence make that
-classification unambiguous; unknown rate-limit failures and service overloads
-remain account-global.
+classification unambiguous; unknown rate-limit failures remain account-global.
+An Anthropic `529` overload holds back only the requested model's family for 30
+seconds (the whole account when the family is unknown), so other families keep
+routing to that account. A family covers every version: a `529` on one Opus
+version holds back all Opus versions on that account. Codex overloads remain
+account-global.
 
 The router refreshes allowance snapshots in memory from Anthropic's fixed
 internal `GET https://api.anthropic.com/api/oauth/usage` OAuth endpoint. That
@@ -167,20 +172,35 @@ rate-limit window:
 | `weeklyLimitPercent` | 7-day utilisation |
 
 These configured caps are **soft policy controls**, distinct from Anthropic's
-hard quota and cooldown exclusions. Accounts below their caps are preferred.
-If all hard-eligible accounts exceed only these configured caps, cc-router may
-select the least-loaded capped account through an explicit cap-bypass fallback.
-Below the cap, utilisation measured *relative to the cap* also feeds the
-headroom ranking, so a throttled account is picked less often as it approaches
-its configured limit.
+hard quota and cooldown exclusions. Accounts below their caps are preferred: a
+session whose account goes past its cap moves to an account below its cap when
+one is usable. Below the cap, utilisation measured *relative to the cap* also
+feeds the headroom ranking, so a throttled account is picked less often as it
+approaches its configured limit.
 
-Use them when accounts shouldn't be drawn down equally — for example, when one is
-a teammate's personal subscription they still want capacity on. Setting an
-account to 60% creates an approximate 40% holdback during normal selection while
-an under-cap alternative remains. It is not a guaranteed reservation: the
-all-capped fallback may cross the configured cap.
+When every usable account is past its cap, cc-router bypasses the caps rather
+than refusing the request:
 
-Both are editable per account from the dashboard.
+- **A bound session stays on its account** until that account is hard-blocked or
+  another account is usable below its cap. Moving it to another capped account
+  would spread the overrun but lose prompt-cache hits.
+- **Everything else** (a new session, a session whose account is hard-blocked, a
+  request without a session id) goes to the best capped account by the
+  [ranking above](#how-an-account-gets-picked).
+
+The overrun is therefore not spread evenly. One busy session can take its
+account far past the cap, up to the provider's own limit, while another capped
+account stays where it was.
+
+Use caps when accounts shouldn't be drawn down equally, for example when one is
+a teammate's personal subscription they still want capacity on. Setting that
+account to 60% holds back about 40% for as long as another usable account is
+below its cap. It is not a guaranteed reservation: once every usable account is
+past its cap, a session bound to the teammate's account keeps drawing on it. To
+keep the rest of an account untouched, disable it.
+
+Both caps are editable per account from the dashboard. Codex accounts follow the
+same rules.
 
 > Setting caps low holds back capacity during normal selection, but cannot make
 > every otherwise usable account unavailable: the all-capped fallback may
