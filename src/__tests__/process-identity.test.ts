@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isCcRouterProcess, isProxyCommandLine, readCommandLine, type ProcessIdentityDeps } from "../daemon/process-identity.js";
+import { identifyProcess, isCcRouterProcess, isProxyCommandLine, readCommandLine, type ProcessIdentityDeps } from "../daemon/process-identity.js";
 import { windowsPowerShell } from "../utils/windows-tools.js";
 
 function deps(overrides: Partial<ProcessIdentityDeps> & { commands?: Record<string, string> } = {}) {
@@ -78,6 +78,10 @@ describe("isProxyCommandLine", () => {
     ["the pnpm store path", "node /home/me/.local/share/pnpm/global/5/.pnpm/@timo972+cc-router@0.13.1/node_modules/@timo972/cc-router/dist/cli/index.js start"],
     ["the Docker image", "node dist/cli/index.js start"],
     ["a dev run through tsx", "/usr/bin/node --require /repo/node_modules/tsx/dist/preflight.cjs --import file:///repo/node_modules/tsx/dist/loader.mjs src/cli/index.ts start --foreground"],
+    // PM2 sets process.title to "node " + the script and drops the arguments.
+    ["an npm install under PM2", "node /usr/lib/node_modules/@timo972/cc-router/dist/cli/index.js"],
+    ["the npm bin link under PM2", "node /home/me/.nvm/versions/node/v22.11.0/bin/cc-router"],
+    ["a checkout under PM2", "node /home/jane doe/cc-router/dist/cli/index.js"],
   ])("accepts %s", (_name, commandLine) => {
     expect(isProxyCommandLine(commandLine)).toBe(true);
   });
@@ -90,8 +94,22 @@ describe("isProxyCommandLine", () => {
     ["an unrelated program", "C:\\Windows\\system32\\svchost.exe -k netsvcs"],
     ["a cmd.exe wrapper around the shim", "C:\\WINDOWS\\system32\\cmd.exe /d /s /c \"\"C:\\Users\\me\\AppData\\Roaming\\npm\\cc-router.cmd\" start\""],
     ["a word that only contains start", "node /usr/local/bin/cc-router restarter"],
+    ["another project under PM2", "node /srv/shop/dist/cli/index.js"],
+    ["PM2's wrapper on Windows, which names no script", "\"C:\\Program Files\\nodejs\\node.exe\" C:\\npm\\node_modules\\pm2\\lib\\ProcessContainerFork.js start"],
+    ["an editor with the entry file open", "vim /home/me/cc-router/dist/cli/index.js"],
+    ["a project folder that only ends in cc-router", "node /home/me/not-cc-router/dist/cli/index.js"],
   ])("rejects %s", (_name, commandLine) => {
     expect(isProxyCommandLine(commandLine)).toBe(false);
+  });
+});
+
+describe("identifyProcess", () => {
+  it("tells a process it cannot inspect from one that is another program", async () => {
+    const program = (line: string) => deps({ platform: "darwin", commands: { ps: line } }).deps;
+
+    expect(await identifyProcess(4242, program("node /x/cc-router/dist/cli/index.js start"))).toBe("cc-router");
+    expect(await identifyProcess(4242, program("/usr/sbin/cupsd -l"))).toBe("other");
+    expect(await identifyProcess(4242, deps({ platform: "darwin" }).deps)).toBe("unknown");
   });
 });
 

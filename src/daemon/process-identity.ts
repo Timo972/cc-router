@@ -65,21 +65,46 @@ export async function readCommandLine(
 const PROXY_COMMAND =
   /(?:^|[\s"'\\/])(?:dist[\\/]cli[\\/]index\.js|src[\\/]cli[\\/]index\.ts|cc-router(?:\.js)?)["']?\s+start(?=\s|["']|$)/i;
 
-/** Whether `commandLine` is a cc-router proxy (see PROXY_COMMAND). */
+/**
+ * What PM2 turns that command line into on Linux and macOS. Its wrapper sets
+ * `process.title = "node " + <script>` (ProcessContainerFork.js), which
+ * overwrites argv: the whole line is then the script path, without `start`.
+ * The path must end in cc-router's own entry, because `dist/cli/index.js`
+ * alone could be any project, and nothing may follow it: `status` and the
+ * other commands keep their arguments, and a bare `cc-router` only prints the
+ * help. Windows keeps the command line of PM2's wrapper, which names no
+ * script at all (see holdsInstanceLock).
+ */
+const PM2_TITLE =
+  /^node\s+(?:.*[\\/])?(?:cc-router[\\/]dist[\\/]cli[\\/]index\.js|cc-router(?:\.js)?)$/i;
+
+/** Whether `commandLine` is a cc-router proxy (see PROXY_COMMAND, PM2_TITLE). */
 export function isProxyCommandLine(commandLine: string): boolean {
-  return PROXY_COMMAND.test(commandLine);
+  return PROXY_COMMAND.test(commandLine) || PM2_TITLE.test(commandLine);
 }
 
+/** `unknown`: the command line could not be read, so nothing is proven either way. */
+export type ProcessIdentity = "cc-router" | "other" | "unknown";
+
 /**
- * True when `pid` is a running cc-router proxy, judged by its command line
- * alone. A health answer on the recorded port proved nothing about the PID:
- * any proxy on that port (a foreground one, one in a container) answered for
- * a PID the OS had long given to another program.
+ * What `pid` is, judged by its command line alone. A health answer on the
+ * recorded port proved nothing about the PID: any proxy on that port (a
+ * foreground one, one in a container) answered for a PID the OS had long
+ * given to another program.
  */
+export async function identifyProcess(
+  pid: number,
+  deps: ProcessIdentityDeps = defaultProcessIdentityDeps(),
+): Promise<ProcessIdentity> {
+  const commandLine = await readCommandLine(pid, deps);
+  if (commandLine === null) return "unknown";
+  return isProxyCommandLine(commandLine) ? "cc-router" : "other";
+}
+
+/** True only when `pid` is proven to be a cc-router proxy. */
 export async function isCcRouterProcess(
   pid: number,
   deps: ProcessIdentityDeps = defaultProcessIdentityDeps(),
 ): Promise<boolean> {
-  const commandLine = await readCommandLine(pid, deps);
-  return commandLine !== null && isProxyCommandLine(commandLine);
+  return await identifyProcess(pid, deps) === "cc-router";
 }
