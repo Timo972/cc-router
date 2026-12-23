@@ -54,6 +54,7 @@ cc-router configure codex --model openai/gpt-5-codex
 This writes a managed provider block to `~/.codex/config.toml`:
 
 ```toml
+# cc-router:start
 model = "openai/gpt-5-codex"
 model_provider = "cc-router"
 
@@ -61,15 +62,57 @@ model_provider = "cc-router"
 name = "CC-Router"
 base_url = "http://localhost:3456/v1"
 wire_api = "responses"
+# cc-router:end
+```
+
+`cc-router cli codex start` writes the same block, and `cc-router client
+configure-codex` (or `cc-router client connect <url> --codex`) writes it for a
+remote router in [client mode](client-mode.md).
+
+### When the router has a password
+
+A router without a password needs nothing else. When it has one (client mode
+with a secret, or a local proxy password set with `cc-router configure
+--generate-password` or `--set-password`), the block also contains:
+
+```toml
 env_key = "CC_ROUTER_TOKEN"
 ```
 
-Then run Codex with the proxy secret in `CC_ROUTER_TOKEN` if your router is
-password-protected:
+Codex then sends the value of the `CC_ROUTER_TOKEN` environment variable as the
+proxy password, and it refuses to start while that variable is unset. Set it to
+the router's password in the terminal you start Codex from:
 
 ```bash
-CC_ROUTER_TOKEN=cc-rtr-your-secret codex -m openai/gpt-5.5
+# bash / zsh
+export CC_ROUTER_TOKEN="cc-rtr-your-secret"
+codex -m openai/gpt-5.5
 ```
+
+```powershell
+# PowerShell
+$env:CC_ROUTER_TOKEN = "cc-rtr-your-secret"
+codex -m openai/gpt-5.5
+```
+
+```bat
+:: cmd
+set CC_ROUTER_TOKEN=cc-rtr-your-secret
+codex -m openai/gpt-5.5
+```
+
+To keep it, add the `export` line to `~/.bashrc` or `~/.zshrc`, or on Windows
+run `setx CC_ROUTER_TOKEN "cc-rtr-your-secret"` once and open a new terminal.
+
+Setting or removing the password later (`cc-router configure --set-password`,
+`--generate-password`, `--remove-password`, or a new `cc-router client connect`
+on a client machine) adds or removes the `env_key` line in an existing block and
+leaves the rest of the file alone. After a change, update the variable as well; a
+wrong value is answered with a 401 (see
+[Troubleshooting](troubleshooting.md#invalid-or-missing-proxy-authentication-token)).
+If the router already had a password and the block has no `env_key`, Codex ignores
+the variable: run `cc-router configure codex` again with the options you used
+before, or `cc-router client configure-codex` on a client machine.
 
 ## Model routing
 

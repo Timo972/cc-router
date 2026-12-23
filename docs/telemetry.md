@@ -23,6 +23,37 @@ The effective state is:
 persisted enabled  AND  DO_NOT_TRACK != "1"  AND  CC_ROUTER_TELEMETRY != "0"
 ```
 
+There is no prompt and no notice in the terminal. The first command you run on
+a fresh installation (anything but `--help` or `--version`) creates the
+installation ID and sends one `app.first_start` event when it finishes. A
+running proxy then sends the events, traces and diagnostics listed below.
+
+### Turning it off
+
+To turn it off for good:
+
+```bash
+cc-router telemetry off
+cc-router telemetry status   # Status: disabled (persisted), Active: no
+```
+
+To turn it off for one shell session, set `CC_ROUTER_TELEMETRY=0` (or
+`DO_NOT_TRACK=1`) before you run cc-router:
+
+| Shell | Command |
+|---|---|
+| bash / zsh | `export CC_ROUTER_TELEMETRY=0` |
+| PowerShell | `$env:CC_ROUTER_TELEMETRY = "0"` |
+| cmd | `set CC_ROUTER_TELEMETRY=0` |
+
+Put the line in your shell profile (`~/.bashrc`, `~/.zshrc`, `$PROFILE`) to keep
+it. A proxy started with `cc-router start` in the background inherits the
+variable from that shell; the auto-start service does not, so use
+`cc-router telemetry off` for it. To keep even the first `app.first_start`
+event from leaving the machine, set the variable before your first cc-router
+command, or make `cc-router telemetry off` that first command: the queued event
+is then discarded together with the opt-out.
+
 `cc-router telemetry off` persists the choice, emits no opt-out beacon, and
 records a new *consent generation*. A running daemon re-reads the state before
 every capture and every export; once it observes a different generation it

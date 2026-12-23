@@ -29,6 +29,6 @@ Start with the [README](../README.md) for what CC-Router is and a quickstart.
 |---|---|
 | [OAuth tokens](oauth-tokens.md) | How subscription tokens work and why refresh rotation matters |
 | [Security](security.md) | Token storage, proxy authentication, threat model |
-| [Telemetry](telemetry.md) | Opt-in analytics: what's sent if you enable it |
+| [Telemetry](telemetry.md) | Privacy-bounded telemetry, on by default: exactly what is sent and how to turn it off |
 
 Design specs and implementation plans live under [`superpowers/`](superpowers).
