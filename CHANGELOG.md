@@ -8,6 +8,35 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- In the dashboard, `a`, `o` and `g` ask for `y`/`n` before they disable every
+  account of a provider. Enabling still acts at once.
+- Below 96 columns the dashboard leaves out the `s·n`, `↻7d` and `rst` columns
+  and shortens account IDs to 18 characters, so each account stays on one line.
+- `busy` of a Claude account in `/cc-router/health`, `/cc-router/accounts` and
+  `status --json` is now true only for an account-wide cooldown, as it already
+  was for ChatGPT accounts. A cooldown for one model stays in `modelCooldowns`:
+  the account still serves every other model.
+
+### Fixed
+
+- Dashboard actions stay on the account they were started for. Rows re-sort when
+  an account reaches its limit, and a delete confirmation, cap edit or toggle
+  could then hit a different account. Nothing is highlighted while the selected
+  account is missing from the list, and a finished delete no longer moves a
+  selection you changed in the meantime.
+- The dashboard shows cooldowns again: a yellow dot and the remaining time for an
+  account-wide cooldown, and the model allowances and cooldowns of the selected
+  account below its row.
+- A failed poll keeps the dashboard on its last data, with a line that says how
+  old it is, instead of closing the view with its open prompt.
+- When the router rejects the secret, the dashboard and `status --json` say so
+  instead of reporting that the router is not running. In client mode they point
+  at the remote router and `client.remoteSecret`, also behind a `localhost`
+  tunnel.
+- A malformed entry in the model list no longer crashes the dashboard.
+
 ---
 
 ## [0.13.1] — 2026-11-06
