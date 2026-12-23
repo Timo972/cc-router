@@ -1,19 +1,43 @@
+# One-time setup on the host, before the first `docker compose up`:
+#   cc-router setup                          creates ~/.cc-router/accounts.json
+#   cc-router configure --generate-password  stores a proxySecret in ~/.cc-router/config.json
+# Inside the container the proxy listens on 0.0.0.0, and it refuses to bind
+# anything but loopback without a proxySecret, which it reads only from
+# config.json. Clients send the secret as ANTHROPIC_AUTH_TOKEN.
+# Stop a proxy running on the host first (cc-router stop). The instance lock
+# that allows one proxy per accounts file does not reach across the container
+# boundary, and two proxies would rotate the same refresh tokens and lock
+# each other out.
 services:
   cc-router:
     build:
       context: .
       dockerfile: Dockerfile
+    # Foreground and non-interactive: a plain `start` asks for run preferences
+    # on first use, and a container has no terminal to answer.
+    command: ["start", "--foreground"]
     ports:
       # Bind to localhost by default. To serve other devices, set a proxySecret
       # (see docs/security.md) and change this to "0.0.0.0:${PORT:-3456}:3456".
       - "127.0.0.1:${PORT:-3456}:3456"
     volumes:
-      # Mount accounts.json read-write: cc-router must update it when tokens rotate
-      - ${HOME}/.cc-router/accounts.json:/app/accounts.json
+      # The whole config directory, read-write. Rotated tokens are saved by
+      # writing a temp file next to accounts.json and renaming it over the
+      # old one, which a single-file bind mount refuses (EBUSY). The directory
+      # also holds config.json with the proxySecret, and the usage history.
+      # Linux hosts: it must be writable by the container user (uid 1000), or
+      # set `user:` to your own uid:gid.
+      - ${HOME}/.cc-router:/home/node/.cc-router
     environment:
+      # Keeps ~/.cc-router at the mount point, also under a `user:` override.
+      - HOME=/home/node
+      # Listen on every interface inside the container, or the published port
+      # never reaches the proxy. Which host interfaces see it is decided by
+      # `ports:` above.
+      - HOST=0.0.0.0
       - PORT=3456
       - LITELLM_URL=http://litellm:4000
-      - ACCOUNTS_PATH=/app/accounts.json
+      - ACCOUNTS_PATH=/home/node/.cc-router/accounts.json
       - NODE_ENV=production
     depends_on:
       litellm:
@@ -25,26 +49,27 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3456/cc-router/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      # 127.0.0.1, not localhost: with HOST=0.0.0.0 nothing listens on ::1.
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3456/cc-router/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
       interval: 30s
       timeout: 10s
       retries: 3
       start_period: 10s
 
   litellm:
-    # Pinned by digest (snapshot of main-stable at pin time) — a moving tag can
+    # Pinned by digest (snapshot of main-stable at pin time): a moving tag can
     # silently ship a bad build. The BerriAI 1.82.7/1.82.8 releases contained
     # malware; a digest pin prevents a re-tag from re-introducing that class of
     # supply-chain risk. Update deliberately after vetting the release:
     #   crane digest ghcr.io/berriai/litellm:main-stable
     image: ghcr.io/berriai/litellm:main-stable@sha256:a1745e629abfb17d434426ff48b115f54f4f4c4a0f5af241de569e93c63c411e
     ports:
-      # Localhost only — the LiteLLM admin UI/key management must not be exposed.
+      # Localhost only: the LiteLLM admin UI/key management must not be exposed.
       - "127.0.0.1:${LITELLM_PORT:-4000}:4000"
     volumes:
       - ./litellm-config.yaml:/app/config.yaml:ro
     environment:
-      # Require an explicit master key — fail fast instead of falling back to a
+      # Require an explicit master key. Fail fast instead of falling back to a
       # published, guessable default that would gate the admin plane.
       - LITELLM_MASTER_KEY=${LITELLM_MASTER_KEY:?set LITELLM_MASTER_KEY in your .env}
     # No --detailed_debug: with forward_client_headers_to_llm_api it would write
