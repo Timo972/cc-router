@@ -25,7 +25,7 @@ function makeAccount(expiresAt: number): Account {
     lastUsed: 0,
     lastRefresh: 0,
     consecutiveErrors: 0,
-  };
+  } as Account;
 }
 
 function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {

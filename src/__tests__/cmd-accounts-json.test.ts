@@ -286,7 +286,7 @@ describe("runtime-aware account add", () => {
   });
 
   it("asks the proxy to replace an existing id when re-authenticating", async () => {
-    const fetch = vi.fn(async () => new Response(JSON.stringify({ account: { id: "openai-1" } }), { status: 200 }));
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ account: { id: "openai-1" } }), { status: 200 }));
 
     await expect(tryAddAccountToRunningProxy(record, { fetch, replace: true })).resolves.toBe(true);
 
@@ -295,7 +295,7 @@ describe("runtime-aware account add", () => {
   });
 
   it("does not ask for replacement unless the caller opts in", async () => {
-    const fetch = vi.fn(async () => new Response(JSON.stringify({ account: { id: "openai-1" } }), { status: 201 }));
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ account: { id: "openai-1" } }), { status: 201 }));
 
     await tryAddAccountToRunningProxy(record, { fetch });
 
@@ -330,7 +330,7 @@ describe("runtime-aware account add", () => {
   });
 
   it("probes the authenticated account API without mutating it", async () => {
-    const fetch = vi.fn(async () => Response.json({ accounts: [] }));
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json({ accounts: [] }));
 
     await expect(isAccountApiReachable({
       baseUrl: "http://router.local/",
