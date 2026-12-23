@@ -277,28 +277,27 @@ export async function removeCaCert(): Promise<boolean> {
 // ─── Addon script ─────────────────────────────────────────────────────────────
 
 /**
- * Write the redirect addon to ~/.cc-router/interceptor/addon.py, from the
- * shipped template (see resolveAddonSourcePath).
+ * The shipped template (see resolveAddonSourcePath) with the target URL and the
+ * secret in place of its environment lookups. The file is the only source of
+ * both: mitmdump may start without the variables (manual restarts, launchd), and
+ * an auto-start entry written by an older version sets CC_ROUTER_SECRET to the
+ * secret of that time. It is also the only place the OS service setup keeps the
+ * secret.
  */
-export function writeAddonScript(target: string, secret?: string): void {
-  if (!existsSync(ADDON_DIR)) mkdirSync(ADDON_DIR, { recursive: true, mode: 0o700 });
-
-  // Inject the target URL and (optionally) secret into the default values so
-  // the addon works even without the CC_ROUTER_TARGET / CC_ROUTER_SECRET env
-  // vars being present at runtime (manual mitmdump restarts, launchd, etc.).
-  // This file is the only place the OS service setup keeps the secret.
+function renderAddonScript(target: string, secret?: string): string {
   // JSON string literals are valid Python string literals. The replacements
   // are functions: a replacement string would expand $&, $`, $' and $$ in
   // the value.
-  let src = readFileSync(resolveAddonSourcePath(), "utf-8");
-  src = src.replace('"http://localhost:3456"', () => JSON.stringify(target));
-  if (secret) {
-    src = src.replace(
-      'os.environ.get("CC_ROUTER_SECRET", "")',
-      () => `os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`,
-    );
-  }
-  writeFileSync(ADDON_PATH, src, { encoding: "utf-8", mode: 0o600 });
+  return readFileSync(resolveAddonSourcePath(), "utf-8")
+    .replace('os.environ.get("CC_ROUTER_TARGET", "http://localhost:3456")', () => JSON.stringify(target))
+    .replace('os.environ.get("CC_ROUTER_SECRET", "")', () => JSON.stringify(secret ?? ""));
+}
+
+/** Write the redirect addon to ~/.cc-router/interceptor/addon.py. */
+export function writeAddonScript(target: string, secret?: string): void {
+  if (!existsSync(ADDON_DIR)) mkdirSync(ADDON_DIR, { recursive: true, mode: 0o700 });
+
+  writeFileSync(ADDON_PATH, renderAddonScript(target, secret), { encoding: "utf-8", mode: 0o600 });
   // `mode` only applies when the file is created; tighten one an older version
   // left world-readable. A no-op for the permission bits on Windows.
   try { chmodSync(ADDON_PATH, 0o600); } catch { /* best effort */ }
@@ -584,6 +583,23 @@ export function isInterceptorServiceInstalled(): boolean {
   }
 }
 
+/**
+ * True when the installed auto-start entry still carries the proxy secret, as
+ * versions up to 0.13.1 wrote it. installInterceptorService replaces it.
+ */
+export function interceptorServiceHoldsSecret(): boolean {
+  try {
+    const definition = {
+      macos: () => readFileSync(LAUNCHD_PLIST, "utf-8"),
+      linux: () => readFileSync(SYSTEMD_SERVICE, "utf-8"),
+      windows: () => queryInterceptorRunValue(),
+    }[detectPlatform()]();
+    return definition.includes("CC_ROUTER_SECRET");
+  } catch {
+    return false; // not installed
+  }
+}
+
 // ─── macOS LaunchAgent ──────────────────────────────────────────────────────
 
 async function installInterceptorMacOS(mitmdumpPath: string, target: string): Promise<boolean> {
@@ -692,9 +708,17 @@ async function uninstallInterceptorWindows(): Promise<void> {
   } catch { /* not installed */ }
 }
 
+/** `reg query` output for the Run value; throws when there is none. */
+function queryInterceptorRunValue(): string {
+  return execFileSync(windowsSystemTool("reg.exe"), ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME], {
+    encoding: "utf-8",
+    stdio: ["ignore", "pipe", "ignore"], // reg prints an error for a missing value
+  });
+}
+
 function isInterceptorWindowsServiceInstalled(): boolean {
   try {
-    execFileSync(windowsSystemTool("reg.exe"), ["query", WINDOWS_REG_KEY, "/v", WINDOWS_REG_NAME]);
+    queryInterceptorRunValue();
     return true;
   } catch {
     return false;

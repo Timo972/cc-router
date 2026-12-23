@@ -21,6 +21,7 @@ import {
   installInterceptorService,
   uninstallInterceptorService,
   isInterceptorServiceInstalled,
+  interceptorServiceHoldsSecret,
   removeCaCert,
   caTrustPrivilegeNote,
   manualCaInstallCommand,
@@ -395,6 +396,10 @@ export function registerClient(program: Command): void {
         } else {
           console.log(`    ${chalk.gray("○ Auto-start on boot: disabled")}`);
         }
+        if (interceptorServiceHoldsSecret()) {
+          console.log(chalk.yellow("    ⚠  The auto-start entry is from an older version and contains the proxy secret."));
+          console.log(chalk.gray("    Rewrite it with: cc-router client start-desktop"));
+        }
         // Check Network Extension on macOS
         if (isMacos()) {
           const extStatus = await getNetworkExtensionStatus();
@@ -467,6 +472,15 @@ export function registerClient(program: Command): void {
       const processName = getProcessName();
       console.log(chalk.cyan(`\nStarting mitmproxy interceptor for "${processName}"...`));
       console.log(chalk.gray(`  Redirecting api.anthropic.com/v1/messages → ${target}`));
+
+      // Before starting: installInterceptorService stops the interceptor that
+      // the PID file names.
+      if (interceptorServiceHoldsSecret()) {
+        await installInterceptorService(target, secret);
+        console.log(interceptorServiceHoldsSecret()
+          ? chalk.yellow("⚠ The auto-start entry still contains the proxy secret. Remove it with: cc-router client stop-desktop")
+          : chalk.green("✓ Auto-start entry rewritten without the proxy secret"));
+      }
 
       try {
         await startInterceptor(target, secret);

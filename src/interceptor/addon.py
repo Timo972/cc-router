@@ -28,6 +28,11 @@ from urllib.parse import urlparse
 
 from mitmproxy import http
 
+# writeAddonScript (mitmproxy-manager.ts) replaces both os.environ.get(...) calls
+# below with the configured values. The environment only counts when this
+# template runs as is: auto-start entries written by older versions still set
+# CC_ROUTER_SECRET, and that value must not win over a changed secret.
+
 # strip(): older Windows Run values (`set VAR=value && ...`) stored a trailing
 # space, and urlparse(...).port raises ValueError on it in Python 3.12+.
 _target_raw = os.environ.get("CC_ROUTER_TARGET", "http://localhost:3456").strip()

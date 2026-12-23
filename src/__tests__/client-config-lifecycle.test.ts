@@ -10,6 +10,7 @@ const TEST_STATE = vi.hoisted(() => {
     confirms: [] as boolean[],
     onCheckMitmproxyInstalled: undefined as (() => void) | undefined,
     onInstallInterceptorService: undefined as (() => void) | undefined,
+    serviceHoldsSecret: false,
   };
 });
 
@@ -76,7 +77,8 @@ vi.mock("../interceptor/mitmproxy-manager.js", () => ({
     return true;
   }),
   uninstallInterceptorService: vi.fn(async () => undefined),
-  isInterceptorServiceInstalled: vi.fn(() => false),
+  isInterceptorServiceInstalled: vi.fn(() => TEST_STATE.serviceHoldsSecret),
+  interceptorServiceHoldsSecret: vi.fn(() => TEST_STATE.serviceHoldsSecret),
   caTrustPrivilegeNote: vi.fn(() => "asks for your admin password"),
   manualCaInstallCommand: vi.fn(() => []),
 }));
@@ -85,6 +87,7 @@ import * as fs from "node:fs";
 import { Command } from "commander";
 import { registerClient } from "../cli/cmd-client.js";
 import { runSetupWizard } from "../cli/cmd-setup.js";
+import { installInterceptorService, startInterceptor } from "../interceptor/mitmproxy-manager.js";
 import { writeClaudeSettings } from "../utils/claude-config.js";
 
 const settingsPath = path.join(TEST_STATE.dir, "settings.json");
@@ -123,6 +126,7 @@ beforeEach(() => {
   TEST_STATE.confirms.length = 0;
   TEST_STATE.onCheckMitmproxyInstalled = undefined;
   TEST_STATE.onInstallInterceptorService = undefined;
+  TEST_STATE.serviceHoldsSecret = false;
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
     status: "ok",
     accounts: [{ id: "one" }],
@@ -255,5 +259,38 @@ describe("client config lifecycle", () => {
       desktopAutoStart: true,
       futureClientSetting: "keep",
     });
+  });
+
+  it("points out and rewrites an auto-start entry that still holds the proxy secret", async () => {
+    seedClaudeSettings();
+    fs.writeFileSync(configPath, JSON.stringify({
+      ...readJson(configPath),
+      client: { remoteUrl: "https://router.example", remoteSecret: "secret", desktopEnabled: true, desktopAutoStart: true },
+    }));
+    TEST_STATE.serviceHoldsSecret = true;
+    TEST_STATE.onInstallInterceptorService = () => { TEST_STATE.serviceHoldsSecret = false; };
+    vi.mocked(installInterceptorService).mockClear();
+    vi.mocked(startInterceptor).mockClear();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const output = () => log.mock.calls.splice(0).flat().join("\n");
+    try {
+      await runClient("status");
+      expect(output()).toMatch(/contains the proxy secret[^]*start-desktop/);
+      expect(installInterceptorService).not.toHaveBeenCalled();
+
+      await runClient("start-desktop");
+      expect(installInterceptorService).toHaveBeenCalledExactlyOnceWith("https://router.example", "secret");
+      // Installing stops the interceptor of the PID file, so it must not come after the start.
+      expect(vi.mocked(installInterceptorService).mock.invocationCallOrder[0])
+        .toBeLessThan(vi.mocked(startInterceptor).mock.invocationCallOrder[0]!);
+      expect(output()).toContain("rewritten without the proxy secret");
+
+      await runClient("status");
+      expect(output()).not.toContain("contains the proxy secret");
+      await runClient("start-desktop");
+      expect(installInterceptorService).toHaveBeenCalledOnce();
+    } finally {
+      log.mockRestore();
+    }
   });
 });

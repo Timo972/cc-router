@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, st
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Platform } from "../utils/platform.js";
 import { windowsSystemTool } from "../utils/windows-tools.js";
 
@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   platform: "linux" as Platform,
   calls: [] as Array<{ cmd: string; args: string[] }>,
   respond: (_cmd: string, _args: string[]): { stdout: string; stderr: string } | Error => ({ stdout: "", stderr: "" }),
+  /** What the synchronous `reg query` prints. */
+  query: (): string => "",
 }));
 
 vi.mock("../utils/platform.js", () => ({
@@ -34,7 +36,7 @@ vi.mock("child_process", async importOriginal => {
   };
   const execFileSync = (cmd: string, args: string[]) => {
     state.calls.push({ cmd, args });
-    return "";
+    return state.query();
   };
   const spawn = () => { throw new Error("spawn is not expected in these tests"); };
   return { ...actual, default: { ...actual, execFile, execFileSync, spawn }, execFile, execFileSync, spawn };
@@ -70,6 +72,7 @@ afterAll(() => {
 beforeEach(() => {
   state.calls = [];
   state.respond = () => ({ stdout: "", stderr: "" });
+  state.query = () => "";
   rmSync(join(home, ".cc-router"), { recursive: true, force: true });
 });
 
@@ -86,8 +89,8 @@ describe("writeAddonScript", () => {
   it("writes the shipped addon.py with the target and secret embedded", () => {
     manager.writeAddonScript("http://localhost:4567", "s3cret");
     const expected = readFileSync(shippedAddon, "utf-8")
-      .replace('"http://localhost:3456"', '"http://localhost:4567"')
-      .replace('os.environ.get("CC_ROUTER_SECRET", "")', 'os.environ.get("CC_ROUTER_SECRET", "s3cret")');
+      .replace('os.environ.get("CC_ROUTER_TARGET", "http://localhost:3456")', '"http://localhost:4567"')
+      .replace('os.environ.get("CC_ROUTER_SECRET", "")', '"s3cret"');
     expect(readFileSync(addonPath(), "utf-8")).toBe(expected);
   });
 
@@ -97,13 +100,13 @@ describe("writeAddonScript", () => {
     const target = "http://localhost:4567/$&$'";
     manager.writeAddonScript(target, secret);
     const written = readFileSync(addonPath(), "utf-8");
-    expect(written).toContain(`os.environ.get("CC_ROUTER_TARGET", ${JSON.stringify(target)})`);
-    expect(written).toContain(`os.environ.get("CC_ROUTER_SECRET", ${JSON.stringify(secret)})`);
+    expect(written).toContain(`_target_raw = ${JSON.stringify(target)}.strip()\n`);
+    expect(written).toContain(`_secret = ${JSON.stringify(secret)}.strip()\n`);
     // Only the two values changed: the rest of the template is untouched.
     expect(written.length).toBe(
       readFileSync(shippedAddon, "utf-8").length
-        + JSON.stringify(target).length - '"http://localhost:3456"'.length
-        + JSON.stringify(secret).length - '""'.length,
+        + JSON.stringify(target).length - 'os.environ.get("CC_ROUTER_TARGET", "http://localhost:3456")'.length
+        + JSON.stringify(secret).length - 'os.environ.get("CC_ROUTER_SECRET", "")'.length,
     );
   });
 
@@ -217,6 +220,41 @@ describe("installInterceptorService", () => {
       [REG, "query"],
       [REG, "delete"],
     ]);
+  });
+});
+
+describe("interceptorServiceHoldsSecret", () => {
+  const plist = () => join(home, "Library", "LaunchAgents", "com.cc-router.interceptor.plist");
+  const unit = () => join(home, ".config", "systemd", "user", "cc-router-interceptor.service");
+
+  afterEach(() => {
+    for (const file of [plist(), unit()]) rmSync(file, { force: true });
+  });
+
+  it.each([
+    ["macos", plist, "<key>CC_ROUTER_SECRET</key>\n<string>old-secret</string>\n"],
+    ["linux", unit, "Environment=CC_ROUTER_SECRET=old-secret\n"],
+  ] as const)("%s: finds the entry an older version wrote, and reinstalling removes the secret", async (platform, file, definition) => {
+    state.platform = platform;
+    rmSync(file(), { force: true });
+    expect(manager.interceptorServiceHoldsSecret()).toBe(false);
+    mkdirSync(dirname(file()), { recursive: true });
+    writeFileSync(file(), definition);
+    expect(manager.interceptorServiceHoldsSecret()).toBe(true);
+    await manager.installInterceptorService("http://localhost:3456", "new-secret");
+    expect(manager.interceptorServiceHoldsSecret()).toBe(false);
+    expect(readFileSync(file(), "utf-8")).not.toMatch(/old-secret|new-secret/);
+  });
+
+  it("Windows: reads the Run value with reg.exe", () => {
+    state.platform = "windows";
+    state.query = () => '    CC-Router-Interceptor    REG_SZ    cmd /c "set CC_ROUTER_TARGET=http://localhost:3456 && set CC_ROUTER_SECRET=old && ...';
+    expect(manager.interceptorServiceHoldsSecret()).toBe(true);
+    state.query = () => '    CC-Router-Interceptor    REG_SZ    cmd /c "set CC_ROUTER_TARGET=http://localhost:3456&& ...';
+    expect(manager.interceptorServiceHoldsSecret()).toBe(false);
+    state.query = () => { throw new Error("exit 1"); }; // no such value
+    expect(manager.interceptorServiceHoldsSecret()).toBe(false);
+    expect(state.calls.map(call => [call.cmd, call.args[0]])).toEqual([[REG, "query"], [REG, "query"], [REG, "query"]]);
   });
 });
 
@@ -530,5 +568,14 @@ print(json.dumps({"scheme": r.scheme, "host": r.host, "port": r.port, "headers":
     manager.writeAddonScript("http://127.0.0.1:4567", secret);
     const result = runAddon(addonPath(), {});
     expect(result.headers).toEqual({ host: "127.0.0.1:4567", "x-api-key": secret });
+  });
+
+  it("does not let the secret of an old auto-start entry win over the configured one", () => {
+    const stale = { CC_ROUTER_TARGET: "http://localhost:9999 ", CC_ROUTER_SECRET: "old-secret " };
+    manager.writeAddonScript("http://127.0.0.1:4567", "new-secret");
+    expect(runAddon(addonPath(), stale).headers).toEqual({ host: "127.0.0.1:4567", "x-api-key": "new-secret" });
+    // The secret was removed: nothing to authenticate with any more.
+    manager.writeAddonScript("http://127.0.0.1:4567");
+    expect(runAddon(addonPath(), stale).headers).toEqual({ host: "127.0.0.1:4567" });
   });
 });
