@@ -2,8 +2,9 @@
  * Import direction deliberately excludes config/manager and runtime. */
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { renameWithRetry, UsageStore } from "./store.js";
+import { UsageStore } from "./store.js";
 import { boundedString, object, usageProvider, type UsageProvider } from "./types.js";
+import { renameWithRetry } from "../utils/rename-with-retry.js";
 
 export interface AccountAlias { id: string; provider?: UsageProvider }
 interface Transition {

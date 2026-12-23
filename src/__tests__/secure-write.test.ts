@@ -76,11 +76,11 @@ describe("writeFileSecureSync", () => {
     }
   });
 
-  it.each(["EPERM", "EBUSY", "EACCES"])("retries a rename that fails with %s for a moment", code => {
+  it.each(["EPERM", "EBUSY", "EACCES"])("retries a Windows rename that fails with %s for a moment", code => {
     const delays: number[] = [];
     const { fs: flaky, attempts } = fsWithRename(attempt => (attempt < 2 ? code : undefined));
 
-    writeFileSecureSync(target, "new", { fs: flaky, sleep: ms => delays.push(ms) });
+    writeFileSecureSync(target, "new", { fs: flaky, sleep: ms => delays.push(ms), platform: "win32" });
 
     expect(readFileSync(target, "utf-8")).toBe("new");
     expect(attempts()).toBe(3);
@@ -127,10 +127,21 @@ describe("writeFileSecureSync", () => {
     expect(delays.reduce((sum, ms) => sum + ms, 0)).toBeLessThanOrEqual(200);
   });
 
+  it.each(["EPERM", "EACCES"])("fails at once with %s elsewhere, where it is about permissions", code => {
+    const { fs: denied, attempts } = fsWithRename(() => code);
+
+    expect(() => writeFileSecureSync(target, "new", { fs: denied, sleep: () => { throw new Error("slept"); }, platform: "linux" }))
+      .toThrow(code);
+
+    expect(attempts()).toBe(1);
+    expect(readFileSync(target, "utf-8")).toBe("old");
+    expect(leftovers()).toEqual([]);
+  });
+
   it("gives up on a rename that keeps failing with EPERM, keeps the old file and removes its temp file", () => {
     const { fs: locked, attempts } = fsWithRename(() => "EPERM");
 
-    expect(() => writeFileSecureSync(target, "new", { fs: locked, sleep: () => {} })).toThrow(/EPERM/);
+    expect(() => writeFileSecureSync(target, "new", { fs: locked, sleep: () => {}, platform: "win32" })).toThrow(/EPERM/);
 
     expect(attempts()).toBeGreaterThan(1);
     expect(readFileSync(target, "utf-8")).toBe("old");

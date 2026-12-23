@@ -47,9 +47,9 @@ it("pending metadata publication failure never mutates credentials or aliases", 
   expect(() => withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, persist))).toThrow("pending fs failure");
   expect(persist).not.toHaveBeenCalled(); expect(store.snapshot().accounts[0]?.alias).toBe("old"); expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(before);
 });
-it("retries a transition rename that a scan of the new file blocks for a moment (Windows EPERM)", () => {
+it("retries a transition rename that a scan of the new file blocks for a moment", () => {
   const { file, usage, store } = fixture(); const fail = vi.fn(); closers.push(registerUsageWriter(usage, store, fail));
-  const blocked = () => { throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); };
+  const blocked = () => { throw Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" }); };
   vi.mocked(renameSync).mockClear().mockImplementationOnce(blocked).mockImplementationOnce(blocked);
   withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, () => writeFileSync(file, JSON.stringify(after))));
   expect(vi.mocked(renameSync)).toHaveBeenCalledTimes(3); expect(fail).not.toHaveBeenCalled();

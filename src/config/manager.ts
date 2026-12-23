@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, copyFil
 import { randomBytes } from "crypto";
 import { CONFIG_DIR, ACCOUNTS_PATH, CONFIG_PATH } from "./paths.js";
 import { ConfigFileError } from "./config-file-error.js";
+import { renameWithRetry } from "../utils/rename-with-retry.js";
 import type { Account, AccountRecord } from "../proxy/types.js";
 import { DEFAULT_RATE_LIMITS, ACCOUNT_USER_DEFAULTS, clampPercent, withInheritedSettings } from "../proxy/types.js";
 import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
@@ -39,31 +40,16 @@ export interface SecureWriteFs {
 export interface SecureWriteOptions {
   fs?: SecureWriteFs;
   sleep?: (ms: number) => void;
-  /** Picks the retry schedule; tests set it. */
+  /** Picks which rename errors are retried and for how long; tests set it. */
   platform?: NodeJS.Platform;
 }
 
-/**
- * Waits between rename attempts. Windows refuses to replace a file while an
- * editor, indexer or antivirus scanner has it open, and Defender or the
- * search indexer often hold it for longer than a moment, so Windows retries
- * for about 1.6 s in all. The sleep blocks the process, so elsewhere the
- * schedule stays at 150 ms: there these errors do not clear by waiting, and
- * an EBUSY (a bind-mounted file) is written in place right after.
- */
-const WINDOWS_RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80, 160, 320, 500, 500];
-const RENAME_RETRY_DELAYS_MS = [10, 20, 40, 80];
-const RENAME_RETRY_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
 /**
  * Rename failures that mean the target can only be written in place. A
  * Docker single-file bind mount pins the target's inode, so a rename onto it
  * fails with EBUSY (or EXDEV) every time.
  */
 const IN_PLACE_WRITE_CODES = new Set(["EBUSY", "EXDEV"]);
-
-function sleepSync(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
-}
 
 function errnoCode(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | undefined)?.code;
@@ -94,10 +80,6 @@ export function writeFileSecureSync(path: string, data: string, options: SecureW
   const io: SecureWriteFs = options.fs ?? {
     writeFileSync, chmodSync, openSync, fsyncSync, closeSync, renameSync, unlinkSync, ftruncateSync,
   };
-  const sleep = options.sleep ?? sleepSync;
-  const delays = (options.platform ?? process.platform) === "win32"
-    ? WINDOWS_RENAME_RETRY_DELAYS_MS
-    : RENAME_RETRY_DELAYS_MS;
   const target = resolveSymlink(path);
   const tmp = `${target}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
   try {
@@ -105,32 +87,13 @@ export function writeFileSecureSync(path: string, data: string, options: SecureW
     try { io.chmodSync(tmp, SECRET_FILE_MODE); } catch { /* best effort */ }
     const fd = io.openSync(tmp, "r");
     try { fsyncFileBestEffort(fd, io.fsyncSync); } finally { io.closeSync(fd); }
-    renameWithRetry(io, tmp, target, sleep, delays);
+    renameWithRetry(tmp, target, { rename: io.renameSync, sleep: options.sleep, platform: options.platform });
   } catch (error) {
     try { io.unlinkSync(tmp); } catch { /* never created, or already gone */ }
     if (!IN_PLACE_WRITE_CODES.has(errnoCode(error) ?? "")) throw error;
     writeInPlace(io, target, data);
   }
   try { io.chmodSync(target, SECRET_FILE_MODE); } catch { /* best effort */ }
-}
-
-function renameWithRetry(
-  io: SecureWriteFs,
-  from: string,
-  to: string,
-  sleep: (ms: number) => void,
-  delays: readonly number[],
-): void {
-  for (let attempt = 0; ; attempt++) {
-    try {
-      io.renameSync(from, to);
-      return;
-    } catch (error) {
-      const delay = delays[attempt];
-      if (delay === undefined || !RENAME_RETRY_CODES.has(errnoCode(error) ?? "")) throw error;
-      sleep(delay);
-    }
-  }
 }
 
 /** Not atomic, so only the last resort: the backup of accounts.json covers a torn write. */

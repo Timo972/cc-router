@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { addTokens, boundedString, object, TOKEN_KEYS, utcTimestamp, usageProvider, validateAccount, validateObservation, validateRates, validateTokens, zeroTokens } from "./types.js";
 import type { Subscription, UsageAccount, UsageAggregate, UsageDelta, UsageObservation, UsageProvider, UsageSnapshot, UsageGap } from "./types.js";
 import { endSubscription, setSubscription, validateSubscriptions } from "./subscriptions.js";
+import { renameWithRetry } from "../utils/rename-with-retry.js";
 
 const MAX_RECORD_BYTES = 64 * 1024;
 /** How long a compacted attempt keeps its deduplication tombstone. Revisions come only from the
@@ -91,20 +92,6 @@ function syncDirectory(directory: string): void {
 function createFile(path: string, content: string): void {
   const fd = fs.openSync(path, "wx", 0o600);
   try { fs.writeFileSync(fd, content); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-}
-/** Windows: an antivirus or indexer scanning a just-written file makes renaming it fail with
- * EPERM, EBUSY or EACCES for a moment. Retry for about 1.6 s in all before failing the write. */
-const RENAME_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800];
-const RENAME_RETRY_CODES = new Set(["EPERM", "EBUSY", "EACCES"]);
-export function renameWithRetry(from: string, to: string): void {
-  for (let attempt = 0; ; attempt++) {
-    try { fs.renameSync(from, to); return; }
-    catch (error) {
-      const delay = RENAME_RETRY_DELAYS_MS[attempt];
-      if (delay === undefined || !RENAME_RETRY_CODES.has((error as NodeJS.ErrnoException).code ?? "")) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
-    }
-  }
 }
 function atomicWrite(directory: string, name: string, value: unknown): void {
   const temp = join(directory, `.${name}.${randomUUID()}.tmp`);

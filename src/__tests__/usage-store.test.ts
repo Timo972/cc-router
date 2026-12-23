@@ -124,11 +124,11 @@ it("keeps old generation authoritative when manifest publication fails", () => {
   expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe(old);
   expect(UsageStore.read(dir).deltas).toHaveLength(1); expect(store.snapshot().health.status).toBe("degraded");
 });
-it("retries a publication rename that a scan of the new file blocks for a moment (Windows EPERM)", () => {
+it("retries a publication rename that a scan of the new file blocks for a moment", () => {
   const dir = directory(); const store = open(dir); store.observe(observation(store, { complete: true }));
   const original = fs.renameSync; let blocked = 0;
   const mock = vi.spyOn(fs, "renameSync").mockImplementation((a, b) => {
-    if (String(b).endsWith("manifest.json") && blocked < 2) { blocked++; throw Object.assign(new Error("EPERM: operation not permitted, rename"), { code: "EPERM" }); }
+    if (String(b).endsWith("manifest.json") && blocked < 2) { blocked++; throw Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" }); }
     return original(a, b);
   });
   try { store.compact(); } finally { mock.mockRestore(); }
