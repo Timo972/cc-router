@@ -88,7 +88,8 @@ it.each([
 
     for (const headers of [credentials, { ...credentials, origin: "https://evil.example" }]) {
       const denied = await fetch(url, { method: "POST", headers });
-      expect(denied.status).toBe(401);
+      // 401 from the route, or 403 when a guard in front of it refuses the Origin.
+      expect([401, 403]).toContain(denied.status);
     }
     expect(proxy.child.exitCode).toBeNull();
 
