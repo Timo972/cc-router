@@ -243,6 +243,30 @@ export interface AccountRoutingMetrics {
 
 type RoutingMetricsResolver = (accountId: string) => AccountRoutingMetrics;
 
+/**
+ * An Anthropic account's live routing state for the health and accounts views.
+ *
+ * `coolingDown` (published as `busy`) covers the global scope only, as it
+ * already does for OpenAI accounts: a requested-model cooldown can last days
+ * while the account still serves every other model, so it must not make the
+ * whole account look unavailable. It stays visible in `modelCooldowns`.
+ */
+export function anthropicRoutingMetrics(
+  pool: TokenPool,
+  accountId: string,
+  activeSessions: number,
+): AccountRoutingMetrics {
+  const cooldowns = pool.getCooldownSummary(accountId);
+  return {
+    inFlightRequests: pool.getInFlight(accountId),
+    activeSessions,
+    coolingDown: cooldowns.globalUntilMs > 0,
+    cooldownUntilMs: pool.getEarliestCooldownUntil(accountId),
+    globalCooldownUntilMs: cooldowns.globalUntilMs,
+    modelCooldowns: cooldowns.modelCooldowns,
+  };
+}
+
 const zeroRoutingMetrics: RoutingMetricsResolver = () => ({
   inFlightRequests: 0,
   activeSessions: 0,
@@ -696,17 +720,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   const sessionRouter = new SessionRouter(pool);
   const createRoutingMetricsResolver = (): RoutingMetricsResolver => {
     const activeSessionCounts = sessionRouter.getActiveSessionCountsSnapshot();
-    return accountId => {
-      const cooldowns = pool.getCooldownSummary(accountId);
-      return {
-        inFlightRequests: pool.getInFlight(accountId),
-        activeSessions: activeSessionCounts.get(accountId) ?? 0,
-        coolingDown: pool.isCoolingDown(accountId),
-        cooldownUntilMs: pool.getEarliestCooldownUntil(accountId),
-        globalCooldownUntilMs: cooldowns.globalUntilMs,
-        modelCooldowns: cooldowns.modelCooldowns,
-      };
-    };
+    return accountId => anthropicRoutingMetrics(pool, accountId, activeSessionCounts.get(accountId) ?? 0);
   };
   const openAIPool = new OpenAITokenPool(openAIAccounts);
   const openAIRouter = new SessionRouter<OpenAIAccount>(openAIPool);

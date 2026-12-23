@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import { join } from "path";
 import {
+  anthropicRoutingMetrics,
   applyRateLimitHeaders,
   createHealthAccountViews,
   createOpenAIPersister,
@@ -132,6 +133,25 @@ describe("createHealthAccountViews", () => {
       activeSessions: 0,
     });
     expect(JSON.stringify(views)).not.toContain("session-a");
+  });
+
+  it("reports an Anthropic account as busy for a global cooldown, not for a requested-model one", () => {
+    const view = (cool: (pool: TokenPool, account: Account) => void) => {
+      const account = makeAnthropicAccount();
+      const pool = new TokenPool([account]);
+      cool(pool, account);
+      return createHealthAccountViews([account], [], id => anthropicRoutingMetrics(pool, id, 0))[0]!;
+    };
+
+    // A spent weekly Opus limit cools only Opus; every other model still routes.
+    const model = view((pool, account) => { pool.setModelCooldownForAccount(account, "opus", 60_000); });
+    expect(model).toMatchObject({ busy: false, globalCooldownUntilMs: 0 });
+    expect(model.modelCooldowns).toEqual([{ modelFamily: "opus", untilMs: expect.any(Number) }]);
+    expect(model.cooldownUntilMs).toBeGreaterThan(Date.now());
+
+    const global = view((pool, account) => { pool.setGlobalCooldownForAccount(account, 60_000); });
+    expect(global.busy).toBe(true);
+    expect(global.globalCooldownUntilMs).toBeGreaterThan(Date.now());
   });
 
   it("does not count disabled Anthropic accounts as healthy", () => {

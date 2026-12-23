@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getCurrentVersion } from "../utils/self-update.js";
 import { accountCooldownUntilMs } from "../ui/Dashboard.js";
+import { anthropicRoutingMetrics, createHealthAccountViews } from "../proxy/server.js";
+import { TokenPool } from "../proxy/token-pool.js";
+import type { Account } from "../proxy/types.js";
 import { renderDashboard } from "./helpers/dashboard-harness.js";
 
 vi.mock("../utils/cli-routing.js", () => ({
@@ -21,8 +24,6 @@ function claudeAccount(id: string, extra: Record<string, unknown> = {}) {
     id,
     provider: "anthropic_subscription",
     healthy: true,
-    // The router reports `busy` for a cooling account, but the dashboard must
-    // not depend on it: older daemons and Codex bucket cooldowns leave it false.
     busy: false,
     inFlightRequests: 0,
     activeSessions: 0,
@@ -59,6 +60,32 @@ function claudeAccount(id: string, extra: Record<string, unknown> = {}) {
     },
     ...extra,
   };
+}
+
+/** The health view the router really sends for a Claude account whose pool
+ *  state `cool` sets up, `busy` included. */
+function servedClaudeAccount(id: string, fiveHourReset: number, cool: (pool: TokenPool, account: Account) => void) {
+  const account: Account = {
+    id,
+    tokens: { accessToken: "a", refreshToken: "r", expiresAt: Date.now() + 3_600_000, scopes: ["user:inference"] },
+    healthy: true,
+    busy: false,
+    requestCount: 0,
+    errorCount: 0,
+    lastUsed: 0,
+    lastRefresh: 0,
+    consecutiveErrors: 0,
+    rateLimits: {
+      status: "allowed", fiveHourUtil: 0.1, fiveHourReset, sevenDayUtil: 0.1, sevenDayReset: 0,
+      claim: "", plan: "Max 5x", requestsLimit: 0, lastUpdated: 1,
+    },
+    enabled: true,
+    sessionLimitPercent: 100,
+    weeklyLimitPercent: 100,
+  };
+  const pool = new TokenPool([account]);
+  cool(pool, account);
+  return createHealthAccountViews([account], [], accountId => anthropicRoutingMetrics(pool, accountId, 0))[0]!;
 }
 
 function chatgptAccount(id: string, codexRateLimits: Record<string, unknown>) {
@@ -137,10 +164,10 @@ describe("accountCooldownUntilMs", () => {
 
 describe("dashboard cooldown and capacity rows", () => {
   it("marks a cooling account with a yellow dot and the cooldown countdown", async () => {
-    const payload = health([
-      claudeAccount("cooling-1", { globalCooldownUntilMs: Date.now() + 20 * MINUTE }),
-      claudeAccount("fine-2"),
-    ]);
+    const cooling1 = servedClaudeAccount("cooling-1", 0, (pool, account) => {
+      pool.setGlobalCooldownForAccount(account, 20 * MINUTE);
+    });
+    const payload = health([cooling1, claudeAccount("fine-2")]);
     const dash = renderDashboard(payload, {}, { rows: 60, columns: 220 });
     try {
       await dash.waitUntil(() => expect(dash.lastFrame()).toContain("fine-2"));
@@ -155,12 +182,11 @@ describe("dashboard cooldown and capacity rows", () => {
     // A spent weekly Opus limit cools only Opus, often for days; the account
     // still serves Sonnet, so its row must not read as waiting for that.
     const fiveHourReset = Math.floor(Date.now() / 1000) + 2 * 3_600;
-    const payload = health([
-      claudeAccount("model-cool", {
-        modelCooldowns: [{ modelFamily: "opus", untilMs: Date.now() + 3 * 86_400_000 + 4 * 3_600_000 }],
-        rateLimits: { ...claudeAccount("x").rateLimits, fiveHourReset },
-      }),
-    ]);
+    const served = servedClaudeAccount("model-cool", fiveHourReset, (pool, account) => {
+      pool.setModelCooldownForAccount(account, "opus", 3 * 86_400_000 + 4 * 3_600_000);
+    });
+    expect(served.modelCooldowns).toHaveLength(1);
+    const payload = health([served]);
     const dash = renderDashboard(payload, {}, { rows: 60, columns: 220 });
     try {
       await dash.waitUntil(() => expect(dash.lastFrame()).toContain("model-cool"));
