@@ -1,9 +1,9 @@
 import { fork, type ChildProcess } from "node:child_process";
 import { createServer, request as httpRequest, type IncomingHttpHeaders, type OutgoingHttpHeaders, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { once } from "node:events";
 import { afterEach, expect, it } from "vitest";
@@ -22,7 +22,11 @@ afterEach(async () => {
   for (const dispose of cleanup.splice(0).reverse()) await dispose();
 });
 
-async function startFixture(config: Record<string, unknown>, extraEnv: Record<string, string> = {}): Promise<number> {
+async function startFixture(
+  config: Record<string, unknown>,
+  extraEnv: Record<string, string> = {},
+  prepareHome: (home: string) => void = () => {},
+): Promise<number> {
   const home = mkdtempSync(join(tmpdir(), "cc-router-guard-"));
   mkdirSync(join(home, ".cc-router"));
   const accountsPath = join(home, ".cc-router", "accounts.json");
@@ -33,6 +37,7 @@ async function startFixture(config: Record<string, unknown>, extraEnv: Record<st
     expiresAt: Date.now() + 86_400_000, scopes: ["user:profile", "user:inference"],
   }]));
   writeFileSync(configPath, JSON.stringify(config));
+  prepareHome(home);
   const child: ChildProcess = fork(fileURLToPath(new URL("./fixtures/account-info-server.ts", import.meta.url)), [], {
     execArgv: ["--import", "tsx"],
     env: {
@@ -78,6 +83,7 @@ async function startUpstream(): Promise<{ url: string; requests: UpstreamRequest
     req.on("end", () => {
       requests.push({ method: req.method ?? "", path: req.url ?? "", headers: req.headers, body: Buffer.concat(chunks) });
       res.setHeader("content-type", "application/json");
+      res.setHeader("access-control-allow-origin", "*");
       res.end(JSON.stringify({ upstream: true, path: req.url }));
     });
   });
@@ -111,7 +117,7 @@ function send(
   path: string,
   headers: OutgoingHttpHeaders,
   method = "GET",
-): Promise<{ status: number; body: any }> {
+): Promise<{ status: number; headers: IncomingHttpHeaders; body: any }> {
   return new Promise((resolve, reject) => {
     const req = httpRequest({ host: "127.0.0.1", port, path, method, headers, setHost: false }, res => {
       let raw = "";
@@ -120,7 +126,7 @@ function send(
       res.on("end", () => {
         let body: unknown = raw;
         try { body = raw ? JSON.parse(raw) : undefined; } catch { /* keep text */ }
-        resolve({ status: res.statusCode ?? 0, body });
+        resolve({ status: res.statusCode ?? 0, headers: res.headers, body });
       });
     });
     req.on("error", reject);
@@ -173,7 +179,7 @@ it("server mode skips the Host check, keeps the cross-site check, and never forw
 
   // Catch-all: forwarded to LiteLLM without the proxy secret.
   const viaBearer = await send(port, "/ui/some-page", { host: `localhost:${port}`, ...bearer });
-  expect(viaBearer).toEqual({ status: 200, body: { upstream: true, path: "/ui/some-page" } });
+  expect(viaBearer).toMatchObject({ status: 200, body: { upstream: true, path: "/ui/some-page" } });
   const viaApiKey = await send(port, "/key/info", {
     host: `localhost:${port}`, "x-api-key": secret, authorization: "Basic dXNlcjpwYXNz",
   });
@@ -219,4 +225,51 @@ it("never forwards the secret of a request sent with Expect: 100-continue", asyn
     }
   }
   expect(upstream.requests).toHaveLength(4);
+}, 30_000);
+
+it("local mode runs no inference for a web page on another site", async () => {
+  const upstream = await startUpstream();
+  let addon = "";
+  const port = await startFixture(
+    { client: { remoteUrl: "http://localhost:4567", desktopEnabled: true } },
+    { LITELLM_URL: upstream.url },
+    home => {
+      addon = join(home, ".cc-router", "interceptor", "addon.py");
+      mkdirSync(dirname(addon));
+      writeFileSync(addon, "# written by 0.13.1\n");
+    },
+  );
+  const local = { host: `localhost:${port}` };
+  const page = { ...local, origin: "https://attacker.example", "sec-fetch-site": "cross-site" };
+
+  const preflight = await send(port, "/v1/messages", {
+    ...page, "access-control-request-method": "POST", "access-control-request-headers": "content-type,x-cc-router-interceptor",
+  }, "OPTIONS");
+  expect(preflight.status).toBe(403);
+  expect(preflight.headers["access-control-allow-origin"]).toBeUndefined();
+  for (const path of ["/v1/messages", "/v1/messages/count_tokens", "/V1/files"]) {
+    const refused = await send(port, path, page, "POST");
+    expect(refused.status, path).toBe(403);
+    expect(refused.headers["access-control-allow-origin"], path).toBeUndefined();
+  }
+  expect(upstream.requests).toHaveLength(0);
+
+  // Claude Code, the SDKs and curl send no Origin.
+  expect((await send(port, "/v1/files", { ...local, "sec-fetch-mode": "cors" })).status).toBe(200);
+  expect(upstream.requests.at(-1)!.headers.authorization).toBe("Bearer fixture-access-secret");
+
+  // Claude Desktop through the interceptor: the addon marks what it redirects.
+  // One that an older version installed is brought up to date on startup.
+  expect(readFileSync(addon, "utf-8")).toContain("x-cc-router-interceptor");
+  // The upstream sees the request as Desktop sent it, without the mark.
+  const desktop = await send(port, "/v1/files", {
+    ...local, origin: "https://claude.ai", "sec-fetch-site": "cross-site", "x-cc-router-interceptor": "1",
+  });
+  expect(desktop.status).toBe(200);
+  expect(desktop.headers["access-control-allow-origin"]).toBe("*");
+  expect(upstream.requests.at(-1)!.headers).toMatchObject({
+    origin: "https://claude.ai", authorization: "Bearer fixture-access-secret",
+  });
+  expect(upstream.requests.at(-1)!.headers["x-cc-router-interceptor"]).toBeUndefined();
+  expect(upstream.requests).toHaveLength(2);
 }, 30_000);

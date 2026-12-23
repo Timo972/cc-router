@@ -18,6 +18,7 @@ import os from "os";
 import { execFile, execFileSync, spawn } from "child_process";
 import { promisify } from "util";
 import { isMacos, isWindows, detectPlatform, type Platform } from "../utils/platform.js";
+import type { ClientConfig } from "../config/manager.js";
 import { CONFIG_DIR } from "../config/paths.js";
 import { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
 import { windowsSystemTool } from "../utils/windows-tools.js";
@@ -301,6 +302,26 @@ export function writeAddonScript(target: string, secret?: string): void {
   // `mode` only applies when the file is created; tighten one an older version
   // left world-readable. A no-op for the permission bits on Windows.
   try { chmodSync(ADDON_PATH, 0o600); } catch { /* best effort */ }
+}
+
+/**
+ * Bring an installed addon up to date with this version of cc-router. The proxy
+ * calls it on startup: without a secret its request guard refuses Claude Desktop
+ * requests with a foreign Origin unless the addon vouches for them, which addons
+ * written by 0.13.1 and older do not. mitmdump reloads a script whose file
+ * changes, so a running interceptor needs no restart.
+ */
+export function refreshInstalledAddon(client: ClientConfig | undefined): void {
+  if (!client?.desktopEnabled || !existsSync(ADDON_PATH)) return;
+  try {
+    const current = readFileSync(ADDON_PATH, "utf-8");
+    if (current !== renderAddonScript(client.remoteUrl, client.remoteSecret)) {
+      writeAddonScript(client.remoteUrl, client.remoteSecret);
+    }
+  } catch (err) {
+    console.warn(`⚠ Could not update the Claude Desktop interceptor: ${(err as Error).message}`);
+    console.warn("  Run: cc-router client start-desktop");
+  }
 }
 
 // ─── Interceptor lifecycle ────────────────────────────────────────────────────

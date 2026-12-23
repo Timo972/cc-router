@@ -82,6 +82,12 @@ def request(flow: http.HTTPFlow) -> None:
             if flow.request.port not in (80, 443)
             else ""
         )
+        # Without a proxy secret CC-Router refuses /v1 requests that a browser
+        # marks as coming from another site. Desktop is not such a page, so
+        # vouch for what it sends. CC-Router removes the header again. Only
+        # needed next to those browser headers, so it is not set otherwise.
+        if "origin" in flow.request.headers or "sec-fetch-site" in flow.request.headers:
+            flow.request.headers["x-cc-router-interceptor"] = "1"
 
     # Case 1 and 2: authenticate against the proxy if a secret is configured
     if _secret:

@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   createForwardedHeaderFilter,
   createRequestGuard,
+  INTERCEPTOR_HEADER,
   parseHostname,
   stripProxySecretHeaders,
   type RequestGuardOptions,
@@ -23,7 +24,8 @@ async function guardedApp(options: RequestGuardOptions): Promise<number> {
   app.get("/cc-router/health", (_req, res) => { res.json({ status: "ok" }); });
   app.get("/cc-router/accounts", (_req, res) => { res.json({ accounts: [] }); });
   app.post("/cc-router/refresh", (_req, res) => { res.json({ refresh: {} }); });
-  app.post("/v1/messages", (_req, res) => { res.json({ id: "msg" }); });
+  app.post("/v1/messages", (req, res) => { res.json({ id: "msg", marked: INTERCEPTOR_HEADER in req.headers }); });
+  app.get("/v1/models", (_req, res) => { res.json({ data: [] }); });
   app.get("/other", (_req, res) => { res.json({ other: true }); });
   const server = app.listen(0, "127.0.0.1");
   servers.push(server);
@@ -107,7 +109,7 @@ describe("createRequestGuard without a proxy secret (local mode)", () => {
     expect(result.status).toBe(403);
     expect(result.body).toEqual({
       type: "error",
-      error: { type: "permission_error", message: expect.stringMatching(/host/i) },
+      error: { type: "permission_error", message: expect.stringMatching(/host.*allowedHosts.*restart/i) },
     });
   });
 
@@ -195,13 +197,74 @@ describe.each([
     expect((await send(port, "/cc-router/accounts", headers)).status).toBe(200);
   });
 
-  it("leaves /v1 and other paths to the Host check and the proxy secret", async () => {
-    // Claude Desktop's own requests can carry browser fetch metadata; they
-    // reach /v1 through the mitmproxy interceptor and must keep working.
+  it("leaves paths outside /cc-router and /v1 to the Host check and the proxy secret", async () => {
     const port = await guardedApp({ secretConfigured });
-    const headers = { host: `localhost:${port}`, origin: "https://claude.ai", "sec-fetch-site": "cross-site" };
-    expect((await send(port, "/v1/messages", headers, "POST")).status).toBe(200);
+    const headers = { host: `localhost:${port}`, origin: "https://attacker.example", "sec-fetch-site": "cross-site" };
     expect((await send(port, "/other", headers)).status).toBe(200);
+  });
+
+  it("does not take the interceptor's mark for a management route", async () => {
+    const port = await guardedApp({ secretConfigured });
+    const headers = { host: `localhost:${port}`, origin: "https://claude.ai", [INTERCEPTOR_HEADER]: "1" };
+    expect((await send(port, "/cc-router/accounts", headers)).status).toBe(403);
+  });
+});
+
+describe("web pages and /v1", () => {
+  it.each([
+    [{ origin: "https://attacker.example", "sec-fetch-site": "cross-site" }],
+    [{ origin: "https://attacker.example" }],
+    [{ origin: "null", "sec-fetch-site": "cross-site" }],
+    [{ origin: "not a url" }],
+  ])("are refused without a secret, preflight included: %j", async headers => {
+    const port = await guardedApp({ secretConfigured: false });
+    const page = { host: `localhost:${port}`, ...headers };
+    const refused = await send(port, "/v1/messages", page, "POST");
+    expect(refused.status).toBe(403);
+    expect(refused.body).toEqual({
+      type: "error",
+      error: { type: "permission_error", message: expect.stringMatching(/origin.*allowedHosts.*restart.*start-desktop/i) },
+    });
+    expect((await send(port, "/V1/messages", page, "POST")).status).toBe(403);
+    // A preflight only names the header it asks for, so asking proves nothing.
+    expect((await send(port, "/v1/messages", {
+      ...page, "access-control-request-method": "POST", "access-control-request-headers": INTERCEPTOR_HEADER,
+    }, "OPTIONS")).status).toBe(403);
+  });
+
+  it("are refused without a secret for a simple GET, which carries no Origin", async () => {
+    const port = await guardedApp({ secretConfigured: false });
+    expect((await send(port, "/v1/models", { host: `localhost:${port}`, "sec-fetch-site": "cross-site" })).status).toBe(403);
+  });
+
+  it.each([
+    ["Claude Code, Codex, curl", {}],
+    ["Node fetch", { "sec-fetch-mode": "cors" }],
+    ["a browser-stack request without an initiator", { "sec-fetch-site": "none" }],
+    ["a web UI on another local port", { origin: "http://localhost:5173", "sec-fetch-site": "same-site" }],
+    ["a web UI on 127.0.0.1 calling localhost", { origin: "http://127.0.0.1:5173", "sec-fetch-site": "cross-site" }],
+    ["an origin from allowedHosts", { origin: "app://my-notes.example", "sec-fetch-site": "cross-site" }],
+  ])("do not affect %s", async (_label, headers) => {
+    const port = await guardedApp({ secretConfigured: false, allowedHosts: ["my-notes.example"] });
+    expect((await send(port, "/v1/messages", { host: `localhost:${port}`, ...headers }, "POST")).status).toBe(200);
+  });
+
+  it.each([true, false])("the interceptor's mark lets Claude Desktop through and is not passed on (secret: %s)", async secretConfigured => {
+    const port = await guardedApp({ secretConfigured });
+    const headers = {
+      host: `localhost:${port}`, origin: "https://claude.ai", "sec-fetch-site": "cross-site", [INTERCEPTOR_HEADER]: "1",
+    };
+    expect(await send(port, "/v1/messages", headers, "POST")).toEqual({ status: 200, body: { id: "msg", marked: false } });
+    // Only the origin check is waived, not the Host check.
+    if (!secretConfigured) {
+      expect((await send(port, "/v1/messages", { ...headers, host: "attacker.example" }, "POST")).status).toBe(403);
+    }
+  });
+
+  it("are left to the secret when one is configured", async () => {
+    const port = await guardedApp({ secretConfigured: true });
+    const headers = { host: `localhost:${port}`, origin: "https://chat.example", "sec-fetch-site": "cross-site" };
+    expect((await send(port, "/v1/messages", headers, "POST")).status).toBe(200);
   });
 });
 

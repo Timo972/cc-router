@@ -15,21 +15,29 @@ import type { NextFunction, Request, RequestHandler, Response } from "express";
  * - Cross-site requests: any page can send a simple request (a form post, or
  *   `fetch(..., { mode: "no-cors" })`) to http://localhost:<port>. It cannot
  *   read the answer, but a management route with side effects (refresh, usage
- *   reset) still runs. Browsers mark those requests with `Sec-Fetch-Site` and
- *   `Origin`; Node, curl, Claude Code and Codex send neither.
+ *   reset) still runs, and so does inference on the user's accounts. Browsers
+ *   mark those requests with `Sec-Fetch-Site` and `Origin`; Node, curl, Claude
+ *   Code and Codex send neither.
  *
- * With a proxy secret configured the Host check is skipped: LAN clients use LAN
- * names and the secret protects them. The cross-site check on /cc-router/*
- * always applies. /v1/* is left to the Host check and the secret, because
- * Claude Desktop traffic reaches it through the mitmproxy interceptor and may
- * carry browser fetch metadata of its own.
+ * With a proxy secret configured the Host check and the /v1/* origin check are
+ * skipped: LAN clients use LAN names, and no web page knows the secret. The
+ * cross-site check on /cc-router/* always applies.
  */
+
+/**
+ * Set by the Claude Desktop interceptor (src/interceptor/addon.py) on requests
+ * it redirects from api.anthropic.com. Those can carry browser headers of
+ * Desktop's own, so this is what tells them from a web page's. A page cannot
+ * forge it: a custom header needs a CORS preflight, which is refused, and
+ * same-origin requests after DNS rebinding fail the Host check.
+ */
+export const INTERCEPTOR_HEADER = "x-cc-router-interceptor";
 
 /** Hostnames that always name this machine and that no web page can claim. */
 const LOOPBACK_HOSTNAMES = ["localhost", "127.0.0.1", "::1", "::ffff:127.0.0.1"] as const;
 
 export interface RequestGuardOptions {
-  /** True when a proxy secret is configured (server mode): no Host check then. */
+  /** True when a proxy secret is configured (server mode): no Host check and no /v1 origin check then. */
   secretConfigured: boolean;
   /** `allowedHosts` from config.json: extra hostnames accepted in Host and Origin. */
   allowedHosts?: unknown;
@@ -87,18 +95,40 @@ function isManagementPath(path: string): boolean {
   return /^\/cc-router(\/|$)/i.test(path);
 }
 
-function isCrossSiteBrowserRequest(req: Request, allowed: Set<string>): boolean {
-  const site = headerValue(req, "sec-fetch-site")?.trim().toLowerCase();
-  if (site !== undefined && site !== "same-origin" && site !== "none") return true;
-  const origin = headerValue(req, "origin");
-  if (origin === undefined) return false;
+function isInferencePath(path: string): boolean {
+  return /^\/v1(\/|$)/i.test(path);
+}
+
+function fetchSite(req: Request): string | undefined {
+  return headerValue(req, "sec-fetch-site")?.trim().toLowerCase();
+}
+
+function isForeignOrigin(origin: string, allowed: Set<string>): boolean {
   const hostname = originHostname(origin);
   return hostname === null || !allowed.has(hostname);
 }
 
+function isCrossSiteBrowserRequest(req: Request, allowed: Set<string>): boolean {
+  const site = fetchSite(req);
+  if (site !== undefined && site !== "same-origin" && site !== "none") return true;
+  const origin = headerValue(req, "origin");
+  return origin !== undefined && isForeignOrigin(origin, allowed);
+}
+
+/**
+ * Looser than the management check: a web UI on another local port (Origin
+ * http://localhost:5173, `Sec-Fetch-Site: same-site`) may run inference.
+ * Browsers leave `Origin` out only on simple GETs, such as an <img>.
+ */
+function isForeignInferenceRequest(req: Request, allowed: Set<string>): boolean {
+  if (req.headers[INTERCEPTOR_HEADER] !== undefined) return false;
+  const origin = headerValue(req, "origin");
+  return origin !== undefined ? isForeignOrigin(origin, allowed) : fetchSite(req) === "cross-site";
+}
+
 function reject(req: Request, res: Response, message: string): void {
   res.status(403);
-  if (/^\/v1(\/|$)/i.test(req.path)) {
+  if (isInferencePath(req.path)) {
     res.json({ type: "error", error: { type: "permission_error", message } });
   } else {
     res.json({ error: message });
@@ -113,10 +143,19 @@ export function createRequestGuard(options: RequestGuardOptions): RequestHandler
       if (hostname === null || !allowed.has(hostname)) {
         reject(req, res,
           "Host not allowed: without a proxy secret cc-router only answers to localhost, 127.0.0.1 and [::1]. " +
-          "Add the name to \"allowedHosts\" in config.json, or configure a proxy secret.");
+          "Add the name to \"allowedHosts\" in config.json and restart cc-router, or configure a proxy secret.");
+        return;
+      }
+      if (isInferencePath(req.path) && isForeignInferenceRequest(req, allowed)) {
+        reject(req, res,
+          "Origin not allowed: without a proxy secret cc-router refuses /v1 requests from web pages on other sites. " +
+          "Add the origin's hostname to \"allowedHosts\" in config.json and restart cc-router, or configure a proxy secret. " +
+          "For Claude Desktop, run \"cc-router client start-desktop\" to update its interceptor.");
         return;
       }
     }
+    // Between the interceptor and this guard only; never part of a forwarded request.
+    delete req.headers[INTERCEPTOR_HEADER];
     if (isManagementPath(req.path) && isCrossSiteBrowserRequest(req, allowed)) {
       reject(req, res, "Cross-site browser requests to cc-router management routes are not allowed.");
       return;

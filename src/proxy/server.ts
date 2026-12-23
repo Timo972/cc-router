@@ -96,6 +96,7 @@ import {
 } from "./anthropic-routing.js";
 import { createAllowanceView } from "./allowance.js";
 import { createForwardedHeaderFilter, createRequestGuard } from "./request-guard.js";
+import { refreshInstalledAddon } from "../interceptor/mitmproxy-manager.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts, type AccountProvider } from "../config/manager.js";
@@ -827,9 +828,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   };
 
   // DNS-rebinding and cross-site request guard; runs before everything else.
-  // Without a secret only loopback Host names are served; /cc-router/* never
-  // serves cross-site browser requests. See ./request-guard.ts.
+  // Without a secret only loopback Host names are served and /v1 refuses web
+  // pages on other sites; /cc-router/* always does. See ./request-guard.ts.
   app.use(createRequestGuard({ secretConfigured: Boolean(secretBuf), allowedHosts: initialConfig.allowedHosts }));
+  // Without a secret the guard knows Claude Desktop by a header the interceptor sets.
+  if (!secretBuf) refreshInstalledAddon(initialConfig.client);
 
   if (secretBuf) {
     app.use((req, res, next) => {

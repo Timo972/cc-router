@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -116,6 +116,52 @@ describe("writeAddonScript", () => {
     chmodSync(addonPath(), 0o644);
     manager.writeAddonScript("http://localhost:3456", "s3cret");
     expect(statSync(addonPath()).mode & 0o777).toBe(0o600);
+  });
+});
+
+describe("refreshInstalledAddon", () => {
+  const client = { remoteUrl: "http://localhost:4567", desktopEnabled: true };
+
+  function writeOldAddon(): void {
+    mkdirSync(dirname(addonPath()), { recursive: true });
+    writeFileSync(addonPath(), "# addon.py of an older version\n");
+  }
+
+  it("replaces an addon an older version wrote", () => {
+    writeOldAddon();
+    manager.refreshInstalledAddon({ ...client, remoteSecret: "s3cret" });
+    const refreshed = readFileSync(addonPath(), "utf-8");
+    manager.writeAddonScript(client.remoteUrl, "s3cret");
+    expect(refreshed).toBe(readFileSync(addonPath(), "utf-8"));
+    expect(refreshed).toContain("x-cc-router-interceptor");
+  });
+
+  it("does not touch an addon that is current, so mitmdump does not reload it", () => {
+    manager.writeAddonScript(client.remoteUrl);
+    const past = new Date("2026-01-01T00:00:00Z");
+    utimesSync(addonPath(), past, past);
+    manager.refreshInstalledAddon(client);
+    expect(statSync(addonPath()).mtimeMs).toBe(past.getTime());
+  });
+
+  it("installs nothing where Desktop interception is not set up", () => {
+    manager.refreshInstalledAddon(client);
+    expect(existsSync(addonPath())).toBe(false);
+    writeOldAddon();
+    manager.refreshInstalledAddon(undefined);
+    manager.refreshInstalledAddon({ ...client, desktopEnabled: false });
+    expect(readFileSync(addonPath(), "utf-8")).toBe("# addon.py of an older version\n");
+  });
+
+  it("reports a failure instead of stopping the proxy start", () => {
+    mkdirSync(addonPath(), { recursive: true }); // a directory: reading it fails
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      manager.refreshInstalledAddon(client);
+      expect(warn.mock.calls.flat().join("\n")).toMatch(/Could not update.*start-desktop/s);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
@@ -524,19 +570,21 @@ class Flow:
     def __init__(self):
         self.request = Request()
 flow = Flow()
+for key, value in json.loads(sys.argv[2]).items():
+    setattr(flow.request, key, value)
 addon["request"](flow)
 r = flow.request
 print(json.dumps({"scheme": r.scheme, "host": r.host, "port": r.port, "headers": r.headers}))
 `;
 
-  function runAddon(addonFile: string, env: Record<string, string>): { scheme: string; host: string; port: number; headers: Record<string, string> } {
+  function runAddon(addonFile: string, env: Record<string, string>, request: Record<string, unknown> = {}): { scheme: string; host: string; port: number; headers: Record<string, string> } {
     const dir = mkdtempSync(join(tmpdir(), "cc-router-addon-driver-"));
     try {
       const driverPath = join(dir, "driver.py");
       writeFileSync(driverPath, driver);
       const childEnv: NodeJS.ProcessEnv = { ...process.env, ...env };
       for (const key of ["CC_ROUTER_TARGET", "CC_ROUTER_SECRET"]) if (!(key in env)) delete childEnv[key];
-      const out = execFileSync(python!, ["-I", driverPath, addonFile], { encoding: "utf-8", env: childEnv, timeout: 20_000 });
+      const out = execFileSync(python!, ["-I", driverPath, addonFile, JSON.stringify(request)], { encoding: "utf-8", env: childEnv, timeout: 20_000 });
       return JSON.parse(out);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -577,5 +625,19 @@ print(json.dumps({"scheme": r.scheme, "host": r.host, "port": r.port, "headers":
     // The secret was removed: nothing to authenticate with any more.
     manager.writeAddonScript("http://127.0.0.1:4567");
     expect(runAddon(addonPath(), stale).headers).toEqual({ host: "127.0.0.1:4567" });
+  });
+
+  it("vouches for browser headers on requests it redirects, and only on those", () => {
+    manager.writeAddonScript("http://127.0.0.1:4567");
+    const browser = { origin: "https://claude.ai", "sec-fetch-site": "cross-site" };
+    expect(runAddon(addonPath(), {}, { headers: browser }).headers).toEqual({
+      ...browser, host: "127.0.0.1:4567", "x-cc-router-interceptor": "1",
+    });
+    expect(runAddon(addonPath(), {}, { headers: { "sec-fetch-site": "cross-site" } }).headers).toHaveProperty("x-cc-router-interceptor");
+    // Nothing to vouch for: Claude Code and SDKs outside a browser.
+    expect(runAddon(addonPath(), {}).headers).not.toHaveProperty("x-cc-router-interceptor");
+    // Sent to the router directly: a page shown inside Desktop could do that too.
+    const direct = { pretty_host: "127.0.0.1", host: "127.0.0.1", port: 4567, scheme: "http", headers: browser };
+    expect(runAddon(addonPath(), {}, direct).headers).toEqual(browser);
   });
 });
