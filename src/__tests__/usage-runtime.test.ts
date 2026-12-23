@@ -90,7 +90,8 @@ describe("persistent usage runtime", () => {
     vi.advanceTimersByTime(120_000); expect(readdirSync(dir).filter(entry => entry.startsWith("writer."))).toEqual([]);
   });
   it("deduplicates cumulative OpenAI callbacks and finalizes only at settlement", () => {
-    const r = runtime(); const e = entry(); r.bind(e, "openai_subscription"); setUsageModel(e, "gpt-5.2");
+    // A report covers the time before now, so it does not have an attempt of the same millisecond yet.
+    const r = runtime(); const e = { ...entry(), ts: Date.now() - 1 }; r.bind(e, "openai_subscription"); setUsageModel(e, "gpt-5.2");
     applyCodexUsage(e, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 8 });
     applyCodexUsage(e, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 8 });
     expect(r.snapshot().observations).toHaveLength(1);
