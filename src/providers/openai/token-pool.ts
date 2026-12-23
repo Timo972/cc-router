@@ -104,9 +104,9 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
 
   /**
    * Acquire a specific account for an existing sticky session. A capped
-   * account keeps its session while no account is within its caps, for the
-   * reason given at `TokenPool.tryAcquire`: moving would only land on another
-   * capped account and flip back and forth with utilization.
+   * account keeps its session while no account is within its caps, with the
+   * trade-off given at `TokenPool.tryAcquire`: prompt-cache hits over an even
+   * overrun.
    */
   tryAcquire(accountId: string, context?: RouteContext): AccountLease<OpenAIAccount> | null {
     const account = this.findById(accountId);

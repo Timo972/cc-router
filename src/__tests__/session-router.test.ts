@@ -523,8 +523,8 @@ describe("SessionRouter when every account is past its user cap", () => {
    * Route `requests` turns round-robin across `sessions` sessions on two
    * accounts sitting at 85% and 86% of their five-hour window, raising the
    * served account's utilization after every turn the way response headers
-   * do. Returns how often a session moved to another account (each move is a
-   * full prompt-cache miss) and how often the pool announced a cap bypass.
+   * do. Returns how often a session moved to another account (each move loses
+   * prompt-cache hits) and how often the pool announced a cap bypass.
    */
   function simulate(capPercent: number, sessions: number, requests: number) {
     const now = 1_000_000;

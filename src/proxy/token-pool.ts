@@ -460,11 +460,12 @@ export class TokenPool implements AccountPool<Account> {
    * Acquire a specific account for an existing sticky session.
    *
    * An account past its user cap normally gives the session up so it can move
-   * to one with room. When no account has room, moving buys nothing: the
-   * session lands on another capped account, and since that choice follows
-   * load and utilization it keeps flipping as they move, each flip a full
-   * prompt-cache miss. The bound account then keeps the session for as long
-   * as nothing hard blocks it.
+   * to one with room. When no account has room, the bound account keeps the
+   * session for as long as nothing hard blocks it. That is a trade-off: the
+   * session's whole overrun lands on this one account, where moving would
+   * spread it. But the choice between capped accounts follows load and
+   * utilization, so the session would keep flipping as they move and lose
+   * prompt-cache hits each time.
    */
   tryAcquire(accountId: string, context?: RouteContext): AccountLease | null {
     const account = this.findById(accountId);
