@@ -29,7 +29,13 @@ export interface OpenAIFunctionCallOutput {
   output: string;
 }
 
-export type OpenAIInputContent = OpenAIInputText | OpenAIOutputText;
+/** An image in a user message: a URL or a `data:<media type>;base64,...` URL. */
+export interface OpenAIInputImage {
+  type: "input_image";
+  image_url: string;
+}
+
+export type OpenAIInputContent = OpenAIInputText | OpenAIOutputText | OpenAIInputImage;
 
 export interface OpenAIInputMessage {
   role: OpenAIInputRole;
@@ -66,6 +72,13 @@ export interface OpenAIResponseOutputMessage {
 
 export type OpenAIResponseOutputItem = OpenAIResponseOutputMessage | OpenAIFunctionCall;
 
+export interface OpenAIResponseUsage {
+  /** Every input token of the request, including the cached and cache-written ones below. */
+  input_tokens?: number;
+  input_tokens_details?: { cached_tokens?: number; cache_write_tokens?: number };
+  output_tokens?: number;
+}
+
 export interface OpenAIResponseCompleted {
   id: string;
   model?: string;
@@ -74,8 +87,5 @@ export interface OpenAIResponseCompleted {
   status?: string;
   /** Present when `status` is `"incomplete"` — e.g. `"max_output_tokens"`. */
   incomplete_details?: { reason?: string };
-  usage?: {
-    input_tokens?: number;
-    output_tokens?: number;
-  };
+  usage?: OpenAIResponseUsage;
 }

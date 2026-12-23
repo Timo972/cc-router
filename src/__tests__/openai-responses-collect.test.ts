@@ -179,6 +179,21 @@ describe("collectCodexResponseStream", () => {
     });
   });
 
+  it("reads the top-level message of a Responses error event", async () => {
+    const event = 'data: {"type":"error","code":"server_error","message":"The backend fell over","param":null}\n\n';
+
+    expect(await collectCodexResponseStream(sseResponse([event]))).toEqual({
+      kind: "json",
+      status: 502,
+      body: { error: { type: "upstream_error", message: "The backend fell over" } },
+    });
+
+    const observer = createCodexUsageObserver();
+    observer.push(new TextEncoder().encode(event));
+    observer.finish();
+    expect(observer.explicitFailure()).toBe("The backend fell over");
+  });
+
   it("maps a malformed SSE data line to a 502 upstream_error", async () => {
     const upstream = sseResponse(["data: {this is not valid json\n\n"]);
 

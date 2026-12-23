@@ -37,7 +37,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: 0, output_tokens: 0 },
+          usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
         },
       },
       {
@@ -62,7 +62,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "end_turn", stop_sequence: null },
-        usage: { output_tokens: 2 },
+        usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 2 },
       },
       {
         type: "message_stop",
@@ -89,7 +89,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "max_tokens", stop_sequence: null },
-        usage: { output_tokens: 7 },
+        usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 7 },
       },
       { type: "message_stop" },
     ]);
@@ -123,7 +123,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "end_turn", stop_sequence: null },
-        usage: { output_tokens: 0 },
+        usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
       },
       { type: "message_stop" },
     ]);
@@ -183,7 +183,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: 0, output_tokens: 0 },
+          usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
         },
       },
       {
@@ -200,7 +200,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "tool_use", stop_sequence: null },
-        usage: { output_tokens: 4 },
+        usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 4 },
       },
       { type: "message_stop" },
     ]);
@@ -271,7 +271,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: 0, output_tokens: 0 },
+          usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
         },
       },
       { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
@@ -284,10 +284,74 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "refusal", stop_sequence: null },
-        usage: { output_tokens: 6 },
+        usage: { input_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 6 },
       },
       { type: "message_stop" },
     ]);
+  });
+
+  it.each([
+    [
+      "a response.failed for an overloaded backend",
+      { type: "response.failed", response: { id: "resp_1", error: { code: "server_is_overloaded", message: "Our servers are busy" } } },
+      { type: "overloaded_error", message: "Our servers are busy" },
+    ],
+    [
+      "a response.failed for a rate limit",
+      { type: "response.failed", response: { id: "resp_1", error: { code: "rate_limit_exceeded", message: "Slow down" } } },
+      { type: "rate_limit_error", message: "Slow down" },
+    ],
+    [
+      "a response.failed without details",
+      { type: "response.failed", response: { id: "resp_1" } },
+      { type: "api_error", message: "Response failed" },
+    ],
+    [
+      "a top-level error event",
+      { type: "error", code: "server_error", message: "Something broke" },
+      { type: "api_error", message: "Something broke" },
+    ],
+    [
+      "an error event with a nested error object",
+      { type: "error", error: { type: "usage_limit_reached", message: "Usage limit reached" } },
+      { type: "rate_limit_error", message: "Usage limit reached" },
+    ],
+  ])("turns %s into an Anthropic error event", (_name, event, error) => {
+    const normalizer = createOpenAIStreamToAnthropicNormalizer();
+    normalizer.convert({ type: "response.created", response: { id: "resp_1", model: "gpt-5" } });
+    normalizer.convert({ type: "response.output_text.delta", delta: "Par" });
+
+    expect(normalizer.convert(event as never)).toEqual([{ type: "error", error }]);
+  });
+
+  it("writes one error and nothing after it when `error` is followed by `response.failed`", () => {
+    const normalizer = createOpenAIStreamToAnthropicNormalizer();
+    normalizer.convert({ type: "response.created", response: { id: "resp_1", model: "gpt-5" } });
+    normalizer.convert({ type: "response.output_text.delta", delta: "Par" });
+
+    expect(normalizer.convert({ type: "error", code: "server_error", message: "Something broke" })).toEqual([
+      { type: "error", error: { type: "api_error", message: "Something broke" } },
+    ]);
+    // Codex sends `response.failed` after its `error` event. An Anthropic
+    // stream ends at its error: no second error, no late deltas or stop.
+    const later = [
+      { type: "response.failed", response: { id: "resp_1", error: { code: "server_error", message: "Something broke" } } },
+      { type: "error", message: "again" },
+      { type: "response.output_text.delta", delta: "tial" },
+      { type: "response.output_item.done", output_index: 0, item: { type: "message" } },
+      { type: "response.completed", response: { id: "resp_1", usage: { output_tokens: 1 } } },
+      { type: "response.created", response: { id: "resp_2", model: "gpt-5" } },
+    ];
+    expect(later.flatMap(event => normalizer.convert(event as never))).toEqual([]);
+  });
+
+  it("translates a new stream again after reset() following an error", () => {
+    const normalizer = createOpenAIStreamToAnthropicNormalizer();
+    normalizer.convert({ type: "response.failed", response: { id: "resp_1" } });
+    normalizer.reset();
+
+    expect(normalizer.convert({ type: "response.created", response: { id: "resp_2", model: "gpt-5" } }))
+      .toEqual([expect.objectContaining({ type: "message_start" })]);
   });
 
   it("rejects streamed function calls without a call_id", () => {

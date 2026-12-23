@@ -62,6 +62,8 @@ import type { CodexLimitBucket, CodexRateWindow } from "../providers/openai/usag
 import { mountResponsesRoutes } from "./responses-server.js";
 import { mountMessagesCrossProviderRoute } from "./messages-cross-route.js";
 import { mountModelsRoute } from "./models-server.js";
+import { installProcessGuards } from "./process-guards.js";
+import { createJsonErrorMiddleware } from "./error-middleware.js";
 import type { ModelRoutingConfig } from "../protocol/model-ref.js";
 import chalk from "chalk";
 import { SessionRouter } from "./session-router.js";
@@ -1638,11 +1640,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     getOpenAIAccounts: () => openAIAccounts,
     getModelRouting: () => modelRouting,
     setModelRouting: async (next) => {
+      // Save first: if the write throws, the live routing must stay what is
+      // on disk, so the caller's 500 does not hide a half-applied change.
+      writeConfig({ ...readConfig(), modelRouting: next });
       Object.keys(modelRouting).forEach(key => {
         delete modelRouting[key as keyof typeof modelRouting];
       });
       Object.assign(modelRouting, next);
-      writeConfig({ ...readConfig(), modelRouting: next });
     },
     prepareOpenAIAccount: (account) => prepareOpenAIAccountForRequest(account, openAIAccounts, persistOpenAIAccounts),
   });
@@ -1982,6 +1986,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     target,
     changeOrigin: true,
   }));
+  // Last: body-parser and handler errors answer JSON, never the HTML stack page.
+  app.use(createJsonErrorMiddleware());
 
   // ─── Graceful shutdown ────────────────────────────────────────────────────
   let shuttingDown = false;
@@ -2136,8 +2142,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     for (const s of extraServers) s.close();
   });
 
-  process.on("SIGTERM", () => { void shutdown(); });
-  process.on("SIGINT", () => { void shutdown(); });
+  const onSignal = (): void => {
+    shutdown().catch((error: unknown) => {
+      // The process guard would log this and keep a proxy that no longer
+      // refreshes anything and ignores every further signal.
+      logError("proxy", 0, `Shutdown failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      process.exit(1);
+    });
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
 
   {
     // Write PID for daemon/service process management
@@ -2161,4 +2175,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     startProxyHeartbeat(() => pool.getAll().length + openAIPool.getAll().length);
   }
   server.once("close", () => usageRuntime.close());
+
+  // Last on purpose. Until here a rejection means the start failed, and the CLI
+  // relies on it going unhandled to exit non-zero, which is what makes launchd
+  // and systemd restart the proxy. Guarded any earlier, a busy port would leave
+  // a process that the refresh loop keeps alive and that never serves.
+  installProcessGuards();
 }

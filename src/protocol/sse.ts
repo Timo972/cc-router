@@ -39,6 +39,14 @@ export function parseSseLines(input: string, options: ParseSseOptions = {}): Par
   return { events, remainder };
 }
 
+/**
+ * Encode one event for an Anthropic Messages stream. The event is named after
+ * its `type`: the Anthropic SDK skips every SSE message without an `event:`
+ * line, so a bare `data:` frame never reaches Claude Code at all. Only used
+ * for translated streams; the /v1/responses relay forwards upstream bytes.
+ */
 export function encodeSseEvent(event: unknown): string {
-  return `data: ${JSON.stringify(event)}\n\n`;
+  const type = typeof event === "object" && event !== null ? (event as { type?: unknown }).type : undefined;
+  const name = typeof type === "string" && type !== "" && !/[\r\n]/.test(type) ? `event: ${type}\n` : "";
+  return `${name}data: ${JSON.stringify(event)}\n\n`;
 }

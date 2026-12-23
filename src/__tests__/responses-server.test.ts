@@ -4,6 +4,7 @@ import type { Response as ExpressResponse } from "express";
 import { createServer, request as httpRequest, type ClientRequest } from "http";
 import type { AddressInfo } from "net";
 import { forwardOpenAICodexResponse, toCodexBackendRequest } from "../providers/openai/codex-transport.js";
+import { createJsonErrorMiddleware } from "../proxy/error-middleware.js";
 import { mountResponsesRoutes } from "../proxy/responses-server.js";
 import type { ResponsesRoutesOptions } from "../proxy/responses-server.js";
 import type { OpenAIResponsesRequest } from "../protocol/openai-responses-types.js";
@@ -172,8 +173,8 @@ function mountWithPool(
   accounts: OpenAIAccount[],
   forwardOpenAI: ForwardOpenAI,
   extra: Partial<ResponsesRoutesOptions> = {},
+  app = express(),
 ) {
-  const app = express();
   const openAIPool = new OpenAITokenPool(accounts);
   const openAIRouter = new SessionRouter<OpenAIAccount>(openAIPool);
   const activity: LogEntry[] = [];
@@ -1776,6 +1777,36 @@ describe("mountResponsesRoutes sticky routing", () => {
       const body = await response.json() as { error: { type: string } };
       expect(body.error.type).toBe("no_accounts");
     });
+  });
+});
+
+describe("an unexpected failure of the ingress", () => {
+  it("breaks a response under way instead of leaving the client waiting", async () => {
+    let response: ExpressResponse | undefined;
+    const app = express();
+    app.use((_req, res, next) => { response = res; next(); });
+    // The local 502 for a failed forward cannot be sent any more once part of
+    // a response is out, so the ingress itself rejects.
+    const forward: ForwardOpenAI = async () => {
+      await new Promise<void>(resolve => { response!.write("partial", () => resolve()); });
+      throw new Error("socket hang up");
+    };
+    const { openAIPool } = mountWithPool([makeRuntimeAccount("openai-victor")], forward, {}, app);
+    const log = vi.fn();
+    app.use(createJsonErrorMiddleware(log));
+
+    await withServer(app, async baseUrl => {
+      const res = await fetch(`${baseUrl}/v1/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "openai/gpt-5.5", input: [], stream: true }),
+      });
+      const reader = res.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("partial");
+      await expect(reader.read()).rejects.toThrow();
+      await vi.waitFor(() => expect(openAIPool.getInFlight("openai-victor")).toBe(0));
+    });
+    expect(log).toHaveBeenCalledOnce();
   });
 });
 
