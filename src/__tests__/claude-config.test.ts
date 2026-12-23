@@ -36,7 +36,10 @@ vi.mock("fs", async () => {
       return (actual.readFileSync as (...values: unknown[]) => unknown)(...args);
     },
     writeFileSync: (...args: unknown[]) => {
-      if (String(args[0]) === TEST_STATE.failWritePath) fail("permission denied", args[0]);
+      // Secure writes go to a unique temp file next to the target first.
+      if (TEST_STATE.failWritePath && String(args[0]).startsWith(TEST_STATE.failWritePath)) {
+        fail("permission denied", args[0]);
+      }
       return (actual.writeFileSync as (...values: unknown[]) => unknown)(...args);
     },
   };
@@ -504,16 +507,16 @@ describe("removeClaudeSettings", () => {
 
   it("keeps the backup and propagates config cleanup failure after settings removal", () => {
     writeClaudeSettings(3456);
-    fs.mkdirSync(`${MOCK_DIR}/config.json.tmp`);
+    TEST_STATE.failWritePath = `${MOCK_DIR}/config.json`;
 
-    expect(() => removeClaudeSettings()).toThrow();
+    expect(() => removeClaudeSettings()).toThrow(/EACCES/);
 
     let config = JSON.parse(fs.readFileSync(`${MOCK_DIR}/config.json`, "utf-8"));
     expect(config.claudeEnvBackup).toBeDefined();
     const settings = JSON.parse(fs.readFileSync(settingsPath(), "utf-8"));
     expect(settings.env).toBeUndefined();
 
-    fs.rmdirSync(`${MOCK_DIR}/config.json.tmp`);
+    TEST_STATE.failWritePath = undefined;
     removeClaudeSettings();
     config = JSON.parse(fs.readFileSync(`${MOCK_DIR}/config.json`, "utf-8"));
     expect(config.claudeEnvBackup).toBeUndefined();
@@ -583,5 +586,46 @@ describe("readClaudeProxySettings", () => {
   it("returns empty object when env block is missing", () => {
     fs.writeFileSync(settingsPath(), JSON.stringify({ model: "claude-opus-4-6" }));
     expect(readClaudeProxySettings()).toEqual({});
+  });
+});
+
+// ─── settings.json write safety ───────────────────────────────────────────────
+
+describe("settings.json write safety", () => {
+  // settings.json carries ANTHROPIC_AUTH_TOKEN, the proxy or remote secret.
+  const temps = () => fs.readdirSync(MOCK_DIR).filter(name => name.endsWith(".tmp"));
+
+  it("replaces settings.json atomically instead of truncating it in place", () => {
+    fs.writeFileSync(settingsPath(), JSON.stringify({ env: { KEEP_ME: "yes" } }));
+    const before = fs.statSync(settingsPath()).ino;
+
+    writeClaudeSettings(3456, undefined, "cc-rtr-secret");
+
+    expect(fs.statSync(settingsPath()).ino).not.toBe(before);
+    expect(JSON.parse(fs.readFileSync(settingsPath(), "utf-8")).env.KEEP_ME).toBe("yes");
+    expect(temps()).toEqual([]);
+  });
+
+  it("replaces settings.json atomically when removing cc-router settings", () => {
+    writeClaudeSettings(3456);
+    const before = fs.statSync(settingsPath()).ino;
+
+    removeClaudeSettings();
+
+    expect(fs.statSync(settingsPath()).ino).not.toBe(before);
+    expect(temps()).toEqual([]);
+  });
+
+  // File modes are not enforced on Windows; the profile ACL protects the file.
+  it.skipIf(process.platform === "win32")("keeps settings.json owner-only", () => {
+    fs.writeFileSync(settingsPath(), JSON.stringify({ env: { KEEP_ME: "yes" } }), { mode: 0o644 });
+    fs.chmodSync(settingsPath(), 0o644);
+
+    writeClaudeSettings(3456, undefined, "cc-rtr-secret");
+    expect(fs.statSync(settingsPath()).mode & 0o777).toBe(0o600);
+
+    fs.chmodSync(settingsPath(), 0o644);
+    removeClaudeSettings();
+    expect(fs.statSync(settingsPath()).mode & 0o777).toBe(0o600);
   });
 });
