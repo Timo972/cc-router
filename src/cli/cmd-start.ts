@@ -1,7 +1,8 @@
 import { Option, type Command } from "commander";
 import { select, confirm, password as passwordPrompt } from "@inquirer/prompts";
 import chalk from "chalk";
-import { PROXY_PORT, LITELLM_PORT, ACCOUNTS_PATH } from "../config/paths.js";
+import { join, resolve } from "path";
+import { PROXY_PORT, LITELLM_PORT, LITELLM_URL, ACCOUNTS_PATH, CONFIG_DIR } from "../config/paths.js";
 import {
   accountsFileExists,
   readConfig,
@@ -48,14 +49,22 @@ export function registerStart(program: Command): void {
       reconfigure?: boolean;
       autostart?: boolean;
       backgroundService?: boolean;
-    }) => {
+    }, command: Command) => {
+      // A default is not a choice: only what was typed (or set in the
+      // environment, for a value the saved preferences may hold) beats them.
+      const typed = (name: "port" | "accounts"): boolean => command.getOptionValueSource(name) === "cli";
+      const portGiven = typed("port") || process.env["PORT"] !== undefined;
+      const accountsGiven = typed("accounts") || process.env["ACCOUNTS_PATH"] !== undefined;
+
       // Windows login: hand off to the detached, windowless daemon (output in
       // the log file) and exit at once. No prompts: nobody is at this console,
       // and nothing waits for the proxy to answer.
       if (opts.backgroundService) {
+        const service = readConfig().runPreferences;
         const launched = await launchDaemon({
           port: parseInt(opts.port, 10),
-          accountsPath: opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined,
+          accountsPath: accountsGiven ? customAccountsPath(opts.accounts) : service?.accountsPath,
+          litellmUrl: service?.litellmUrl,
           quickHandoff: true,
         });
         if (!launched) process.exitCode = 1;
@@ -66,7 +75,9 @@ export function registerStart(program: Command): void {
       await maybeUpdate();
 
       // ── Step 1: Ensure accounts exist ──────────────────────────────────────
-      if (!accountsFileExists(opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined)) {
+      const savedAccountsPath = opts.foreground || opts.reconfigure ? undefined : readConfig().runPreferences?.accountsPath;
+      const accountsPath = accountsGiven ? customAccountsPath(opts.accounts) : savedAccountsPath;
+      if (!accountsFileExists(accountsPath)) {
         console.log(chalk.yellow("\n  No accounts configured yet.\n"));
         // Nobody can answer the wizard prompt (a container, CI, a script):
         // it hit the closed stdin, said "Cancelled." and exited 130, and a
@@ -136,6 +147,32 @@ export function registerStart(program: Command): void {
         writeConfig(cfg);
       }
 
+      const port = (portGiven ? parseInt(opts.port, 10) : 0) || prefs.port;
+      const litellmUrl = opts.litellm
+        ? (typeof opts.litellm === "string" ? opts.litellm : `http://localhost:${LITELLM_PORT}`)
+        : LITELLM_URL || prefs.litellmUrl;
+
+      // The service definition is rewritten on every `start`, so what it was
+      // installed with has to be saved: a later plain `start` moved it back to
+      // the default port and accounts.
+      if (prefs.mode === "service") {
+        const changed = prefs.port !== port || prefs.accountsPath !== accountsPath || prefs.litellmUrl !== litellmUrl;
+        if (changed) {
+          prefs.port = port;
+          if (accountsPath === undefined) delete prefs.accountsPath; else prefs.accountsPath = accountsPath;
+          if (litellmUrl === undefined) delete prefs.litellmUrl; else prefs.litellmUrl = litellmUrl;
+          writeConfig(cfg);
+        }
+      }
+      const saved = [
+        ...(prefs.port !== PROXY_PORT && prefs.port === port ? [`port ${port}`] : []),
+        ...(prefs.accountsPath !== undefined && prefs.accountsPath === accountsPath ? [`accounts ${accountsPath}`] : []),
+        ...(prefs.litellmUrl !== undefined && prefs.litellmUrl === litellmUrl ? [`LiteLLM ${litellmUrl}`] : []),
+      ];
+      if (saved.length > 0) {
+        console.log(chalk.gray(`  Saved settings in use: ${saved.join(", ")}. To forget them: cc-router start --reconfigure`));
+      }
+
       // ── Step 3: Handle server mode setup ───────────────────────────────────
       if (prefs.serverMode && !cfg.proxySecret) {
         await maybeSetupPassword(cfg);
@@ -145,22 +182,20 @@ export function registerStart(program: Command): void {
       await ensureClaudeCodeConfigured(prefs, cfg);
 
       // ── Step 5: Start according to preferences ─────────────────────────────
-      const port = parseInt(opts.port, 10) || prefs.port;
-      const litellmUrl = opts.litellm
-        ? (typeof opts.litellm === "string" ? opts.litellm : `http://localhost:${LITELLM_PORT}`)
-        : undefined;
-
       if (opts.litellm && typeof opts.litellm !== "string") {
         await ensureLiteLLMRunning();
       }
 
       if (prefs.mode === "foreground") {
-        await startForeground(opts);
+        await startForeground({ port: String(port), litellm: litellmUrl, accounts: accountsPath ?? ACCOUNTS_PATH });
         return;
       }
 
       if (prefs.mode === "service") {
-        await installService(prefs.serverMode, port);
+        if (!await installService({ serverMode: prefs.serverMode, port, accountsPath, litellmUrl })) {
+          process.exitCode = 1;
+          return;
+        }
         // Installing the service is not the same as the proxy being up: if
         // launchd rejects the load, `installService` only warns. Verify, so a
         // failed start is not reported as a success.
@@ -179,7 +214,7 @@ export function registerStart(program: Command): void {
         const launched = await launchDaemon({
           port,
           litellmUrl,
-          accountsPath: opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined,
+          accountsPath,
           serverMode: prefs.serverMode,
         });
         // Not up (busy port, another instance): fail, so `start && claude` stops.
@@ -197,6 +232,16 @@ export function registerStart(program: Command): void {
         printServerModeInstructions(port, cfg.proxySecret);
       }
     });
+}
+
+/**
+ * An accounts file other than the default one, as an absolute path: the
+ * daemon and the service do not run in this directory. `ACCOUNTS_PATH` counts
+ * as chosen too, because a service does not inherit this shell's environment.
+ */
+function customAccountsPath(accounts: string): string | undefined {
+  const path = resolve(accounts);
+  return path === join(CONFIG_DIR, "accounts.json") ? undefined : path;
 }
 
 // ─── Interactive preferences ─────────────────────────────────────────────────

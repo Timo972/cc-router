@@ -504,6 +504,10 @@ export interface RunPreferences {
   serverMode: boolean;
   /** Port to listen on (default 3456) */
   port: number;
+  /** `--accounts` of the auto-start service, when it is not the default file */
+  accountsPath?: string;
+  /** `--litellm` of the auto-start service */
+  litellmUrl?: string;
   /** Automatically configure Claude Code (~/.claude/settings.json) to use the proxy on start */
   configureClaudeCode?: boolean;
 }

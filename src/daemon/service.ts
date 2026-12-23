@@ -5,11 +5,14 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import os from "os";
 import chalk from "chalk";
-import { LOG_PATH } from "../config/paths.js";
+import { ACCOUNTS_PATH, LOG_PATH } from "../config/paths.js";
 import { detectPlatform, type Platform } from "../utils/platform.js";
 import { resolveCliEntry } from "./cli-entry.js";
-import { launchDaemon, type LaunchOptions } from "./launcher.js";
+import { findRunningInstance, type InstanceRecord } from "./instance-lock.js";
+import { launchDaemon, stopDaemon, type LaunchOptions, type StopResult } from "./launcher.js";
 import { rotateLogIfLarge } from "./log-rotation.js";
+import { isProcessAlive, isProxyRunning, readPidRecord, type PidRecord } from "./pid.js";
+import { SHUTDOWN_BUDGET_MS } from "./shutdown.js";
 import { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
 import { windowsSystemTool } from "../utils/windows-tools.js";
 
@@ -30,6 +33,13 @@ const LAUNCHD_LABEL = "com.cc-router.proxy";
  * which SERVICE_HEALTH_TIMEOUT_MS in cmd-start.ts is sized for.
  */
 const LAUNCHD_THROTTLE_SECONDS = 10;
+/**
+ * How long a service manager waits after SIGTERM before it sends SIGKILL: a
+ * little longer than the proxy's own limit. The defaults are shorter (90 s in
+ * the systemd user manager, a system-defined value in launchd), and a proxy
+ * killed while it waits for a token refresh loses that account's login.
+ */
+const SERVICE_STOP_TIMEOUT_SECONDS = SHUTDOWN_BUDGET_MS / 1000 + 5;
 const LAUNCHD_PLIST = join(os.homedir(), "Library", "LaunchAgents", `${LAUNCHD_LABEL}.plist`);
 const SYSTEMD_DIR = join(os.homedir(), ".config", "systemd", "user");
 const SYSTEMD_SERVICE = join(SYSTEMD_DIR, "cc-router.service");
@@ -40,6 +50,15 @@ const WINDOWS_STARTUP_APPROVED_KEY =
   "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run";
 
 // ─── Public API ──────────────────────────────────────────────────────────────
+
+/** What the service runs: the same choices as `cc-router start`. */
+export interface ServiceSettings {
+  serverMode: boolean;
+  port: number;
+  /** Absolute: the service does not run in the directory `start` was typed in. */
+  accountsPath?: string;
+  litellmUrl?: string;
+}
 
 /** Everything `installService` touches, so each platform branch is testable. */
 export interface ServiceDeps {
@@ -52,6 +71,11 @@ export interface ServiceDeps {
   /** Runs `file args` without a shell; rejects on a non-zero exit. */
   run: (file: string, args: string[]) => Promise<void>;
   launchDaemon: (opts: LaunchOptions) => Promise<boolean>;
+  /** The running background proxy (or a previous service run), from the PID file. */
+  readDaemon: () => PidRecord | null;
+  findRunningInstance: (accountsFile: string) => Promise<InstanceRecord | null>;
+  isProxyRunning: (port: number) => Promise<boolean>;
+  stopDaemon: (port: number) => Promise<StopResult>;
   /** Windows: is the Run key entry switched off in Task Manager? */
   isStartupDisabled: () => Promise<boolean>;
   uid: string;
@@ -69,6 +93,13 @@ const defaultServiceDeps = (): ServiceDeps => ({
   rotateLog: path => rotateLogIfLarge(path),
   run: async (file, args) => { await execFileAsync(file, args); },
   launchDaemon: opts => launchDaemon(opts),
+  readDaemon: () => {
+    const record = readPidRecord();
+    return record !== null && isProcessAlive(record.pid) ? record : null;
+  },
+  findRunningInstance: accountsFile => findRunningInstance(accountsFile),
+  isProxyRunning,
+  stopDaemon: port => stopDaemon(port),
   isStartupDisabled: isWindowsStartupDisabled,
   uid: String(process.getuid?.() ?? 501),
   sleep: sleepMs,
@@ -77,18 +108,74 @@ const defaultServiceDeps = (): ServiceDeps => ({
 });
 
 /**
- * Install auto-start and start the proxy on `port`. The port is written into
- * the service definition so the service listens where `start` waits for it.
+ * Install auto-start and start the proxy with `settings`, which are written
+ * into the service definition. False when the service is installed but was not
+ * started, because a proxy that is not ours to stop is in its way.
  */
 export async function installService(
-  serverMode: boolean,
-  port: number,
+  settings: ServiceSettings,
   deps: ServiceDeps = defaultServiceDeps(),
-): Promise<void> {
+): Promise<boolean> {
   switch (deps.platform) {
-    case "macos":  return installMacOS(serverMode, port, deps);
-    case "linux":  return installLinux(serverMode, port, deps);
-    case "windows": return installWindows(serverMode, port, deps);
+    case "macos":  return installMacOS(settings, deps);
+    case "linux":  return installLinux(settings, deps);
+    case "windows": return installWindows(settings, deps);
+  }
+}
+
+/**
+ * Make room for the service. It cannot start while another proxy has the
+ * accounts or the port: it exits 0 then (see startupConflictExitCode), so
+ * nothing would supervise anything until the next login, although a health
+ * check on the port says that all is well.
+ *
+ * A background daemon was started by this CLI and is replaced. Any other
+ * proxy (in a terminal, a container, under PM2) belongs to the user, or to a
+ * supervisor that would start it again: false, and nothing is stopped.
+ */
+async function makeRoomForService(settings: ServiceSettings, deps: ServiceDeps, stopOurs = true): Promise<boolean> {
+  // Read first: a proxy that is shutting down removes this file before its lock.
+  const daemon = deps.readDaemon();
+  const holder = await deps.findRunningInstance(settings.accountsPath ?? ACCOUNTS_PATH);
+  const onPort = holder === null && await deps.isProxyRunning(settings.port);
+  if (holder === null && !onPort) return true;
+  const port = holder?.port ?? settings.port;
+
+  if (stopOurs && daemon !== null && (holder === null ? daemon.port === port : daemon.pid === holder.pid)) {
+    deps.log(chalk.gray(`  Stopping the running proxy (PID ${daemon.pid}) so that the service can take over...`));
+    const result = await deps.stopDaemon(port);
+    // Another one may still be in the way, for example on a new port.
+    if (result === "stopped" || result === "killed") return makeRoomForService(settings, deps, false);
+  }
+  deps.log(chalk.yellow(
+    `⚠ Auto-start is set up, but another proxy already runs on port ${port}${holder ? ` (PID ${holder.pid})` : ""}, and the service cannot run next to it.`,
+  ));
+  deps.log(chalk.gray("  Stop that one where it runs (Ctrl+C in its terminal, or cc-router stop), then run: cc-router start"));
+  return false;
+}
+
+/** Say why nothing happens when `work`, which may wait for a running proxy to exit, takes long. */
+async function explainIfSlow<T>(work: Promise<T>, deps: Pick<ServiceDeps, "log">): Promise<T> {
+  const notice = setTimeout(() => {
+    deps.log(chalk.gray(`  Waiting for the running proxy to exit; it may be finishing a token refresh (up to ${SERVICE_STOP_TIMEOUT_SECONDS} s)...`));
+  }, 5_000);
+  try {
+    return await work;
+  } finally {
+    clearTimeout(notice);
+  }
+}
+
+/**
+ * Tell launchd or systemd that the running service is meant to stay down
+ * until the next `start` or login, without removing auto-start. Needed after
+ * a SIGKILL, which they answer by starting the proxy again. (The Windows Run
+ * key only starts, it supervises nothing.)
+ */
+export async function stopServiceJob(deps: ServiceDeps = defaultServiceDeps()): Promise<void> {
+  if (deps.platform === "macos" && deps.exists(LAUNCHD_PLIST)) await launchctlUnload(deps);
+  if (deps.platform === "linux" && deps.exists(SYSTEMD_SERVICE)) {
+    try { await deps.run("systemctl", ["--user", "stop", "cc-router"]); } catch { /* not running under systemd */ }
   }
 }
 
@@ -131,11 +218,25 @@ function currentUnitEnv(): UnitEnv {
   };
 }
 
+/** The CLI arguments the service runs with. */
+export function serviceStartArgs(settings: Partial<ServiceSettings>): string[] {
+  return [
+    "start", "--foreground",
+    ...(settings.port !== undefined ? ["--port", String(settings.port)] : []),
+    ...(settings.accountsPath !== undefined ? ["--accounts", settings.accountsPath] : []),
+    ...(settings.litellmUrl !== undefined ? ["--litellm", settings.litellmUrl] : []),
+  ];
+}
+
 export { systemdQuote, xmlEscape } from "../utils/service-quoting.js";
 
 // ─── macOS LaunchAgent ───────────────────────────────────────────────────────
 
-export function buildPlist(serverMode: boolean, input: UnitEnv = currentUnitEnv(), port?: number): string {
+export function buildPlist(
+  serverMode: boolean,
+  input: UnitEnv = currentUnitEnv(),
+  startArgs: string[] = serviceStartArgs({}),
+): string {
   const unit: UnitEnv = {
     execPath: xmlEscape(input.execPath),
     cliEntry: xmlEscape(input.cliEntry),
@@ -171,9 +272,8 @@ export function buildPlist(serverMode: boolean, input: UnitEnv = currentUnitEnv(
     <array>
         <string>${unit.execPath}</string>
         <string>${unit.cliEntry}</string>
-        <string>start</string>
-        <string>--foreground</string>
-${port !== undefined ? `        <string>--port</string>\n        <string>${port}</string>\n` : ""}    </array>
+${startArgs.map(arg => `        <string>${xmlEscape(arg)}</string>`).join("\n")}
+    </array>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
@@ -183,6 +283,8 @@ ${port !== undefined ? `        <string>--port</string>\n        <string>${port}
     </dict>
     <key>ThrottleInterval</key>
     <integer>${LAUNCHD_THROTTLE_SECONDS}</integer>
+    <key>ExitTimeOut</key>
+    <integer>${SERVICE_STOP_TIMEOUT_SECONDS}</integer>
     <key>StandardOutPath</key>
     <string>${unit.logPath}</string>
     <key>StandardErrorPath</key>
@@ -205,12 +307,15 @@ export interface BootstrapAfterTeardownOptions {
   run: LaunchctlRunner;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
-  /** Total budget for teardown + bootstrap. Default 10s. */
+  /** How long the old job may take to disappear. Default: a little over ExitTimeOut. */
+  teardownTimeoutMs?: number;
+  /** How long launchd may keep rejecting the bootstrap after that. Default 10s. */
   timeoutMs?: number;
 }
 
 const TEARDOWN_POLL_MS = 200;
-const TEARDOWN_TIMEOUT_MS = 10_000;
+const TEARDOWN_TIMEOUT_MS = (SERVICE_STOP_TIMEOUT_SECONDS + 5) * 1000;
+const BOOTSTRAP_TIMEOUT_MS = 10_000;
 
 /**
  * Load a LaunchAgent that may have just been booted out.
@@ -223,30 +328,18 @@ const TEARDOWN_TIMEOUT_MS = 10_000;
  * raced launchd's teardown, warned, and left nothing running.
  *
  * So: poll until launchd no longer knows the label, then bootstrap, retrying
- * until a shared deadline because launchd can still reject briefly after the
- * job disappears from `print`.
+ * for a while because launchd can still reject briefly after the job
+ * disappears from `print`. The old proxy may take its whole shutdown budget
+ * to go, so the two waits have limits of their own.
  */
 export async function bootstrapAfterTeardown(
   opts: BootstrapAfterTeardownOptions,
 ): Promise<boolean> {
-  const { uid, label, plistPath, run, sleep, now } = opts;
-  const deadline = now() + (opts.timeoutMs ?? TEARDOWN_TIMEOUT_MS);
+  const { uid, plistPath, run, sleep, now } = opts;
+  if (!await waitForTeardown(opts)) return false;
 
-  // Phase 1 — wait for launchd to forget the old job.
-  for (;;) {
-    let stillLoaded: boolean;
-    try {
-      await run(["print", `gui/${uid}/${label}`]);
-      stillLoaded = true;
-    } catch {
-      stillLoaded = false; // `print` fails once the label is gone
-    }
-    if (!stillLoaded) break;
-    if (now() >= deadline) return false;
-    await sleep(TEARDOWN_POLL_MS);
-  }
-
-  // Phase 2 — bootstrap, retrying while launchd finishes releasing the label.
+  // Bootstrap, retrying while launchd finishes releasing the label.
+  const deadline = now() + (opts.timeoutMs ?? BOOTSTRAP_TIMEOUT_MS);
   for (;;) {
     try {
       await run(["bootstrap", `gui/${uid}`, plistPath]);
@@ -258,34 +351,55 @@ export async function bootstrapAfterTeardown(
   }
 }
 
+/** Wait for launchd to forget the old job. False when it never does. */
+async function waitForTeardown(
+  opts: Pick<BootstrapAfterTeardownOptions, "uid" | "label" | "run" | "sleep" | "now" | "teardownTimeoutMs">,
+): Promise<boolean> {
+  const deadline = opts.now() + (opts.teardownTimeoutMs ?? TEARDOWN_TIMEOUT_MS);
+  for (;;) {
+    try {
+      await opts.run(["print", `gui/${opts.uid}/${opts.label}`]);
+    } catch {
+      return true; // `print` fails once the label is gone
+    }
+    if (opts.now() >= deadline) return false;
+    await opts.sleep(TEARDOWN_POLL_MS);
+  }
+}
+
 function sleepMs(ms: number): Promise<void> {
   return new Promise(r => setTimeout(r, ms));
 }
 
-async function installMacOS(serverMode: boolean, port: number, deps: ServiceDeps): Promise<void> {
+async function installMacOS(settings: ServiceSettings, deps: ServiceDeps): Promise<boolean> {
   // Ensure LaunchAgents dir exists
   const launchAgentsDir = dirname(LAUNCHD_PLIST);
   if (!deps.exists(launchAgentsDir)) deps.mkdir(launchAgentsDir);
 
-  // Unload existing if present (ignore errors)
+  const job = {
+    uid: deps.uid,
+    label: LAUNCHD_LABEL,
+    plistPath: LAUNCHD_PLIST,
+    run: (args: string[]) => deps.run("launchctl", args),
+    sleep: deps.sleep,
+    now: deps.now,
+  };
+
+  // Unload existing if present (ignore errors), and let its proxy exit: what
+  // still runs after that is not this service.
   if (deps.exists(LAUNCHD_PLIST)) {
     await launchctlUnload(deps);
+    await explainIfSlow(waitForTeardown(job), deps);
   }
 
   // launchd appends to the log itself (StandardOutPath), so keep it bounded
   // here, before the job opens it.
   const unit = deps.unitEnv();
   deps.rotateLog(unit.logPath);
-  deps.writeFile(LAUNCHD_PLIST, buildPlist(serverMode, unit, port));
+  deps.writeFile(LAUNCHD_PLIST, buildPlist(settings.serverMode, unit, serviceStartArgs(settings)));
+  if (!await makeRoomForService(settings, deps)) return false;
 
-  const loaded = await bootstrapAfterTeardown({
-    uid: deps.uid,
-    label: LAUNCHD_LABEL,
-    plistPath: LAUNCHD_PLIST,
-    run: args => deps.run("launchctl", args),
-    sleep: deps.sleep,
-    now: deps.now,
-  });
+  const loaded = await bootstrapAfterTeardown(job);
 
   if (!loaded) {
     // Last resort for hosts where `bootstrap` is unavailable rather than busy.
@@ -294,10 +408,11 @@ async function installMacOS(serverMode: boolean, port: number, deps: ServiceDeps
     } catch (err) {
       deps.log(chalk.yellow(`⚠ Could not auto-load the LaunchAgent: ${(err as Error).message}`));
       deps.log(chalk.gray(`  Load manually: launchctl load ${LAUNCHD_PLIST}`));
-      return;
+      return true;
     }
   }
   deps.log(chalk.green("✓ Auto-start on boot configured (macOS LaunchAgent)"));
+  return true;
 }
 
 async function uninstallMacOS(): Promise<void> {
@@ -323,27 +438,38 @@ async function launchctlUnload(deps: Pick<ServiceDeps, "run" | "uid">): Promise<
 
 // ─── Linux systemd user service ──────────────────────────────────────────────
 
-export function buildSystemdUnit(serverMode: boolean, unit: UnitEnv = currentUnitEnv(), port?: number): string {
+/** Seconds between restarts of a failed run, the same pace as launchd's throttle. */
+const SYSTEMD_RESTART_SECONDS = LAUNCHD_THROTTLE_SECONDS;
+
+export function buildSystemdUnit(
+  serverMode: boolean,
+  unit: UnitEnv = currentUnitEnv(),
+  startArgs: string[] = serviceStartArgs({}),
+): string {
   const env = [`PATH=${unit.path}`, ...(serverMode ? ["HOST=0.0.0.0"] : []), "CC_ROUTER_SERVICE=1"];
   const envLine = env.map(assignment => `Environment=${systemdQuote(assignment)}`).join("\n");
-  const execStart = [unit.execPath, unit.cliEntry, "start", "--foreground", ...(port !== undefined ? ["--port", String(port)] : [])]
+  const execStart = [unit.execPath, unit.cliEntry, ...startArgs]
     .map(word => systemdQuote(word, true))
     .join(" ");
 
-  // StartLimit* belong in [Unit] since systemd 230; under [Service] they are
-  // ignored and a failing start was retried forever.
+  // StartLimitIntervalSec=0 turns the start limit off. A unit that reaches it
+  // stays failed until somebody starts it by hand, and at boot a HOST address
+  // can take longer to appear than any limit allows. The conflicts that a
+  // restart cannot resolve exit 0 (see startupConflictExitCode), and
+  // RestartSec keeps the rest slow, as on macOS.
+  //
+  // Ordering after network-online.target would not help: it is a unit of the
+  // system manager, and the user manager this unit runs in does not have it.
   return `[Unit]
 Description=CC-Router: round-robin proxy for Claude Max
-After=network-online.target
-Wants=network-online.target
-StartLimitIntervalSec=60
-StartLimitBurst=5
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 ExecStart=${execStart}
 Restart=on-failure
-RestartSec=5
+RestartSec=${SYSTEMD_RESTART_SECONDS}
+TimeoutStopSec=${SERVICE_STOP_TIMEOUT_SECONDS}
 ${envLine}
 
 [Install]
@@ -351,17 +477,20 @@ WantedBy=default.target
 `;
 }
 
-async function installLinux(serverMode: boolean, port: number, deps: ServiceDeps): Promise<void> {
+async function installLinux(settings: ServiceSettings, deps: ServiceDeps): Promise<boolean> {
   if (!deps.exists(SYSTEMD_DIR)) deps.mkdir(SYSTEMD_DIR);
 
-  deps.writeFile(SYSTEMD_SERVICE, buildSystemdUnit(serverMode, deps.unitEnv(), port));
+  deps.writeFile(SYSTEMD_SERVICE, buildSystemdUnit(settings.serverMode, deps.unitEnv(), serviceStartArgs(settings)));
 
   try {
     await deps.run("systemctl", ["--user", "daemon-reload"]);
     await deps.run("systemctl", ["--user", "enable", "cc-router"]);
     // `start` is a no-op for an active unit, so a rewritten unit (new port,
-    // new CLI path) never took effect. `restart` starts it when it is not.
-    await deps.run("systemctl", ["--user", "restart", "cc-router"]);
+    // new CLI path) never took effect. Not `restart`: once the unit is down,
+    // a proxy that is still running is not this service.
+    await explainIfSlow(deps.run("systemctl", ["--user", "stop", "cc-router"]), deps);
+    if (!await makeRoomForService(settings, deps)) return false;
+    await deps.run("systemctl", ["--user", "start", "cc-router"]);
     deps.log(chalk.green("✓ Auto-start on boot configured (systemd user service)"));
     deps.log(chalk.gray("  Logs: journalctl --user-unit cc-router -f"));
     deps.log(chalk.gray("  Tip for headless servers: loginctl enable-linger $(whoami)"));
@@ -369,6 +498,7 @@ async function installLinux(serverMode: boolean, port: number, deps: ServiceDeps
     deps.log(chalk.yellow(`⚠ systemd setup issue: ${(err as Error).message}`));
     deps.log(chalk.gray(`  Enable manually: systemctl --user enable --now cc-router`));
   }
+  return true;
 }
 
 async function uninstallLinux(): Promise<void> {
@@ -393,6 +523,10 @@ async function uninstallLinux(): Promise<void> {
  * the detached, windowless daemon (output in LOG_PATH, like background mode)
  * and exits. Running `start --foreground` there kept a console window open
  * whose closing killed the proxy, and its output never reached `cc-router logs`.
+ *
+ * `--accounts` and `--litellm` are not in it: a Run key command may have at
+ * most 260 characters, which two paths nearly fill. `--background-service`
+ * takes them from the saved preferences.
  */
 function buildWindowsCommand(port: number, unit: UnitEnv = currentUnitEnv()): string {
   return `"${unit.execPath}" "${unit.cliEntry}" start --background-service --port ${port}`;
@@ -412,7 +546,8 @@ export function buildWindowsAutostartCommand(
   return `cmd /c "${env}${command}"`;
 }
 
-async function installWindows(serverMode: boolean, port: number, deps: ServiceDeps): Promise<void> {
+async function installWindows(settings: ServiceSettings, deps: ServiceDeps): Promise<boolean> {
+  const { serverMode, port, accountsPath, litellmUrl } = settings;
   const cmd = buildWindowsAutostartCommand(serverMode, buildWindowsCommand(port, deps.unitEnv()));
 
   try {
@@ -436,7 +571,11 @@ async function installWindows(serverMode: boolean, port: number, deps: ServiceDe
 
   // The Run key only fires at the next login. Start the proxy now through the
   // same detached daemon path, or `start` waits for a proxy nobody started.
-  await deps.launchDaemon({ port, serverMode });
+  // A daemon that already runs on this port is what the next login would
+  // start too (nothing supervises it either way), so it may stay.
+  if (!await deps.isProxyRunning(port) && !await makeRoomForService(settings, deps)) return false;
+  await deps.launchDaemon({ port, serverMode, accountsPath, litellmUrl });
+  return true;
 }
 
 /**

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { buildPlist, buildSystemdUnit, type UnitEnv } from "../daemon/service.js";
+import { SHUTDOWN_BUDGET_MS } from "../daemon/shutdown.js";
 
 const ENV: UnitEnv = {
   execPath: "/usr/local/bin/node",
@@ -18,14 +19,25 @@ function section(unit: string, name: string): string {
 }
 
 describe("systemd unit", () => {
-  it("puts the start limits in [Unit], where systemd 230+ reads them", () => {
-    // Under [Service] they are ignored, so a port conflict restarted forever.
+  it("keeps trying after a failed start, in [Unit], where systemd 230+ reads it", () => {
+    // Five starts in 60 s with RestartSec=5: after about 25 s systemd gave up
+    // for good, while a HOST address can take longer to appear at boot.
     const unit = buildSystemdUnit(false, ENV);
 
-    expect(section(unit, "Unit")).toContain("StartLimitIntervalSec=60");
-    expect(section(unit, "Unit")).toContain("StartLimitBurst=5");
+    expect(section(unit, "Unit")).toMatch(/^StartLimitIntervalSec=0$/m);
+    expect(unit).not.toContain("StartLimitBurst");
     expect(section(unit, "Service")).not.toContain("StartLimit");
-    expect(section(unit, "Service")).toContain("Restart=on-failure");
+    expect(section(unit, "Service")).toMatch(/^Restart=on-failure$/m);
+    expect(section(unit, "Service")).toMatch(/^RestartSec=10$/m);
+  });
+
+  it("names no unit that the user manager does not have", () => {
+    expect(buildSystemdUnit(false, ENV)).not.toContain("network-online.target");
+  });
+
+  it("gives the proxy time to save a token before SIGKILL", () => {
+    const [, seconds] = /^TimeoutStopSec=(\d+)$/m.exec(section(buildSystemdUnit(false, ENV), "Service"))!;
+    expect(Number(seconds) * 1000).toBeGreaterThan(SHUTDOWN_BUDGET_MS);
   });
 });
 
@@ -35,6 +47,11 @@ describe("launchd plist", () => {
 
     expect(plist).toMatch(/<key>KeepAlive<\/key>\s*<dict>\s*<key>SuccessfulExit<\/key>\s*<false\/>\s*<\/dict>/);
     expect(plist).toMatch(/<key>ThrottleInterval<\/key>\s*<integer>10<\/integer>/);
+  });
+
+  it("gives the proxy time to save a token before SIGKILL", () => {
+    const [, seconds] = /<key>ExitTimeOut<\/key>\s*<integer>(\d+)<\/integer>/.exec(buildPlist(false, ENV))!;
+    expect(Number(seconds) * 1000).toBeGreaterThan(SHUTDOWN_BUDGET_MS);
   });
 });
 

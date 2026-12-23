@@ -1,5 +1,6 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resolve } from "node:path";
 import type { RunPreferences } from "../config/manager.js";
 
 /**
@@ -10,7 +11,7 @@ import type { RunPreferences } from "../config/manager.js";
 const mocks = vi.hoisted(() => ({
   config: {} as { runPreferences?: unknown },
   installed: false,
-  installService: vi.fn(async (_serverMode: boolean, _port: number) => {}),
+  installService: vi.fn(async (_settings: unknown) => true),
   uninstallService: vi.fn(async () => {}),
   launchDaemon: vi.fn(async (_opts?: unknown) => true),
   writeConfig: vi.fn((_cfg: unknown) => {}),
@@ -28,6 +29,7 @@ vi.mock("../daemon/pid.js", async importOriginal => ({
 }));
 vi.mock("../daemon/service.js", () => ({
   installService: mocks.installService,
+  stopServiceJob: async () => {},
   uninstallService: mocks.uninstallService,
   isServiceInstalled: () => mocks.installed,
 }));
@@ -67,11 +69,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   mocks.config = {};
   mocks.installed = false;
+  for (const name of ["PORT", "ACCOUNTS_PATH", "LITELLM_URL"]) vi.stubEnv(name, undefined);
   lines = [];
   vi.spyOn(console, "log").mockImplementation((line?: unknown) => { lines.push(String(line)); });
 });
 afterEach(() => {
   process.exitCode = undefined;
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
 });
 
@@ -81,17 +85,65 @@ describe("cc-router start --autostart", () => {
 
     await run("start", "--autostart", "--port", "4100");
 
-    expect(mocks.installService).toHaveBeenCalledWith(false, 4100);
+    expect(mocks.installService).toHaveBeenCalledWith({ serverMode: false, port: 4100 });
     expect(mocks.launchDaemon).not.toHaveBeenCalled();
-    expect(mocks.writeConfig).toHaveBeenCalledWith({ runPreferences: prefs("service") });
+    expect(mocks.writeConfig).toHaveBeenCalledWith({ runPreferences: { ...prefs("service"), port: 4100 } });
   });
 
   it("works without a terminal and without saved preferences", async () => {
     await run("start", "--autostart", "--port", "4100");
 
-    expect(mocks.installService).toHaveBeenCalledWith(false, 4100);
+    expect(mocks.installService).toHaveBeenCalledWith({ serverMode: false, port: 4100 });
     // Nobody was asked, so Claude Code's settings are left alone.
     expect(mocks.config.runPreferences).toMatchObject({ mode: "service", configureClaudeCode: false });
+  });
+});
+
+/**
+ * Every `start` in service mode rewrites the service definition. It left out
+ * --accounts and --litellm, and a plain `start` later moved the service back
+ * to the default port.
+ */
+describe("cc-router start in service mode", () => {
+  const work = resolve("work.json");
+  const settings = { serverMode: false, port: 4100, accountsPath: work, litellmUrl: "http://localhost:4000" };
+
+  it("passes --accounts (absolute) and --litellm on, and uses all of them again next time", async () => {
+    mocks.config = { runPreferences: prefs("service") };
+
+    await run("start", "--port", "4100", "--accounts", "work.json", "--litellm", "http://localhost:4000");
+    expect(mocks.installService).toHaveBeenLastCalledWith(settings);
+
+    const output = await run("start");
+    expect(mocks.installService).toHaveBeenCalledTimes(2);
+    expect(mocks.installService).toHaveBeenLastCalledWith(settings);
+    expect(output).toContain(`port 4100, accounts ${work}, LiteLLM http://localhost:4000`);
+    expect(output).toContain("--reconfigure");
+  });
+
+  it("lets a typed value replace a saved one, the default included", async () => {
+    mocks.config = { runPreferences: { ...prefs("service"), port: 4100, accountsPath: work } };
+
+    await run("start", "--port", "3456");
+
+    expect(mocks.installService).toHaveBeenLastCalledWith({ serverMode: false, port: 3456, accountsPath: work });
+    expect(mocks.config.runPreferences).toMatchObject({ port: 3456, accountsPath: work });
+  });
+
+  it("writes nothing when nothing changed", async () => {
+    mocks.config = { runPreferences: prefs("service") };
+
+    expect(await run("start")).not.toContain("Saved settings");
+    expect(mocks.writeConfig).not.toHaveBeenCalled();
+  });
+
+  it("exits 1 when another proxy keeps the service from starting", async () => {
+    // Its health check answers, which used to count as success.
+    mocks.config = { runPreferences: prefs("service") };
+    mocks.installService.mockResolvedValueOnce(false);
+
+    expect(await run("start")).not.toContain("✓");
+    expect(process.exitCode).toBe(1);
   });
 });
 

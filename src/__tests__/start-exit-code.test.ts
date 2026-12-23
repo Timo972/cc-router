@@ -14,13 +14,13 @@ vi.mock("../daemon/launcher.js", () => ({
   launchDaemon: mocks.launchDaemon,
   waitForHealth: vi.fn(async () => true),
 }));
-vi.mock("../daemon/service.js", () => ({ installService: vi.fn(async () => {}), isServiceInstalled: () => true }));
+vi.mock("../daemon/service.js", () => ({ installService: vi.fn(async () => true), isServiceInstalled: () => true }));
 vi.mock("../utils/claude-config.js", () => ({
   writeClaudeSettings: vi.fn(),
   readClaudeProxySettings: () => ({ baseUrl: "http://localhost:3456" }),
 }));
 const { runPreferences } = vi.hoisted(() => ({
-  runPreferences: { mode: "background", serverMode: false, port: 3456, configureClaudeCode: false } as const,
+  runPreferences: { mode: "background", serverMode: false, port: 3456, configureClaudeCode: false } as Record<string, unknown>,
 }));
 vi.mock("../config/manager.js", async importOriginal => ({
   ...(await importOriginal<typeof import("../config/manager.js")>()),
@@ -76,6 +76,24 @@ describe("cc-router start --background-service (Windows Run key)", () => {
     // quickHandoff: the Run key launcher returns at once instead of waiting for health.
     expect(mocks.launchDaemon).toHaveBeenCalledWith({ port: 4100, accountsPath: undefined, quickHandoff: true });
     expect(process.exitCode).toBeUndefined();
+  });
+
+  it("takes --accounts and --litellm from the saved preferences: the Run key has no room for them", async () => {
+    Object.assign(runPreferences, { accountsPath: "D:\\work.json", litellmUrl: "http://localhost:4000" });
+    try {
+      mocks.launchDaemon.mockResolvedValueOnce(true);
+      const program = new Command();
+      registerStart(program);
+
+      await program.parseAsync(["start", "--background-service", "--port", "4100"], { from: "user" });
+
+      expect(mocks.launchDaemon).toHaveBeenCalledWith({
+        port: 4100, accountsPath: "D:\\work.json", litellmUrl: "http://localhost:4000", quickHandoff: true,
+      });
+    } finally {
+      delete runPreferences["accountsPath"];
+      delete runPreferences["litellmUrl"];
+    }
   });
 
   it("exits non-zero when the daemon did not come up", async () => {
