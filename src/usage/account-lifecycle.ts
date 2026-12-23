@@ -2,7 +2,7 @@
  * Import direction deliberately excludes config/manager and runtime. */
 import { closeSync, existsSync, fsyncSync, openSync, readFileSync, statSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { UsageStore } from "./store.js";
+import { UsageStore, UsageStoreLockedError } from "./store.js";
 import { boundedString, object, usageProvider, type UsageProvider } from "./types.js";
 import { renameWithRetry } from "../utils/rename-with-retry.js";
 
@@ -14,6 +14,17 @@ interface Transition {
   /** Older transition files always came from an existing accounts.json. */
   previousFileExisted?: boolean;
   rename?: { oldId: string; newId: string };
+}
+/** An account was to be added, removed or renamed while another live cc-router runs on the same
+ * accounts. That router keeps its accounts in memory and rewrites accounts.json from there with
+ * its next token refresh, which would silently undo the change. */
+export class AccountsInUseError extends Error {
+  constructor(cause: UsageStoreLockedError) {
+    super("Cannot add, remove or rename accounts: another cc-router seems to be running with them and would undo the change. Nothing was saved. "
+      + "Stop it (cc-router stop --keep-config), or set the PORT environment variable to its port so that this command reaches it, then try again. "
+      + cause.message, { cause });
+    this.name = "AccountsInUseError";
+  }
 }
 const writers = new Map<string, { store: UsageStore; failed?: () => void }>();
 const renameHints = new Map<string, { oldId: string; newId: string }>();
@@ -127,9 +138,13 @@ export function withUsageRename<T>(accountsPath: string, oldId: string, newId: s
 }
 export function coordinateAccountWrite(accountsPath: string, previous: readonly { id: string; provider?: string }[], next: readonly { id: string; provider?: string }[], persist: () => void): void {
   const directory = usageDirectoryForAccounts(accountsPath);
-  // Ordinary rotating-token writes have no identity effects and never depend on history availability.
+  // Writes that keep every account (tokens, settings) have no identity effects and never depend on
+  // history availability, not even on who holds it. They usually carry a rotated refresh token whose
+  // predecessor is already void: refusing one loses that login for certain.
   if (sameIdentities(previous, next) || !existsSync(directory)) { persist(); return; }
-  const registered = writers.get(resolve(directory)); let store: UsageStore | undefined;
+  // A store that another writer took over is no longer ours: ask who holds it now, like anyone else.
+  const owner = writers.get(resolve(directory)); const registered = owner?.store.ownsClaim() ? owner : undefined;
+  let store: UsageStore | undefined;
   let before: AccountAlias[]; let after: AccountAlias[];
   try {
     before = aliases(previous); after = aliases(next);
@@ -137,11 +152,12 @@ export function coordinateAccountWrite(accountsPath: string, previous: readonly 
     recoverAccountTransition(store, directory, before);
     reconcileUsageAccounts(store, before);
   } catch (error) {
-    // Credential writes never wait for usage history (another writer, a stale lock, an unresolved
+    if (!registered) { try { store?.close(); } catch { /* The store keeps its own uncertainty markers. */ } }
+    if (error instanceof UsageStoreLockedError) throw new AccountsInUseError(error);
+    // Otherwise credential writes never wait for usage history (a damaged store, an unresolved
     // transition, an account id the history rejects). Nothing is journaled for this change; the
     // next router start reconciles the usage accounts with accounts.json, and a pending
     // transition is retargeted to the saved aliases for its recovery.
-    if (!registered) { try { store?.close(); } catch { /* The store keeps its own uncertainty markers. */ } }
     console.warn(`Warning: usage history bookkeeping skipped for this account change (${error instanceof Error ? error.message : String(error)}); it is reconciled when the router next starts.`);
     persist();
     try { retargetPendingTransition(directory, previous, next); }
