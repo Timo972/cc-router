@@ -2,6 +2,7 @@ import type { ProviderAccount } from "../types.js";
 import { decodeOpenAIPlan } from "./usage.js";
 import { createHeaderDeadline } from "../../proxy/transport-timing.js";
 import { logError } from "../../proxy/logger.js";
+import { newRefreshesStopped } from "../../proxy/refresh-gate.js";
 import {
   createCorrelationId,
   formatTransportDiagnostic,
@@ -23,6 +24,8 @@ const CHECK_INTERVAL_MS = 5 * 60 * 1000;
 export const OPENAI_REFRESH_TIMEOUT_MS = 15_000;
 
 const refreshLocks = new WeakMap<OpenAISubscriptionAccount, Promise<boolean>>();
+/** The same refreshes, in a form a shutdown can wait for. */
+const refreshesInFlight = new Set<Promise<boolean>>();
 
 /**
  * Accounts whose most recently rotated credentials have NOT been confirmed
@@ -145,6 +148,7 @@ export function needsOpenAIRefresh(account: Pick<OpenAISubscriptionAccount, "exp
 export async function refreshOpenAISubscriptionToken(account: OpenAISubscriptionAccount): Promise<boolean> {
   const existing = refreshLocks.get(account);
   if (existing) return existing;
+  if (newRefreshesStopped()) return false;
 
   const promise = withTelemetrySpan("oauth.refresh", { provider: "openai" }, async span => {
     const refreshed = await doRefresh(account, span);
@@ -152,11 +156,22 @@ export async function refreshOpenAISubscriptionToken(account: OpenAISubscription
     return refreshed;
   });
   refreshLocks.set(account, promise);
+  refreshesInFlight.add(promise);
   try {
     return await promise;
   } finally {
     refreshLocks.delete(account);
+    refreshesInFlight.delete(promise);
   }
+}
+
+/**
+ * Wait for every OpenAI token refresh in flight. A refresh rotates the refresh
+ * token, so a shutdown that saved before the answer landed would write the
+ * old one, which the server has already retired.
+ */
+export async function waitForOpenAIRefreshes(): Promise<void> {
+  await Promise.allSettled([...refreshesInFlight]);
 }
 
 export async function prepareOpenAIAccountForRequest(

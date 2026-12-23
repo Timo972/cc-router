@@ -14,7 +14,15 @@ import type { IncomingMessage } from "http";
 import type { Socket } from "net";
 import type { Request, Response } from "express";
 import { EmptyPoolError, NoEligibleAccountError, TokenPool } from "./token-pool.js";
-import { expireTokenOnlyAccount, needsRefresh, refreshAccountIfCurrent, refreshAccountsOnce, saveAccounts, startRefreshLoop } from "./token-refresher.js";
+import {
+  expireTokenOnlyAccount,
+  needsRefresh,
+  refreshAccountIfCurrent,
+  refreshAccountsOnce,
+  saveAccounts,
+  startRefreshLoop,
+  waitForAllAccountRefreshes,
+} from "./token-refresher.js";
 import { createAccountRefreshRunner, type AccountRefreshResult } from "./account-refresh.js";
 import { loadAccounts, loadOpenAIAccounts, saveOpenAIAccountsToPath, accountsFileExists, readAccountsFromPath, readConfig, writeConfig, getAutoFailoverEnabled, getProxyRequestTimeoutMs, migrateLegacyAccountProviders, setProviderAccountsEnabled, upsertAccountRecord, removeAccountRecordById } from "../config/manager.js";
 import { createRefreshAllRunner, describeRefreshAll, refreshAllAccounts } from "./pool-refresh.js";
@@ -38,6 +46,18 @@ import { mountAnthropicMessagesRoute, withOAuthBeta } from "./anthropic-messages
 import { PROXY_PORT, LITELLM_URL, ACCOUNTS_PATH } from "../config/paths.js";
 import { loadGrokHealthSnapshots, type GrokAccountSnapshot } from "../providers/xai/overview.js";
 import { writePid, removePid, managesPidFile } from "../daemon/pid.js";
+import { acquireInstanceLock } from "../daemon/instance-lock.js";
+import { describeInstanceConflict, describeListenError, describePortInUse, portHoldersWithin, startupConflictExitCode } from "../daemon/startup-conflict.js";
+import { listListeningPids } from "../daemon/launcher.js";
+import {
+  REFRESH_SHUTDOWN_WAIT_MS,
+  registerShutdownRoute,
+  settleWithin,
+  shutdownExitCode,
+  shutdownSignals,
+  TELEMETRY_SHUTDOWN_DEADLINE_MS,
+} from "../daemon/shutdown.js";
+import { stopNewRefreshes } from "./refresh-gate.js";
 import type { Account, AccountRateLimits, AccountRecord } from "./types.js";
 import { isTokenOnly } from "./types.js";
 import { applyOpenAIAccountPatch, validateAccountPatchBody } from "./account-patch.js";
@@ -51,6 +71,7 @@ import {
   refreshOpenAIAccountsOnce,
   refreshAndPersistOpenAIAccount,
   startOpenAIRefreshLoop,
+  waitForOpenAIRefreshes,
   type OpenAISubscriptionAccount,
 } from "../providers/openai/token-refresher.js";
 import { createOpenAIAccount } from "../providers/openai/account-state.js";
@@ -98,9 +119,6 @@ import { createAllowanceView } from "./allowance.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts, type AccountProvider } from "../config/manager.js";
-
-/** Upper bound on how long a shutdown may wait for telemetry to drain. */
-const TELEMETRY_SHUTDOWN_DEADLINE_MS = 1_000;
 
 /** How often a busy secondary loopback bind ([::1]:<port>) is retried. */
 const SECONDARY_BIND_RETRY_MS = 2_000;
@@ -677,6 +695,18 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     process.exit(1);
   }
 
+  // One proxy per accounts file: a second refresh loop would rotate the same
+  // refresh tokens. Taken before anything below writes the accounts file.
+  const instanceLockResult = await acquireInstanceLock(accountsFile, port, undefined, process.env["HOST"]);
+  if (!instanceLockResult.acquired) {
+    const [first, ...rest] = describeInstanceConflict(accountsFile, instanceLockResult.holder);
+    console.error(chalk.red(`\n${first}`));
+    for (const line of rest) console.error(chalk.yellow(line));
+    process.exit(startupConflictExitCode());
+  }
+  const instanceLock = instanceLockResult.lock;
+  process.once("exit", () => instanceLock.release());
+
   migrateLegacyAccountProviders(accountsPath);
   const accounts = accountsPath ? readAccountsFromPath(accountsPath) : loadAccounts();
   const openAIAccounts = loadOpenAIAccounts(accountsPath).map(createOpenAIAccount);
@@ -824,6 +854,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     const presentedBuf = Buffer.from(presented, "utf-8");
     return presentedBuf.length === secretBuf.length && timingSafeEqual(presentedBuf, secretBuf);
   };
+
+  // For `cc-router stop`. In front of the secret check: it has its own, the
+  // per-run token from the lock (see SHUTDOWN_TOKEN_HEADER).
+  registerShutdownRoute(app, { onShutdown: () => { void shutdown(); }, token: instanceLock.shutdownToken });
 
   if (secretBuf) {
     app.use((req, res, next) => {
@@ -1984,22 +2018,68 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   }));
 
   // ─── Graceful shutdown ────────────────────────────────────────────────────
+  /** Run one final step. A failure is logged, and the steps after it still run. */
+  const finalStep = (what: string, run: () => void): boolean => {
+    try {
+      run();
+      return true;
+    } catch (error) {
+      console.error(chalk.red(`  ✗ Could not ${what}: ${error instanceof Error ? error.message : String(error)}`));
+      return false;
+    }
+  };
+  /**
+   * Save every token held in memory before the process goes away (shutdown,
+   * or the restart after an auto-update). True when every step succeeded.
+   */
+  const saveForExit = async (): Promise<boolean> => {
+    const stopped = finalStep("stop the background refreshers", () => {
+      usageRefresher.stop();
+      openAIUsageRefresher.stop();
+      accountInfoCache.stop();
+    });
+    // A refresh in flight rotates its refresh token: saving before its answer
+    // lands would write the old one, which the server has already retired.
+    stopNewRefreshes();
+    const refreshes = Promise.all([waitForAllAccountRefreshes(), waitForOpenAIRefreshes()]);
+    const quietMs = 1_000;
+    if (!await settleWithin(refreshes, quietMs)) {
+      console.log(chalk.yellow(
+        `  Waiting for a token refresh to finish, so its new login is not lost (up to ${REFRESH_SHUTDOWN_WAIT_MS / 1000} s)...`,
+      ));
+      if (!await settleWithin(refreshes, REFRESH_SHUTDOWN_WAIT_MS - quietMs)) {
+        console.error(chalk.yellow(
+          `  Still running after ${REFRESH_SHUTDOWN_WAIT_MS / 1000} s, saving what is in memory.`,
+        ));
+      }
+    }
+    const results = [
+      stopped,
+      finalStep("save the Claude accounts", () => persistAnthropicAccounts(pool.getAll())),
+      finalStep("save the OpenAI accounts", () => persistOpenAIAccounts(openAIAccounts)),
+      finalStep("close the usage store", () => usageRuntime.close()),
+    ];
+    return results.every(Boolean);
+  };
+
   let shuttingDown = false;
   const shutdown = async (): Promise<void> => {
-    // A second signal while the bounded telemetry flush runs must not repeat
-    // the persistence work below.
+    // A second signal while the bounded waits below run must not repeat the
+    // persistence work.
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(chalk.yellow("\nShutting down — saving tokens..."));
-    usageRefresher.stop();
-    openAIUsageRefresher.stop();
-    accountInfoCache.stop();
-    try { persistAnthropicAccounts(pool.getAll()); } finally { usageRuntime.close(); }
-    if (managesPidFile()) {
-      removePid();
+    console.log(chalk.yellow("\nShutting down, saving tokens..."));
+    // Whatever fails, the PID file and the lock go and the process exits:
+    // a proxy left half shut down would hold both without serving anything.
+    let saved = false;
+    try {
+      saved = await saveForExit();
+    } finally {
+      const pidRemoved = finalStep("remove the PID file", () => { if (managesPidFile()) removePid(); });
+      const released = finalStep("release the accounts lock", () => instanceLock.release());
+      try { await shutdownTelemetryWithin(TELEMETRY_SHUTDOWN_DEADLINE_MS); } catch { /* best effort */ }
+      process.exit(shutdownExitCode(saved && pidRemoved && released));
     }
-    await shutdownTelemetryWithin(TELEMETRY_SHUTDOWN_DEADLINE_MS);
-    process.exit(0);
   };
   // ─── Update handling ──────────────────────────────────────────────────────
   // Auto-update is OFF by default: installing code unattended from the npm
@@ -2021,8 +2101,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
         const ok = await performUpdate(check.latest);
         if (ok) {
           console.log(chalk.green("[auto-update] Restarting with new version..."));
-          persistAnthropicAccounts(pool.getAll());
-          usageRuntime.close();
+          await saveForExit();
           restartSelf();
         }
       } catch (err) {
@@ -2092,7 +2171,23 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     openAIUsageRefresher.stop();
     accountInfoCache.stop();
     usageRuntime.close();
-    throw error;
+    // A busy port is an operator problem, not a crash: one clear message
+    // instead of an unhandled-rejection stack, and an exit code a service
+    // manager does not answer with endless restarts.
+    if ((error as NodeJS.ErrnoException).code === "EADDRINUSE") {
+      const [first, ...rest] = describePortInUse(port, await portHoldersWithin(listListeningPids(port)));
+      console.error(chalk.red(`\n${first}`));
+      for (const line of rest) console.error(chalk.yellow(line));
+      process.exit(startupConflictExitCode());
+    }
+    // Every other code ends here too. Rethrown, it became an unhandled
+    // rejection, and the refresh loop kept a process alive that held the lock
+    // and the PID file without serving anything. Exit 1 lets launchd/systemd
+    // retry, which cures a HOST that was not up yet at boot.
+    const [first, ...rest] = describeListenError(bindAddresses[0]!, port, error);
+    console.error(chalk.red(`\n${first}`));
+    for (const line of rest) console.error(chalk.yellow(line));
+    process.exit(1);
   }
 
   // Secondary loopback binds must not block startup. A host without IPv6
@@ -2136,14 +2231,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     for (const s of extraServers) s.close();
   });
 
-  process.on("SIGTERM", () => { void shutdown(); });
-  process.on("SIGINT", () => { void shutdown(); });
+  for (const signal of shutdownSignals()) process.on(signal, () => { void shutdown(); });
 
   {
-    // Write PID for daemon/service process management
+    // Write PID and port for daemon/service process management
     if (managesPidFile()) {
-      writePid(process.pid);
+      writePid(process.pid, boundPort, undefined, accountsPath);
     }
+    instanceLock.setPort(boundPort);
 
     const totalAccountCount = accounts.length + openAIAccounts.length;
     logStartup(port, host, mode, target, {

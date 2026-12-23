@@ -3,7 +3,9 @@ import chalk from "chalk";
 import { loadAccounts, loadOpenAIAccounts, loadXaiAccounts, accountsFileExists, upsertAccountRecord, removeAccountRecordById, renameAccountRecordById, readConfig, type AccountProvider } from "../config/manager.js";
 import { saveAccounts } from "../proxy/token-refresher.js";
 import { formatExpiry, redactToken } from "../utils/token-extractor.js";
-import { PROXY_PORT } from "../config/paths.js";
+import { resolveProxyPort } from "../daemon/proxy-port.js";
+import { findRunningInstance, type InstanceRecord } from "../daemon/instance-lock.js";
+import { ACCOUNTS_PATH } from "../config/paths.js";
 import { isValidAccountId } from "../proxy/account-rename.js";
 import {
   failAttemptFromError,
@@ -723,7 +725,7 @@ export async function tryRemoveAccountFromRunningProxy(
   options: LiveAccountRemovalOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -762,7 +764,7 @@ export async function tryRenameAccountOnRunningProxy(
   options: LiveAccountRemovalOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -799,9 +801,32 @@ export async function tryRenameAccountOnRunningProxy(
   return true;
 }
 
+/** The cc-router that holds the accounts file's lock, or null when none runs. */
+export type FindRunningProxy = () => Promise<InstanceRecord | null>;
+
+const findLocalProxy: FindRunningProxy = () => findRunningInstance(ACCOUNTS_PATH);
+
+/**
+ * Refuse a write to accounts.json while a cc-router holds its lock. The live
+ * call found nobody to answer, yet a proxy runs (on another HOST, or hung).
+ * It keeps the accounts in memory and saves them over the file on its next
+ * token refresh or at shutdown, which would undo this write without a word.
+ */
+export async function refuseStoredWriteWhileProxyRuns(
+  findRunningProxy: FindRunningProxy = findLocalProxy,
+): Promise<void> {
+  const holder = await findRunningProxy();
+  if (!holder) return;
+  throw new Error(
+    `cc-router is running on port ${holder.port} (PID ${holder.pid}) but did not answer. `
+      + "Stop it (cc-router stop) or fix HOST, then retry.",
+  );
+}
+
 export interface RuntimeAwareRenameDependencies {
   tryRenameLive(id: string, newId: string): Promise<boolean>;
   renameStored(id: string, newId: string): AccountRecord | null;
+  findRunningProxy?: FindRunningProxy;
 }
 
 export async function renameAccountRuntimeAware(
@@ -813,6 +838,7 @@ export async function renameAccountRuntimeAware(
   },
 ): Promise<{ mode: "live" } | { mode: "stored"; renamed: AccountRecord }> {
   if (await dependencies.tryRenameLive(id, newId)) return { mode: "live" };
+  await refuseStoredWriteWhileProxyRuns(dependencies.findRunningProxy);
   const renamed = dependencies.renameStored(id, newId);
   if (!renamed) throw new Error(`Account "${id}" disappeared before it could be renamed`);
   return { mode: "stored", renamed };
@@ -821,6 +847,7 @@ export async function renameAccountRuntimeAware(
 export interface RuntimeAwareRemovalDependencies {
   tryRemoveLive(id: string, provider: AccountProvider): Promise<boolean>;
   removeStored(id: string, provider: AccountProvider): AccountRecord | null;
+  findRunningProxy: FindRunningProxy;
 }
 
 /** Remove one provider's account `id`, through the running proxy or, without one, from accounts.json. */
@@ -834,6 +861,7 @@ export async function removeAccountRuntimeAware(
   const removeStored = dependencies.removeStored
     ?? ((accountId, accountProvider) => removeAccountRecordById(accountId, undefined, accountProvider));
   if (await tryRemoveLive(id, provider)) return { mode: "live" };
+  await refuseStoredWriteWhileProxyRuns(dependencies.findRunningProxy);
   const removed = removeStored(id, provider);
   if (!removed) throw new Error(`Account "${id}" disappeared before it could be removed`);
   return { mode: "stored", removed };
@@ -859,7 +887,7 @@ export async function isAccountApiReachable(
   options: LiveAccountAddOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -885,7 +913,7 @@ export async function tryAddAccountToRunningProxy(
   options: LiveAccountAddOptions = {},
 ): Promise<boolean> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
-  const baseUrl = (options.baseUrl ?? `http://localhost:${PROXY_PORT}`).replace(/\/+$/, "");
+  const baseUrl = (options.baseUrl ?? `http://localhost:${resolveProxyPort()}`).replace(/\/+$/, "");
   const authToken = options.authToken ?? readConfig().proxySecret;
   let response: Response;
   try {
@@ -915,6 +943,7 @@ export async function tryAddAccountToRunningProxy(
 export interface RuntimeAwareAddDependencies {
   tryAddLive(record: AccountRecord): Promise<boolean>;
   addStored(record: AccountRecord): void;
+  findRunningProxy: FindRunningProxy;
 }
 
 /**
@@ -939,6 +968,7 @@ export async function addAccountRuntimeAware(
   const addStored = dependencies.addStored ?? upsertAccountRecord;
 
   if (await tryAddLive(record)) return { mode: "live" };
+  await refuseStoredWriteWhileProxyRuns(dependencies.findRunningProxy);
   addStored(record);
   return { mode: "stored" };
 }
@@ -966,7 +996,7 @@ async function fetchLiveStats(): Promise<null | Array<{
 }>> {
   try {
     const { proxySecret } = readConfig();
-    const res = await fetch(`http://localhost:${PROXY_PORT}/cc-router/accounts`, {
+    const res = await fetch(`http://localhost:${resolveProxyPort()}/cc-router/accounts`, {
       headers: proxySecret ? { authorization: `Bearer ${proxySecret}` } : {},
       signal: AbortSignal.timeout(1_000),
     });

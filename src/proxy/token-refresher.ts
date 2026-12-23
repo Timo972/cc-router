@@ -3,6 +3,7 @@ import { isTokenOnly } from "./types.js";
 import { writeAnthropicAccountsPreservingOtherProviders, serialize } from "../config/manager.js";
 import { logRefresh } from "./logger.js";
 import { stats } from "./stats.js";
+import { newRefreshesStopped } from "./refresh-gate.js";
 import {
   classifyExpectedRuntimeFailure,
   httpOutcome,
@@ -107,6 +108,7 @@ export async function refreshAccountToken(account: Account): Promise<boolean> {
   // Deduplicate concurrent refresh calls for the same account
   const existing = rawRefreshLocks.get(account);
   if (existing) return existing;
+  if (newRefreshesStopped()) return false;
 
   const promise = withTelemetrySpan("oauth.refresh", { provider: "anthropic" }, async span => {
     const refreshed = await _doRefresh(account, span);
@@ -130,6 +132,16 @@ export async function waitForAccountRefresh(account: Account): Promise<void> {
       (promise): promise is Promise<boolean> => promise !== undefined,
     ),
   );
+}
+
+/**
+ * Wait for every Claude token refresh in flight. A refresh rotates the refresh
+ * token, so a shutdown that saved before the answer landed would write the
+ * old one, which the server has already retired. The request itself is what
+ * counts, so this waits for the raw work; the caller saves the pool afterwards.
+ */
+export async function waitForAllAccountRefreshes(): Promise<void> {
+  await Promise.allSettled([...rawRefreshLocks.values()]);
 }
 
 /**

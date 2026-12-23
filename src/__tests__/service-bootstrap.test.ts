@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { bootstrapAfterTeardown, type LaunchctlRunner } from "../daemon/service.js";
+import { SHUTDOWN_BUDGET_MS } from "../daemon/shutdown.js";
 
 const UID = "501";
 const LABEL = "com.cc-router.proxy";
@@ -72,10 +73,21 @@ describe("bootstrapAfterTeardown", () => {
     const launchctl = fakeLaunchctl({ printSucceedsTimes: Number.MAX_SAFE_INTEGER });
 
     const ok = await bootstrapAfterTeardown({
-      uid: UID, label: LABEL, plistPath: PLIST, timeoutMs: 1_000, ...deps(launchctl),
+      uid: UID, label: LABEL, plistPath: PLIST, teardownTimeoutMs: 1_000, ...deps(launchctl),
     });
 
     expect(ok).toBe(false);
+  });
+
+  it("outlasts an old proxy that uses its whole shutdown budget, then still retries", async () => {
+    const polls = SHUTDOWN_BUDGET_MS / 200;
+    const launchctl = fakeLaunchctl({ printSucceedsTimes: polls, bootstrapFailsTimes: 10 });
+
+    const ok = await bootstrapAfterTeardown({
+      uid: UID, label: LABEL, plistPath: PLIST, ...deps(launchctl),
+    });
+
+    expect(ok).toBe(true);
   });
 
   it("bootstraps immediately when no old job is present", async () => {

@@ -134,9 +134,24 @@ The proxy is not set to auto-start. Either:
 # Option A: manual start after reboot
 cc-router start
 
-# Option B: install as system service (auto-start)
-cc-router service install
+# Option B: start the proxy now and after every reboot
+cc-router start --autostart
 ```
+
+On Windows the entry can also be switched off under Task Manager > Startup apps
+("CC-Router"). `cc-router start --autostart` says so if that is the case.
+
+---
+
+## `cc-router stop` takes long
+
+The proxy is waiting for a token refresh, usually because the network or the
+provider is slow. It ends by itself after at most 135 s. Do not kill it: the
+provider may have replaced the refresh token already, and the new one would be
+lost. `cc-router logs` shows "Waiting for a token refresh to finish".
+
+Only if the proxy does not react within that time does `cc-router stop` kill it.
+It then says so, and an account that was refreshing may need a new sign-in.
 
 ---
 

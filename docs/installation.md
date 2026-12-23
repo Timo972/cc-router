@@ -110,8 +110,29 @@ cc-router start
 |---|---|---|
 | Background daemon | `cc-router start` | Detaches; `cc-router logs -f` to follow |
 | Foreground | `cc-router start --foreground` | Stays attached to the terminal |
-| Native auto-start | choose it during `start` | launchd (macOS) / systemd (Linux) on boot |
+| Native auto-start | `cc-router start --autostart`, or choose it during `start` | launchd (macOS) / systemd (Linux) on boot, a registry Run entry (Windows) at login |
 | Server mode | choose it during `start` | Binds a non-loopback interface; a proxy secret is required |
+
+With auto-start, `--port`, `--accounts` and `--litellm <url>` are remembered
+too: a later plain `cc-router start` uses them again and says so, and
+`cc-router start --reconfigure` forgets them. A proxy already running in the
+background is replaced, so that launchd or systemd supervises the new one. If
+another proxy is in the way (in a terminal, in a container, under PM2),
+`start` says so and exits 1.
+
+#### Stopping
+
+`cc-router stop` asks the proxy to shut down and waits for it. That is usually
+instant. If a token refresh is running, the proxy waits for the answer first
+(up to 135 s in total), because the old refresh token is already invalid by then:
+killing the proxy at that moment logs the account out. The systemd unit, the
+LaunchAgent and `docker-compose.yml` allow for this. If you run cc-router under
+a supervisor of your own, give it the same time:
+
+```bash
+docker stop -t 140 <container>          # default: 10 s
+pm2 start ... --kill-timeout 140000       # default: 1.6 s
+```
 
 ### With LiteLLM (optional — requires Docker)
 
@@ -137,6 +158,17 @@ cc-router docker up --build  # rebuild the cc-router image first
 cc-router docker logs        # tail all logs
 cc-router docker down        # stop
 ```
+
+**Run one proxy per accounts file.** The container mounts your host's
+`~/.cc-router/accounts.json`. On one machine cc-router keeps a second proxy
+from starting with a lock next to that file, but the lock does not work
+across the container boundary: a proxy on the host and one in the container
+cannot see each other's lock or PID. Both would then refresh the same tokens,
+and each refresh retires the refresh token the other one holds. Stop the
+host proxy (`cc-router stop`) before `cc-router docker up`, and stop the stack
+(`cc-router docker down`) before you start cc-router on the host again.
+`cc-router stop` on the host cannot stop the container; it says so and
+points you to `docker compose stop cc-router`.
 
 ## Reverting to normal Claude Code
 

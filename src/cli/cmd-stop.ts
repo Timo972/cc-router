@@ -3,10 +3,10 @@ import { confirm } from "@inquirer/prompts";
 import chalk from "chalk";
 import { removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
 import { removeCodexRouterConfig, readCodexRouterConfig } from "../utils/codex-config.js";
-import { PROXY_PORT } from "../config/paths.js";
-import { stopDaemon } from "../daemon/launcher.js";
+import { manualStopHint, stopDaemon } from "../daemon/launcher.js";
 import { isProxyRunning } from "../daemon/pid.js";
-import { isServiceInstalled, uninstallService } from "../daemon/service.js";
+import { resolveProxyPort } from "../daemon/proxy-port.js";
+import { isServiceInstalled, stopServiceJob, uninstallService } from "../daemon/service.js";
 import { readConfigStrict, writeConfig } from "../config/manager.js";
 
 export function registerStop(program: Command): void {
@@ -34,20 +34,34 @@ export function registerRevert(program: Command): void {
 async function stopProxy(opts: { keepConfig?: boolean; full?: boolean }): Promise<void> {
   let anythingDone = false;
 
-  // 1. Stop the proxy process
-  const wasRunning = await isProxyRunning();
-  if (wasRunning) {
-    const stopped = await stopDaemon(PROXY_PORT);
-    if (stopped) {
-      console.log(chalk.green("✓ Proxy process stopped"));
-      anythingDone = true;
-    } else {
-      console.log(chalk.yellow("⚠ Could not stop proxy automatically."));
-      console.log(chalk.gray("  If it's running in a terminal, press Ctrl+C there."));
-      console.log(chalk.gray(`  Or kill manually: kill $(lsof -ti:${PROXY_PORT})`));
-    }
-  } else {
+  // 1. Stop the proxy process, on the port it was started with
+  const port = resolveProxyPort();
+  const answers = await isProxyRunning(port);
+  // Also when it does not answer: a proxy that hangs, or listens only on a
+  // LAN address, still holds the accounts lock, and `start` sends the user
+  // here. stopDaemon finds it through its PID file and its lock.
+  const result = await stopDaemon(port);
+  if (result === "stopped") {
+    console.log(chalk.green("✓ Proxy process stopped"));
+    anythingDone = true;
+  } else if (result === "killed") {
+    // Before anything else: to launchd and systemd a killed job has failed,
+    // and they start a failed job again.
+    await stopServiceJob();
+    console.log(chalk.yellow("⚠ The proxy did not react and was killed. If it was refreshing a token, that account may need a new sign-in."));
+    anythingDone = true;
+  } else if (result === "refused") {
+    // The listener here is not the proxy (Docker's port forwarder for a
+    // compose stack), so the manual kill hint would point at the wrong thing.
+    console.log(chalk.yellow(`⚠ The proxy on port ${port} refused a shutdown from this machine.`));
+    console.log(chalk.gray("  It probably runs in a container or behind a reverse proxy. Stop it where it runs,"));
+    console.log(chalk.gray("  for example: docker compose stop cc-router"));
+  } else if (result === "not-found" && !answers) {
     console.log(chalk.gray("  Proxy is not running."));
+  } else {
+    console.log(chalk.yellow("⚠ Could not stop proxy automatically."));
+    console.log(chalk.gray("  If it's running in a terminal, press Ctrl+C there."));
+    console.log(chalk.gray(`  ${manualStopHint(port)}`));
   }
 
   if (opts.keepConfig) {
@@ -67,7 +81,8 @@ async function stopProxy(opts: { keepConfig?: boolean; full?: boolean }): Promis
     }
     if (removeService) {
       await uninstallService();
-      // Also clear the service preference so next `start` re-asks
+      console.log(chalk.gray("  To turn it on again: cc-router start --autostart"));
+      // The next `start` must not install it again on its own
       const cfg = readConfigStrict();
       if (cfg.runPreferences?.mode === "service") {
         cfg.runPreferences.mode = "background";

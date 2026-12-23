@@ -7,6 +7,8 @@ import { killPortAndWait, type PortKillDeps } from "../daemon/launcher.js";
  */
 function fakeProcesses(options: {
   pids: number[];
+  /** Listeners whose command line is a cc-router proxy; all of them by default. */
+  ccRouter?: number[];
   survivesTermPolls?: number;
   immortal?: boolean;
 }) {
@@ -17,6 +19,7 @@ function fakeProcesses(options: {
 
   const deps: PortKillDeps = {
     listPids: async () => options.pids,
+    isCcRouter: async pid => (options.ccRouter ?? options.pids).includes(pid),
     kill: (pid, signal) => {
       signals.push({ pid, signal: String(signal) });
       if (signal === "SIGKILL" && !options.immortal) terminated = true;
@@ -29,6 +32,8 @@ function fakeProcesses(options: {
     },
     sleep: async (ms: number) => { clock += ms; },
     now: () => clock,
+    signalsAreFinal: false,
+    log: () => {},
   };
 
   return { deps, signals };
@@ -39,32 +44,44 @@ describe("killPortAndWait", () => {
     // Two polls' worth of graceful shutdown before the process is gone.
     const { deps, signals } = fakeProcesses({ pids: [4242], survivesTermPolls: 2 });
 
-    const ok = await killPortAndWait(3456, deps);
-
-    expect(ok).toBe(true);
+    expect(await killPortAndWait(3456, deps)).toBe("stopped");
     expect(signals[0]).toEqual({ pid: 4242, signal: "SIGTERM" });
   });
 
   it("escalates to SIGKILL when SIGTERM is ignored past the deadline", async () => {
     const { deps, signals } = fakeProcesses({ pids: [4242], survivesTermPolls: 1_000 });
 
-    const ok = await killPortAndWait(3456, deps, 1_000);
-
-    expect(ok).toBe(true);
+    expect(await killPortAndWait(3456, deps, 1_000)).toBe("killed");
     expect(signals.map(s => s.signal)).toContain("SIGKILL");
   });
 
   it("reports failure when the process survives even SIGKILL", async () => {
     const { deps } = fakeProcesses({ pids: [4242], immortal: true });
 
-    expect(await killPortAndWait(3456, deps, 1_000)).toBe(false);
+    expect(await killPortAndWait(3456, deps, 1_000)).toBe("failed");
   });
 
-  it("reports failure when nothing is listening on the port", async () => {
+  it("reports that nothing is listening on the port", async () => {
     const { deps, signals } = fakeProcesses({ pids: [] });
 
-    expect(await killPortAndWait(3456, deps)).toBe(false);
+    expect(await killPortAndWait(3456, deps)).toBe("not-found");
     expect(signals).toHaveLength(0);
+  });
+
+  it("never signals a listener that is not a cc-router proxy", async () => {
+    // Docker Desktop's port forwarder holds a published port on the host;
+    // killing it took the whole Docker backend down.
+    const { deps, signals } = fakeProcesses({ pids: [700, 4242], ccRouter: [4242] });
+
+    expect(await killPortAndWait(3456, deps)).toBe("stopped");
+    expect(signals.map(s => s.pid)).toEqual([4242]);
+  });
+
+  it("finds nothing, and signals nothing, when no listener is cc-router", async () => {
+    const { deps, signals } = fakeProcesses({ pids: [700], ccRouter: [] });
+
+    expect(await killPortAndWait(3456, deps)).toBe("not-found");
+    expect(signals).toEqual([]);
   });
 
   it("signals every pid holding the port", async () => {

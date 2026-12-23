@@ -20,7 +20,13 @@ import {
 import { printDesktopSupportExplainer, printNetworkExtensionInstructions } from "./cmd-client.js";
 import { collectClaudeAccount } from "./account-flows.js";
 import { accountToRecord } from "./account-flows.js";
-import { addAccountRuntimeAware, isAccountApiReachable, tryAddAccountToRunningProxy } from "./cmd-accounts.js";
+import {
+  addAccountRuntimeAware,
+  isAccountApiReachable,
+  refuseStoredWriteWhileProxyRuns,
+  tryAddAccountToRunningProxy,
+  type FindRunningProxy,
+} from "./cmd-accounts.js";
 import {
   withSetupTelemetryFlush,
   type SetupAttempt,
@@ -183,6 +189,8 @@ export interface SetupAccountPersistenceDependencies {
   isLive(): Promise<boolean>;
   tryAddLive(record: ReturnType<typeof accountToRecord>): Promise<boolean>;
   saveStored(accounts: Account[]): void;
+  /** Defaults to the cc-router holding the lock of ~/.cc-router/accounts.json. */
+  findRunningProxy?: FindRunningProxy;
 }
 
 export async function persistSetupAccountsRuntimeAware(
@@ -202,6 +210,7 @@ export async function persistSetupAccountsRuntimeAware(
         "Cannot replace all accounts while the proxy is running. Stop it first: cc-router stop --keep-config",
       );
     }
+    await refuseStoredWriteWhileProxyRuns(dependencies.findRunningProxy);
     dependencies.saveStored(input.merged);
     return "stored";
   }
@@ -209,6 +218,7 @@ export async function persistSetupAccountsRuntimeAware(
     const { mode } = await addAccountRuntimeAware(accountToRecord(account), {
       tryAddLive: dependencies.tryAddLive,
       addStored: () => dependencies.saveStored(input.merged),
+      findRunningProxy: dependencies.findRunningProxy,
     });
     if (mode === "stored") return "stored";
   }
