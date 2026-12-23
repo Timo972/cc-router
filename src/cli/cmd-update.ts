@@ -35,8 +35,7 @@ export function registerUpdate(program: Command): void {
 
       const ok = await performUpdate(check.latest);
       if (!ok) {
-        console.log(chalk.red("\nUpdate failed. Try manually:"));
-        console.log(chalk.cyan(`  ${manualUpdateCommand(check.latest)}`));
+        console.log(chalk.red("\nThe update was not installed."));
         return;
       }
 

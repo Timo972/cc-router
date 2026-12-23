@@ -39,34 +39,49 @@ function env(
 }
 
 describe("installPrefixFromScript", () => {
+  const hasShim = (folder: string) => (path: string) => path === `${folder}\\cc-router.cmd`;
+  const nothing = () => false;
+
   it("walks up from lib/node_modules on macOS and Linux", () => {
-    expect(installPrefixFromScript(NPM_SCRIPT_POSIX, "linux")).toBe("/usr/local");
+    expect(installPrefixFromScript(NPM_SCRIPT_POSIX, "linux", nothing)).toBe("/usr/local");
     expect(
-      installPrefixFromScript("/opt/homebrew/lib/node_modules/@timo972/cc-router/dist/cli/index.js", "darwin"),
+      installPrefixFromScript("/opt/homebrew/lib/node_modules/@timo972/cc-router/dist/cli/index.js", "darwin", nothing),
     ).toBe("/opt/homebrew");
     expect(
       installPrefixFromScript(
         "/home/u/.nvm/versions/node/v22.11.0/lib/node_modules/@timo972/cc-router/dist/cli/index.js",
         "linux",
+        nothing,
       ),
     ).toBe("/home/u/.nvm/versions/node/v22.11.0");
   });
 
   it("uses the folder that holds node_modules on Windows, where npm has no lib folder", () => {
-    expect(installPrefixFromScript(NPM_SCRIPT_WIN, "win32")).toBe(NPM_GLOBAL_WIN);
+    expect(installPrefixFromScript(NPM_SCRIPT_WIN, "win32", hasShim(NPM_GLOBAL_WIN))).toBe(NPM_GLOBAL_WIN);
     expect(
       installPrefixFromScript(
         "C:\\Users\\u\\AppData\\Local\\nvm\\v22.11.0\\node_modules\\@timo972\\cc-router\\dist\\cli\\index.js",
         "win32",
+        hasShim("C:\\Users\\u\\AppData\\Local\\nvm\\v22.11.0"),
       ),
     ).toBe("C:\\Users\\u\\AppData\\Local\\nvm\\v22.11.0");
   });
 
   it("finds no prefix outside a global npm layout", () => {
-    expect(installPrefixFromScript("/home/u/src/cc-router/dist/cli/index.js", "linux")).toBeNull();
-    expect(
-      installPrefixFromScript("/home/u/app/node_modules/@timo972/cc-router/dist/cli/index.js", "linux"),
-    ).toBeNull();
+    const exists = () => true;
+    for (const script of [
+      "/home/u/src/cc-router/dist/cli/index.js",
+      "/home/u/app/node_modules/@timo972/cc-router/dist/cli/index.js",
+      "/home/u/.bun/install/global/node_modules/@timo972/cc-router/dist/cli/index.js",
+      "/home/u/.npm/_npx/0a1b2c/node_modules/@timo972/cc-router/dist/cli/index.js",
+    ]) expect(installPrefixFromScript(script, "linux", exists), script).toBeNull();
+  });
+
+  it("does not take a local node_modules on Windows for the global one", () => {
+    for (const folder of ["C:\\src\\app", "C:\\Users\\u\\.bun\\install\\global", "C:\\Users\\u\\AppData\\Local\\npm-cache\\_npx\\0a1b2c"]) {
+      const script = `${folder}\\node_modules\\@timo972\\cc-router\\dist\\cli\\index.js`;
+      expect(installPrefixFromScript(script, "win32", nothing), folder).toBeNull();
+    }
   });
 });
 
@@ -76,7 +91,7 @@ describe("restartArgv", () => {
 
   it("restarts a pnpm install through the link that follows the update", () => {
     const exists = (path: string) => path === `${PNPM_GLOBAL}/node_modules/@timo972/cc-router` || path === STABLE;
-    expect(restartArgv(["node", PNPM_SCRIPT_POSIX, "start", "--port", "4000"], exists)).toEqual([
+    expect(restartArgv(["node", PNPM_SCRIPT_POSIX, "start", "--port", "4000"], { exists, readdir: () => [] })).toEqual([
       STABLE,
       "start",
       "--port",
@@ -85,8 +100,9 @@ describe("restartArgv", () => {
   });
 
   it("keeps the script path of an npm install and when the pnpm link is missing", () => {
-    expect(restartArgv(["node", NPM_SCRIPT_POSIX, "start"], () => true)).toEqual([NPM_SCRIPT_POSIX, "start"]);
-    expect(restartArgv(["node", PNPM_SCRIPT_POSIX, "start"], () => false)).toEqual([PNPM_SCRIPT_POSIX, "start"]);
+    const fs = (exists: boolean) => ({ exists: () => exists, readdir: () => [] });
+    expect(restartArgv(["node", NPM_SCRIPT_POSIX, "start"], fs(true))).toEqual([NPM_SCRIPT_POSIX, "start"]);
+    expect(restartArgv(["node", PNPM_SCRIPT_POSIX, "start"], fs(false))).toEqual([PNPM_SCRIPT_POSIX, "start"]);
   });
 });
 
@@ -99,6 +115,14 @@ describe("detectInstallManager", () => {
         "/Users/u/Library/pnpm/global/5/.pnpm/@timo972+cc-router@1.2.2/node_modules/@timo972/cc-router/dist/cli/index.js",
       ),
     ).toBe("pnpm");
+  });
+
+  it("recognises pnpm 11, which has no .pnpm folder", () => {
+    for (const script of [
+      "/home/u/.local/share/pnpm/store/v11/links/@timo972/cc-router/0.13.1/c4b7/node_modules/@timo972/cc-router/dist/cli/index.js",
+      "C:\\Users\\u\\AppData\\Local\\pnpm\\store\\v11\\links\\@timo972\\cc-router\\0.13.1\\c4b7\\node_modules\\@timo972\\cc-router\\dist\\cli\\index.js",
+      "/Users/u/Library/pnpm/global/v11/2f60-1a2a356301e/node_modules/@timo972/cc-router/dist/cli/index.js",
+    ]) expect(detectInstallManager(script), script).toBe("pnpm");
   });
 
   it("treats everything else as npm", () => {

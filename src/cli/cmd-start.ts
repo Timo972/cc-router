@@ -294,8 +294,7 @@ async function maybeUpdate(): Promise<void> {
     if (ok) {
       console.log(chalk.green("  ✓ Updated. Restarting with new version...\n"));
       const { spawn } = await import("child_process");
-      const { existsSync } = await import("fs");
-      const child = spawn(process.execPath, restartArgv(process.argv, existsSync), {
+      const child = spawn(process.execPath, restartArgv(process.argv), {
         stdio: "inherit",
         env: process.env,
       });

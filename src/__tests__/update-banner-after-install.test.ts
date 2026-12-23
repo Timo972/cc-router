@@ -1,5 +1,6 @@
 import { EventEmitter } from "node:events";
-import { afterEach, expect, it, vi } from "vitest";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({ exitCode: 0 }));
 vi.mock("child_process", async importOriginal => ({
@@ -10,7 +11,6 @@ vi.mock("child_process", async importOriginal => ({
     setImmediate(() => child.emit("exit", mocks.exitCode));
     return child;
   },
-  execFileSync: () => "/fixture-prefix",
 }));
 vi.mock("fs", async importOriginal => ({
   ...(await importOriginal<typeof import("fs")>()),
@@ -22,7 +22,13 @@ vi.mock("fs", async importOriginal => ({
 const { performUpdate, printUpdateBanner } = await import("../utils/self-update.js");
 const check = { current: "0.13.0", latest: "0.13.1", updateAvailable: true, diff: "patch" } as const;
 
-afterEach(() => { vi.restoreAllMocks(); });
+const argv = process.argv;
+beforeEach(() => {
+  // A global npm install on every platform: `lib` for macOS and Linux, the
+  // command shim (existsSync above) for Windows.
+  process.argv = ["node", join("/fixture-prefix", "lib", "node_modules", "@timo972", "cc-router", "dist", "cli", "index.js")];
+});
+afterEach(() => { process.argv = argv; vi.restoreAllMocks(); });
 
 it("stops offering an update once this run has installed it", async () => {
   // The check runs before `cc-router update` installs, its banner at exit: a
