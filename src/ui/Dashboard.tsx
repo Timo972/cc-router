@@ -469,6 +469,20 @@ export function accountCooldownUntilMs(
   return until !== undefined && until > now ? until : undefined;
 }
 
+/**
+ * Cut a selected account's rows to `visible` lines for a short terminal. The
+ * most urgent rows stay, in their usual order; `hidden` counts the rest.
+ */
+export function fitCapacityRows(
+  rows: AccountCapacityRow[],
+  visible: number,
+): { shown: AccountCapacityRow[]; hidden: number } {
+  if (rows.length <= visible) return { shown: rows, hidden: 0 };
+  const urgency: Record<AccountCapacityRow["color"], number> = { red: 0, yellow: 1, green: 2, gray: 3 };
+  const kept = new Set([...rows].sort((a, b) => urgency[a.color] - urgency[b.color]).slice(0, visible));
+  return { shown: rows.filter(row => kept.has(row)), hidden: rows.length - visible };
+}
+
 /** Compact view hides healthy/inactive model rows; selection shows the full set. */
 export function visibleCapacityRows(rows: AccountCapacityRow[], selected: boolean): AccountCapacityRow[] {
   if (selected) return rows;
@@ -1124,17 +1138,18 @@ function LiveDashboard({
   // 2. A post-render controller that measures the natural content height and
   //    reallocates the two windowed lists so the clip normally has nothing to
   //    cut: the activity list shrinks first (to MIN_LOG_VISIBLE), then the
-  //    accounts window (to one account). Growth is stepped and hysteretic so
-  //    variable-height rows cannot oscillate the layout.
+  //    selected account's capacity rows, then the accounts window (each to
+  //    one row). Growth is stepped and hysteretic so variable-height rows
+  //    cannot oscillate the layout.
   const { rows: terminalRows, columns: terminalColumns } = useTerminalViewport();
   const frameBound = terminalRows > 0 ? terminalRows - 1 : undefined;
   const [logVisible, setLogVisible] = useState(MIN_LOG_VISIBLE);
   const [accountsVisible, setAccountsVisible] = useState(Number.MAX_SAFE_INTEGER);
+  const [capacityVisible, setCapacityVisible] = useState(Number.MAX_SAFE_INTEGER);
   const [modelsVisible, setModelsVisible] = useState(MODEL_VISIBLE_ROWS);
   const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
   const shownAccounts = Math.max(1, Math.min(accountsVisible, orderedAccounts.length || 1));
   const contentRef = useRef<DOMElement>(null);
-  const accountRowsRef = useRef<DOMElement>(null);
   const logRowsRef = useRef<DOMElement>(null);
   const modelRowsRef = useRef<DOMElement>(null);
   // Growing the accounts window estimates the NEXT (hidden, unmeasurable)
@@ -1160,8 +1175,11 @@ function LiveDashboard({
     // covered by the denial TTL instead. The selected account IS part of it
     // while ACCOUNTS has focus: it lists its capacity rows, so moving the
     // selection (a keypress, never the controller) changes row heights.
+    const capacityRowCount = focus === "accounts" && selectedAccount
+      ? selectedCapacityRows(selectedAccount).length
+      : 0;
     const selectedRowsKey = focus === "accounts" && selectedAccount
-      ? `${selectedAccount.id}+${selectedCapacityRows(selectedAccount).length}`
+      ? `${selectedAccount.id}+${capacityRowCount}`
       : "";
     const fitKey = `${terminalRows}:${terminalColumns}:${orderedAccounts.length}:${modelsStatus?.models.length ?? 0}:${logs[0]?.ts ?? 0}:${compact}:${selectedRowsKey}`;
     if (fitKeyRef.current !== fitKey) {
@@ -1171,12 +1189,12 @@ function LiveDashboard({
     if (frameBound === undefined) {
       if (logVisible !== LOG_VISIBLE) setLogVisible(LOG_VISIBLE);
       if (accountsVisible !== Number.MAX_SAFE_INTEGER) setAccountsVisible(Number.MAX_SAFE_INTEGER);
+      if (capacityVisible !== Number.MAX_SAFE_INTEGER) setCapacityVisible(Number.MAX_SAFE_INTEGER);
       if (modelsVisible !== MODEL_VISIBLE_ROWS) setModelsVisible(MODEL_VISIBLE_ROWS);
       return;
     }
     const modelsPanelOpen = focus === "models" || modelsStatus !== null;
     const contentH = contentRef.current ? measureElement(contentRef.current).height : 0;
-    const accountsH = accountRowsRef.current ? measureElement(accountRowsRef.current).height : 0;
     const logsH = logRowsRef.current ? measureElement(logRowsRef.current).height : 0;
     const modelsH = modelRowsRef.current ? measureElement(modelRowsRef.current).height : 0;
     const shownLogs = Math.min(logVisible, logs.length);
@@ -1194,9 +1212,21 @@ function LiveDashboard({
         key: "logs", current: logVisible, min: MIN_LOG_VISIBLE, max: LOG_VISIBLE,
         avgRow: shownLogs > 0 ? Math.max(1, logsH / shownLogs) : 1,
       }]),
+      // The selected account's capacity rows give way to further accounts:
+      // three of them must not leave a short terminal with two accounts.
+      ...(capacityRowCount > 0 ? [{
+        key: "capacity", current: Math.min(capacityVisible, capacityRowCount), min: 1, max: capacityRowCount,
+        avgRow: 1,
+      }] : []),
       {
+        // Not measured, unlike logs and models: account and capacity rows are
+        // cut to one line each. Averaging the block instead counted the
+        // capacity rows and the group header into every account, so one more
+        // account looked seven lines tall and the list stayed at one above
+        // six free lines. growOne's gate of two lines covers the column
+        // legend that the first shown row of a group adds.
         key: "accounts", current: shownAccounts, min: 1, max: Math.max(1, orderedAccounts.length), growOne: true,
-        avgRow: shownAccounts > 0 ? Math.max(1, accountsH / shownAccounts) : 2,
+        avgRow: 1,
       },
       ...(modelsPanelOpen ? [{
         key: "models", current: modelsVisible, min: MIN_MODELS_VISIBLE, max: MODEL_VISIBLE_ROWS,
@@ -1205,6 +1235,7 @@ function LiveDashboard({
     ];
     const targets = planViewportFit(contentH - frameBound, lists, fitMemoryRef.current, Date.now());
     if (targets["logs"] !== undefined) setLogVisible(targets["logs"]);
+    if (targets["capacity"] !== undefined) setCapacityVisible(targets["capacity"]);
     if (targets["accounts"] !== undefined) setAccountsVisible(targets["accounts"]);
     if (targets["models"] !== undefined) setModelsVisible(targets["models"]);
   });
@@ -1994,7 +2025,7 @@ function LiveDashboard({
           {compact && <Text color="cyan">{"  ·  compact"}</Text>}
         </Box>
 
-        <Box marginTop={1} flexDirection="column" ref={accountRowsRef}>
+        <Box marginTop={1} flexDirection="column">
           <AccountGroups
             visible={orderedAccounts.slice(accountWindowTop, accountWindowTop + shownAccounts)}
             fleet={orderedAccounts}
@@ -2002,6 +2033,7 @@ function LiveDashboard({
             selectedIndex={selectedAccountIndex}
             focused={focus === "accounts"}
             narrow={terminalColumns > 0 && terminalColumns < NARROW_COLUMNS}
+            capacityVisible={capacityVisible}
           />
         </Box>
         {focus === "accounts" && noAccountHighlighted && (
@@ -2280,6 +2312,7 @@ function AccountGroups({
   selectedIndex,
   focused,
   narrow = false,
+  capacityVisible,
 }: {
   visible: AccountStat[];
   fleet: AccountStat[];
@@ -2288,6 +2321,8 @@ function AccountGroups({
   focused: boolean;
   /** Terminal narrower than NARROW_COLUMNS. */
   narrow?: boolean;
+  /** Line budget for the selected account's capacity rows. */
+  capacityVisible: number;
 }) {
   const claudeVisible = visible.filter(isClaudeAccount);
   const chatgptVisible = visible.filter(isOpenAIAccount);
@@ -2307,6 +2342,7 @@ function AccountGroups({
         account={account}
         selected={focused && windowTop + offsetInVisible + i === selectedIndex}
         narrow={narrow}
+        capacityVisible={capacityVisible}
       />
     ));
 
@@ -2412,7 +2448,9 @@ function selectedCapacityRows(account: AccountStat): AccountCapacityRow[] {
 
 // ─── Account row (one aligned line, no bars) ─────────────────────────────────
 
-function AccountRow({ account: a, selected, narrow = false }: { account: AccountStat; selected: boolean; narrow?: boolean }) {
+function AccountRow({ account: a, selected, narrow = false, capacityVisible }: {
+  account: AccountStat; selected: boolean; narrow?: boolean; capacityVisible: number;
+}) {
   const rl = a.rateLimits ?? EMPTY_RL;
   const usage = rl.usage;
   const globalCapacity = getGlobalCapacityView(rl);
@@ -2425,9 +2463,16 @@ function AccountRow({ account: a, selected, narrow = false }: { account: Account
   const extraOff = extraCap !== undefined && extraCap.usable !== true
     && (extraCap.spendLimitReached
       || (modelNote !== undefined && modelNote.utilization >= 1 && extraCap.enabled === false));
-  const gapNote = openaiQuotaGapNote(a);
+  // Refreshed credentials that are not on disk yet are lost with the process.
+  // The marker leads the note: at the end of the row it was the first thing a
+  // terminal under 104 columns cut off. The plan name gives way to it, so the
+  // note still fits its column.
+  const unsaved = a.credentialsPendingWrite === true;
+  const quotaGap = openaiQuotaGapNote(a);
+  const gapNote = unsaved && quotaGap ? "no quota" : quotaGap;
   const grokNote = grokQuotaNote(a);
   const note = [
+    unsaved ? "unsaved" : "",
     modelNote
       ? `${modelNote.label} ${Math.round(modelNote.utilization * 100)}%`
       : "",
@@ -2452,7 +2497,7 @@ function AccountRow({ account: a, selected, narrow = false }: { account: Account
   const cooldownUntilMs = accountCooldownUntilMs(a);
   const cooling = cooldownUntilMs !== undefined;
   // The selected row lists its dynamic model/bucket allowances and cooldowns.
-  const capacityRows = selected ? selectedCapacityRows(a) : [];
+  const capacity = fitCapacityRows(selected ? selectedCapacityRows(a) : [], capacityVisible);
 
   const dot = isDisabled ? "⊘" : isLimited ? "⊘" : a.busy || cooling ? "◌" : a.healthy ? "●" : "●";
   const dotColor = isDisabled ? "gray" : isLimited ? "red" : a.busy || cooling ? "yellow" : a.healthy ? "green" : "red";
@@ -2482,7 +2527,7 @@ function AccountRow({ account: a, selected, narrow = false }: { account: Account
         <QuotaCell util={fiveHour?.utilization} />
         <Text> </Text>
         <QuotaCell util={sevenDay?.utilization} />
-        <Text color={extraOff || gapNote ? "yellow" : modelNote?.color ?? "gray"}>
+        <Text color={unsaved || extraOff || gapNote ? "yellow" : modelNote?.color ?? "gray"}>
           {`  ${note.padEnd(COL.note)}`}
         </Text>
         <Text> </Text>
@@ -2497,15 +2542,15 @@ function AccountRow({ account: a, selected, narrow = false }: { account: Account
             <Text color="gray">{creditsLabel.padStart(COL.rst)}</Text>
           </>
         )}
-        {a.credentialsPendingWrite && <Text color="yellow">  unsaved</Text>}
       </Text>
-      {capacityRows.map((row, index) => (
+      {capacity.shown.map((row, index) => (
         <Box key={`${row.label}-${index}`} paddingLeft={4}>
           <Text wrap="truncate-end">
             <Text color={row.color}>{` ${row.label}`}</Text>
             <Text color="gray">{` · ${row.state}`}</Text>
             {row.utilization !== undefined && <Text color={row.color}>{` ${Math.round(row.utilization * 100)}%`}</Text>}
             {row.resetAt !== undefined && row.resetAt > 0 && <Text color="gray">{` ↻${formatResetIn(row.resetAt)}`}</Text>}
+            {capacity.hidden > 0 && index === capacity.shown.length - 1 && <Text color="gray">{` · +${capacity.hidden} more`}</Text>}
           </Text>
         </Box>
       ))}

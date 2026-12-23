@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { getCurrentVersion } from "../utils/self-update.js";
 import { KEY_DOWN, renderDashboard } from "./helpers/dashboard-harness.js";
 
 afterEach(() => {
@@ -533,6 +534,93 @@ describe("dashboard viewport fitting", () => {
       await dash.cleanup();
     }
   }, 15_000);
+
+  describe("with three capacity rows per account", () => {
+    const ansi = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
+    const accountLines = (frame: string) =>
+      frame.replace(ansi, "").split("\n").filter(line => /^[ ▶]● account-\d\d /.test(line)).length;
+
+    /** `count` accounts with a Fable, an Opus and a Sonnet allowance each. */
+    function threeModelHealth(count: number) {
+      const health = tallHealth();
+      health.accounts = health.accounts.slice(0, count);
+      for (const account of health.accounts) {
+        const [fable] = account.rateLimits.usage.modelLimits;
+        account.rateLimits.usage.modelLimits = ["Fable", "Opus", "Sonnet"].map(name => ({
+          ...fable!, modelFamily: name.toLowerCase(), displayName: `Claude ${name}`,
+        }));
+      }
+      // The second model is the one that needs attention.
+      health.accounts[0]!.rateLimits.usage.modelLimits[1]!.utilization = 1;
+      return { ...health, version: getCurrentVersion(), recentLogs: [] };
+    }
+
+    it("shows as many accounts in a 120x24 terminal as without the rows", async () => {
+      // Four is what fits when no account lists any rows. Three rows cost two
+      // of them, and in compact view they left a single account above six
+      // free lines.
+      const dash = renderDashboard(threeModelHealth(9), {}, { rows: 24, columns: 120 });
+      try {
+        await dash.waitUntil(() => expect(dash.lastFrame()).toContain("ACCOUNTS"));
+        await dash.press("\t");
+        await dash.waitUntil(() => expect(accountLines(dash.lastFrame())).toBeGreaterThanOrEqual(4));
+        // The exhausted model is the row that stays.
+        expect(dash.lastFrame().replace(ansi, "")).toMatch(/Claude Opus · exhausted 100%.* · \+2 more/);
+        expect(dash.lastFrame()).not.toContain("Claude Sonnet ·");
+        expect(frameHeight(dash.lastFrame())).toBeLessThanOrEqual(24);
+
+        vi.stubGlobal("fetch", vi.fn(() => new Promise(() => { /* hang */ })));
+        await new Promise(resolve => setTimeout(resolve, 300));
+        const settled = dash.frames().length;
+        await new Promise(resolve => setTimeout(resolve, 400));
+        expect(dash.frames().length - settled).toBeLessThanOrEqual(2);
+
+        await dash.press("z");
+        await dash.waitUntil(() => expect(accountLines(dash.lastFrame())).toBeGreaterThanOrEqual(7));
+        expect(frameHeight(dash.lastFrame())).toBeLessThanOrEqual(24);
+      } finally {
+        await dash.cleanup();
+      }
+    }, 15_000);
+
+    it("lists every row when all accounts are visible anyway", async () => {
+      const dash = renderDashboard(threeModelHealth(2), {}, { rows: 24, columns: 120 });
+      try {
+        await dash.waitUntil(() => expect(dash.lastFrame()).toContain("ACCOUNTS"));
+        await dash.press("\t");
+        await dash.waitUntil(() => {
+          const frame = dash.lastFrame().replace(ansi, "");
+          expect(accountLines(frame)).toBe(2);
+          for (const name of ["Fable", "Opus", "Sonnet"]) expect(frame).toContain(`Claude ${name} · `);
+          expect(frame).not.toContain(" more");
+        });
+      } finally {
+        await dash.cleanup();
+      }
+    }, 15_000);
+  });
+
+  it.each([60, 80, 96, 100, 103])("shows the whole unsaved marker at %i columns", async columns => {
+    const codexRateLimits = { status: "ok", plan: "plus", lastUpdated: 1, buckets: [] };
+    const health = tallHealth();
+    health.accounts = [
+      Object.assign(makeAccount("gpt-unsaved"), { provider: "openai_subscription", credentialsPendingWrite: true, codexRateLimits }),
+      Object.assign(makeAccount("gpt-saved"), { provider: "openai_subscription", codexRateLimits }),
+    ];
+    const ansi = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
+    const dash = renderDashboard(health, {}, { rows: 60, columns });
+    try {
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("gpt-saved"));
+      const line = (id: string) =>
+        dash.lastFrame().replace(ansi, "").split("\n").find(l => l.includes(` ${id} `)) ?? "";
+      expect(line("gpt-unsaved")).toContain("unsaved · no quota");
+      expect(line("gpt-saved")).toContain("plus · no quota");
+      // The marker stays inside the note column, so the columns after it line up.
+      expect(line("gpt-unsaved").trimEnd().length).toBe(line("gpt-saved").trimEnd().length);
+    } finally {
+      await dash.cleanup();
+    }
+  });
 
   it("keeps every account on one aligned line in an 80-column terminal", async () => {
     // The table is 95 columns wide. Ink wraps each cell on its own, so below

@@ -48,7 +48,7 @@ data; Grok rows are an overview only.
 | `req` | Requests served by this account |
 | `s·n` | Bound sessions, and — when any are in flight — `sessions·in-flight` |
 | `5h` / `7d` | Utilisation of the 5-hour and 7-day windows |
-| `note` | Model-scoped allowance state, e.g. `Fable 23%`, plus `extra off` when paid extra exists but cannot be spent |
+| `note` | Model-scoped allowance state, e.g. `Fable 23%`, plus `extra off` when paid extra exists but cannot be spent. `unsaved` marks a ChatGPT account whose refreshed credentials are not on disk yet |
 | `↻5h` / `↻7d` | Time until each window resets |
 | `rst` | Banked usage-limit resets (ChatGPT credits, Claude resets; `—` when unknown or ineligible) |
 
@@ -66,7 +66,9 @@ router skips for every model, has a yellow `◌` dot, selected or not, and its
 `↻5h` cell shows the time left on that cooldown in yellow instead of the 5-hour
 reset. A requested-model or bucket cooldown can last days while the account
 still serves other models, so it leaves the dot and the 5-hour reset alone and
-shows only in the selected account's rows. A group
+shows only in the selected account's rows. When the terminal is too short for
+the rows and the other accounts, the most urgent row stays and says how many more
+there are, e.g. `+2 more`. A group
 header that counts accounts with a full 7-day window also says when the first
 of them resets, e.g. `2 7d full · next ↻1d4h`.
 
