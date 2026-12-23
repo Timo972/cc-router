@@ -17,6 +17,7 @@ import type {
 } from "../protocol/openai-responses-types.js";
 import {
   terminalResponsePayload,
+  upstreamFailureMessage,
   usageFromTerminalEvent,
   usageFromResponseBody,
   type CodexUsageTotals,
@@ -245,14 +246,12 @@ async function collectOpenAIStreamAsAnthropicMessage(
       delta?: string;
       arguments?: string;
       output_index?: number;
-      error?: { message?: string };
       item?: { type?: string; call_id?: string; name?: string; arguments?: string };
       response?: {
         id?: string;
         model?: string;
         status?: string;
         incomplete_details?: { reason?: string };
-        error?: { message?: string };
         usage?: OpenAIResponseCompleted["usage"];
       };
     };
@@ -261,14 +260,9 @@ async function collectOpenAIStreamAsAnthropicMessage(
     // Reported the moment it is seen, not when this function returns: the
     // read after it can be cut short by a client disconnect, and losing the
     // verdict there turns a real backend failure into a benign cancellation.
-    if (openAIEvent.type === "response.failed") {
-      failure = openAIEvent.response?.error?.message ?? "Response failed";
-      report.upstreamReportedFailure = true;
-      return;
-    }
-
-    if (openAIEvent.type === "error") {
-      failure = openAIEvent.error?.message ?? "Upstream error event";
+    const announced = upstreamFailureMessage(event);
+    if (announced !== undefined) {
+      failure = announced;
       report.upstreamReportedFailure = true;
       return;
     }
@@ -468,16 +462,12 @@ async function sendOpenAIStreamAsAnthropic(
       type?: unknown;
       output_index?: number;
       item?: { type?: string };
-      error?: { message?: string };
-      response?: { error?: { message?: string } };
     };
     // Recorded as observed — an aborted read can reject on the very next
     // chunk, and this verdict has to outlive that.
-    if (typed.type === "response.failed") {
-      failure = typed.response?.error?.message ?? "Response failed";
-      report.upstreamReportedFailure = true;
-    } else if (typed.type === "error") {
-      failure = typed.error?.message ?? "Upstream error event";
+    const announced = upstreamFailureMessage(event);
+    if (announced !== undefined) {
+      failure = announced;
       report.upstreamReportedFailure = true;
     } else if (terminalResponsePayload(event) !== undefined) {
       completed = true;

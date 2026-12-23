@@ -706,6 +706,25 @@ describe("mountMessagesCrossProviderRoute", () => {
     expect(activity).toContainEqual(expect.objectContaining({ type: "error", statusCode: 502 }));
   });
 
+  it.each([
+    ["top-level message", { type: "error", code: "server_error", message: "The backend fell over", param: null }, "The backend fell over"],
+    ["nested error.message", { type: "error", error: { type: "server_error", message: "Nested reason" } }, "Nested reason"],
+    ["no message at all", { type: "error" }, "Upstream error event"],
+  ])("answers a non-stream request with the reason of an upstream error event: %s", async (_name, event, message) => {
+    const forward: ForwardOpenAI = async () => new Response(
+      `data: ${JSON.stringify(event)}\n\n`,
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+    const { app, activity } = mountWithPool([makeRuntimeAccount("openai-victor")], forward);
+
+    await withServer(app, async baseUrl => {
+      const res = await postMessages(baseUrl, { stream: false });
+      expect(res.status).toBe(502);
+      expect(await res.json()).toEqual({ type: "error", error: { type: "upstream_error", message } });
+    });
+    expect(activity).toEqual([expect.objectContaining({ type: "error", statusCode: 502 })]);
+  });
+
   it("names the protocol error event written for a broken tool call stream", async () => {
     const forward: ForwardOpenAI = async () => new Response(
       `data: ${JSON.stringify({

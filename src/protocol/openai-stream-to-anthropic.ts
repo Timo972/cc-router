@@ -1,6 +1,6 @@
 import { anthropicStopReasonForResponse, anthropicUsageForResponse } from "./openai-response-to-anthropic.js";
 import { OpenAIProtocolError, parseOpenAIFunctionArguments } from "./openai-function-call.js";
-import { terminalResponsePayload } from "./openai-responses-collect.js";
+import { terminalResponsePayload, upstreamFailureMessage } from "./openai-responses-collect.js";
 import type { OpenAIResponseUsage } from "./openai-responses-types.js";
 
 interface OpenAIStreamEventItem {
@@ -47,14 +47,8 @@ function anthropicErrorTypeForCode(code: unknown): string {
   return "api_error";
 }
 
-function anthropicErrorEvent(code: unknown, message: unknown, fallback: string): AnthropicStreamEvent {
-  return {
-    type: "error",
-    error: {
-      type: anthropicErrorTypeForCode(code),
-      message: typeof message === "string" && message ? message : fallback,
-    },
-  };
+function anthropicErrorEvent(code: unknown, message: string): AnthropicStreamEvent {
+  return { type: "error", error: { type: anthropicErrorTypeForCode(code), message } };
 }
 
 export interface OpenAIStreamToAnthropicNormalizer {
@@ -139,20 +133,14 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
       // An upstream failure has to reach the client as an Anthropic `error`
       // event: emitting nothing just stops the stream, and the client cannot
       // tell an overloaded backend from a dropped connection.
-      if (event.type === "response.failed") {
+      const failure = upstreamFailureMessage(event);
+      if (failure !== undefined) {
         clear();
         failed = true;
-        const failure = event.response?.error;
-        return [anthropicErrorEvent(failure?.code, failure?.message, "Response failed")];
-      }
-      if (event.type === "error") {
-        clear();
-        failed = true;
-        return [anthropicErrorEvent(
-          event.error?.code ?? event.error?.type ?? event.code,
-          event.error?.message ?? event.message,
-          "Upstream error event",
-        )];
+        const code = event.type === "error"
+          ? event.error?.code ?? event.error?.type ?? event.code
+          : event.response?.error?.code;
+        return [anthropicErrorEvent(code, failure)];
       }
 
       if (event.type === "response.output_item.added") {
