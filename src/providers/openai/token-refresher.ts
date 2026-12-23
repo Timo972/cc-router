@@ -2,6 +2,7 @@ import type { ProviderAccount } from "../types.js";
 import { decodeOpenAIPlan } from "./usage.js";
 import { createHeaderDeadline } from "../../proxy/transport-timing.js";
 import { logError } from "../../proxy/logger.js";
+import { newRefreshesStopped } from "../../proxy/refresh-gate.js";
 import {
   createCorrelationId,
   formatTransportDiagnostic,
@@ -147,6 +148,7 @@ export function needsOpenAIRefresh(account: Pick<OpenAISubscriptionAccount, "exp
 export async function refreshOpenAISubscriptionToken(account: OpenAISubscriptionAccount): Promise<boolean> {
   const existing = refreshLocks.get(account);
   if (existing) return existing;
+  if (newRefreshesStopped()) return false;
 
   const promise = withTelemetrySpan("oauth.refresh", { provider: "openai" }, async span => {
     const refreshed = await doRefresh(account, span);

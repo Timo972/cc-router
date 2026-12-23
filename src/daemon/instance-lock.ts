@@ -1,7 +1,7 @@
 import { readFileSync, renameSync, unlinkSync, writeFileSync } from "fs";
 import { isProcessAlive } from "./pid.js";
 import { isProxyCommandLine, readCommandLine } from "./process-identity.js";
-import { createShutdownToken } from "./shutdown.js";
+import { confirmsIdentity, createShutdownToken } from "./shutdown.js";
 
 /**
  * One proxy per accounts file.
@@ -17,6 +17,8 @@ import { createShutdownToken } from "./shutdown.js";
 export interface InstanceRecord {
   pid: number;
   port: number;
+  /** The proxy's HOST, when it is set: `stop` has to connect there. */
+  host?: string;
   startedAt: string;
   /**
    * This run's shutdown token (see SHUTDOWN_TOKEN_HEADER). The lock file is
@@ -44,8 +46,8 @@ export interface InstanceLockDeps {
   pid: number;
   now: () => Date;
   isAlive: (pid: number) => boolean;
-  /** Is `pid`, recorded with `port`, a running cc-router proxy? */
-  isCcRouter: (pid: number, port: number) => Promise<boolean>;
+  /** Is the live process `record.pid` the proxy that wrote `record`? */
+  isHolder: (record: InstanceRecord) => Promise<boolean>;
   sleep: (ms: number) => Promise<void>;
   newToken: () => string;
 }
@@ -54,39 +56,37 @@ const defaultDeps = (): InstanceLockDeps => ({
   pid: process.pid,
   now: () => new Date(),
   isAlive: isProcessAlive,
-  isCcRouter: (pid, port) => holdsInstanceLock(pid, port),
+  isHolder: record => holdsInstanceLock(record),
   sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
   newToken: createShutdownToken,
 });
 
-async function answersHealth(port: number): Promise<boolean> {
-  try {
-    const res = await fetch(`http://localhost:${port}/cc-router/health`, { signal: AbortSignal.timeout(2_000) });
-    return res.ok;
-  } catch {
-    return false;
-  }
+/** Does the proxy at the recorded address know the lock's token and run as its PID? */
+async function answersAsHolder(record: InstanceRecord): Promise<boolean> {
+  return record.shutdownToken !== undefined && confirmsIdentity(record, record.shutdownToken, record.pid);
 }
 
 /**
- * Whether the live process `pid` is the proxy that recorded `port`.
+ * Whether the live process `record.pid` is the proxy that wrote `record`.
  *
- * The command line decides. When it cannot be read (on Windows the lookup
- * starts PowerShell, which can exceed its time limit on a busy machine, for
- * example right after login), "unknown" must not count as a recycled PID:
- * that removed a live lock and let a second proxy rotate the same tokens. A
- * proxy that answers on the recorded port then counts as the holder.
+ * The command line proves it at once. It cannot disprove it: it may be
+ * unreadable (on Windows the lookup starts PowerShell, which can exceed its
+ * time limit on a busy machine, for example right after login), or hidden by
+ * a wrapper such as PM2's. Taking such a holder for a recycled PID removed a
+ * live lock and let a second proxy rotate the same tokens. So the process at
+ * the recorded address is asked next, and counts when it knows this lock's
+ * token: only the proxy that wrote the lock does.
  */
 export async function holdsInstanceLock(
-  pid: number,
-  port: number,
+  record: InstanceRecord,
   deps: {
     readCommandLine: (pid: number) => Promise<string | null>;
-    answersHealth: (port: number) => Promise<boolean>;
-  } = { readCommandLine: id => readCommandLine(id), answersHealth },
+    answersAsHolder: (record: InstanceRecord) => Promise<boolean>;
+  } = { readCommandLine: id => readCommandLine(id), answersAsHolder },
 ): Promise<boolean> {
-  const commandLine = await deps.readCommandLine(pid);
-  return commandLine === null ? deps.answersHealth(port) : isProxyCommandLine(commandLine);
+  const commandLine = await deps.readCommandLine(record.pid);
+  if (commandLine !== null && isProxyCommandLine(commandLine)) return true;
+  return deps.answersAsHolder(record);
 }
 
 /** Where the lock for `accountsFile` lives. */
@@ -102,6 +102,7 @@ function parseRecord(raw: string): InstanceRecord | null {
     return {
       pid: value.pid as number,
       port: value.port as number,
+      ...(typeof value.host === "string" && value.host ? { host: value.host } : {}),
       startedAt: String(value.startedAt ?? ""),
       ...(typeof value.shutdownToken === "string" && value.shutdownToken ? { shutdownToken: value.shutdownToken } : {}),
     };
@@ -125,13 +126,16 @@ export function readInstanceRecord(path: string): InstanceRecord | null {
 }
 
 /**
- * The shutdown token of the proxy that holds `accountsFile`'s lock, when that
- * proxy listens on `port`. A token of a proxy on another port is not sent:
- * whatever answers on `port` is not the one it belongs to.
+ * The lock of the proxy on `port`, if it is one of `accountsFiles`' locks. A
+ * lock that names another port belongs to another proxy: its token must not be
+ * sent to `port`, nor its PID signalled for it.
  */
-export function readShutdownToken(accountsFile: string, port: number): string | undefined {
-  const record = readInstanceRecord(instanceLockPath(accountsFile));
-  return record?.port === port ? record.shutdownToken : undefined;
+export function readInstanceOnPort(accountsFiles: string[], port: number): InstanceRecord | null {
+  for (const accountsFile of accountsFiles) {
+    const record = readInstanceRecord(instanceLockPath(accountsFile));
+    if (record?.port === port) return record;
+  }
+  return null;
 }
 
 /**
@@ -141,11 +145,11 @@ export function readShutdownToken(accountsFile: string, port: number): string | 
  */
 export async function findRunningInstance(
   accountsFile: string,
-  deps: Pick<InstanceLockDeps, "pid" | "isAlive" | "isCcRouter"> = defaultDeps(),
+  deps: Pick<InstanceLockDeps, "pid" | "isAlive" | "isHolder"> = defaultDeps(),
 ): Promise<InstanceRecord | null> {
   const holder = readInstanceRecord(instanceLockPath(accountsFile));
   if (holder === null || holder.pid === deps.pid || !deps.isAlive(holder.pid)) return null;
-  return await deps.isCcRouter(holder.pid, holder.port) ? holder : null;
+  return await deps.isHolder(holder) ? holder : null;
 }
 
 /** How often a contested lock is re-examined before giving up. */
@@ -157,10 +161,17 @@ export async function acquireInstanceLock(
   accountsFile: string,
   port: number,
   deps: InstanceLockDeps = defaultDeps(),
+  host?: string,
 ): Promise<InstanceLockResult> {
   const path = instanceLockPath(accountsFile);
   const shutdownToken = deps.newToken();
-  const record: InstanceRecord = { pid: deps.pid, port, startedAt: deps.now().toISOString(), shutdownToken };
+  const record: InstanceRecord = {
+    pid: deps.pid,
+    port,
+    ...(host ? { host } : {}),
+    startedAt: deps.now().toISOString(),
+    shutdownToken,
+  };
   let holder: InstanceRecord | null = null;
 
   for (let attempt = 0; attempt < ACQUIRE_ATTEMPTS; attempt++) {
@@ -190,7 +201,7 @@ export async function acquireInstanceLock(
     // Our own PID in the lock is a leftover of an earlier run that had the
     // same PID (PID 1 in a restarted container): it cannot be alive.
     if (holder !== null && holder.pid !== deps.pid && deps.isAlive(holder.pid)
-      && await deps.isCcRouter(holder.pid, holder.port)) {
+      && await deps.isHolder(holder)) {
       return { acquired: false, holder };
     }
 

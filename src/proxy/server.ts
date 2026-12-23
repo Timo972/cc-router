@@ -49,7 +49,15 @@ import { writePid, removePid, managesPidFile } from "../daemon/pid.js";
 import { acquireInstanceLock } from "../daemon/instance-lock.js";
 import { describeInstanceConflict, describeListenError, describePortInUse, portHoldersWithin, startupConflictExitCode } from "../daemon/startup-conflict.js";
 import { listListeningPids } from "../daemon/launcher.js";
-import { presentsShutdownToken, registerShutdownRoute, settleWithin, SHUTDOWN_PATH, shutdownSignals } from "../daemon/shutdown.js";
+import {
+  REFRESH_SHUTDOWN_WAIT_MS,
+  registerShutdownRoute,
+  settleWithin,
+  shutdownExitCode,
+  shutdownSignals,
+  TELEMETRY_SHUTDOWN_DEADLINE_MS,
+} from "../daemon/shutdown.js";
+import { stopNewRefreshes } from "./refresh-gate.js";
 import type { Account, AccountRateLimits, AccountRecord } from "./types.js";
 import { isTokenOnly } from "./types.js";
 import { applyOpenAIAccountPatch, validateAccountPatchBody } from "./account-patch.js";
@@ -111,11 +119,6 @@ import { createAllowanceView } from "./allowance.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts, type AccountProvider } from "../config/manager.js";
-
-/** Upper bound on how long a shutdown waits for token refreshes in flight. */
-const REFRESH_SHUTDOWN_DEADLINE_MS = 15_000;
-/** Upper bound on how long a shutdown may wait for telemetry to drain. */
-const TELEMETRY_SHUTDOWN_DEADLINE_MS = 1_000;
 
 /** How often a busy secondary loopback bind ([::1]:<port>) is retried. */
 const SECONDARY_BIND_RETRY_MS = 2_000;
@@ -694,7 +697,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
 
   // One proxy per accounts file: a second refresh loop would rotate the same
   // refresh tokens. Taken before anything below writes the accounts file.
-  const instanceLockResult = await acquireInstanceLock(accountsFile, port);
+  const instanceLockResult = await acquireInstanceLock(accountsFile, port, undefined, process.env["HOST"]);
   if (!instanceLockResult.acquired) {
     const [first, ...rest] = describeInstanceConflict(accountsFile, instanceLockResult.holder);
     console.error(chalk.red(`\n${first}`));
@@ -852,14 +855,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     return presentedBuf.length === secretBuf.length && timingSafeEqual(presentedBuf, secretBuf);
   };
 
+  // For `cc-router stop`. In front of the secret check: it has its own, the
+  // per-run token from the lock (see SHUTDOWN_TOKEN_HEADER).
+  registerShutdownRoute(app, { onShutdown: () => { void shutdown(); }, token: instanceLock.shutdownToken });
+
   if (secretBuf) {
     app.use((req, res, next) => {
       if (req.path === "/cc-router/health") return next();
-      // `stop` after a password change only knows the new secret; this run's
-      // token (kept in the owner-only lock) opens the shutdown route alone,
-      // which still requires a loopback caller.
-      if (req.method === "POST" && req.path === SHUTDOWN_PATH
-        && presentsShutdownToken(req, instanceLock.shutdownToken)) return next();
       if (!secretMatches(presentedSecret(req))) {
         res.status(401).json({
           type: "error",
@@ -2009,9 +2011,6 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     next();
   }, proxy);
 
-  // ─── Local shutdown for `cc-router stop` (loopback only, behind the secret) ─
-  registerShutdownRoute(app, () => { void shutdown(); });
-
   // ─── Catch-all — forward everything else (LiteLLM UI, /v1/models, etc.) ──
   app.use("/", createProxyMiddleware<Request, ServerResponse>({
     target,
@@ -2041,11 +2040,18 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     });
     // A refresh in flight rotates its refresh token: saving before its answer
     // lands would write the old one, which the server has already retired.
+    stopNewRefreshes();
     const refreshes = Promise.all([waitForAllAccountRefreshes(), waitForOpenAIRefreshes()]);
-    if (!await settleWithin(refreshes, REFRESH_SHUTDOWN_DEADLINE_MS)) {
-      console.error(chalk.yellow(
-        `  Token refreshes still running after ${REFRESH_SHUTDOWN_DEADLINE_MS / 1000} s, saving what is in memory.`,
+    const quietMs = 1_000;
+    if (!await settleWithin(refreshes, quietMs)) {
+      console.log(chalk.yellow(
+        `  Waiting for a token refresh to finish, so its new login is not lost (up to ${REFRESH_SHUTDOWN_WAIT_MS / 1000} s)...`,
       ));
+      if (!await settleWithin(refreshes, REFRESH_SHUTDOWN_WAIT_MS - quietMs)) {
+        console.error(chalk.yellow(
+          `  Still running after ${REFRESH_SHUTDOWN_WAIT_MS / 1000} s, saving what is in memory.`,
+        ));
+      }
     }
     const results = [
       stopped,
@@ -2072,8 +2078,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       const pidRemoved = finalStep("remove the PID file", () => { if (managesPidFile()) removePid(); });
       const released = finalStep("release the accounts lock", () => instanceLock.release());
       try { await shutdownTelemetryWithin(TELEMETRY_SHUTDOWN_DEADLINE_MS); } catch { /* best effort */ }
-      // Code 1 tells a service manager that something was not saved.
-      process.exit(saved && pidRemoved && released ? 0 : 1);
+      process.exit(shutdownExitCode(saved && pidRemoved && released));
     }
   };
   // ─── Update handling ──────────────────────────────────────────────────────
@@ -2231,7 +2236,7 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
   {
     // Write PID and port for daemon/service process management
     if (managesPidFile()) {
-      writePid(process.pid, boundPort);
+      writePid(process.pid, boundPort, undefined, accountsPath);
     }
     instanceLock.setPort(boundPort);
 

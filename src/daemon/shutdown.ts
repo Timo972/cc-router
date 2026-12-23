@@ -13,11 +13,31 @@ import type { Express, Request, Response } from "express";
 export const SHUTDOWN_PATH = "/cc-router/shutdown";
 
 /**
- * Header for the per-run shutdown token. The proxy checks the secret it
- * started with, but after `configure --set-password` (or --generate-password,
- * --remove-password) the CLI only knows the new one: `stop` got 401 and fell
- * back to signals. The token is created at startup and kept in the owner-only
- * instance lock, where `stop` reads it. It opens this route and nothing else.
+ * The longest a shutdown waits for token refreshes in flight; it goes on as
+ * soon as none is running. A refresh rotates the refresh token, so leaving
+ * before its answer arrives loses the login. The limit must stay above the
+ * deadline of a single refresh in either provider (a test compares them). No
+ * new refresh starts during a shutdown, so it then cuts none of them off.
+ */
+export const REFRESH_SHUTDOWN_WAIT_MS = 125_000;
+/** How long a shutdown may wait for telemetry to drain. */
+export const TELEMETRY_SHUTDOWN_DEADLINE_MS = 1_000;
+/** Room for the final saves: a locked file on Windows is retried for seconds. */
+const FINAL_SAVES_MS = 9_000;
+/**
+ * The longest a healthy shutdown takes. Everything that waits for one derives
+ * its patience from this (`stop`, the systemd and launchd stop timeouts), so
+ * nobody kills a proxy that is still saving a rotated token.
+ */
+export const SHUTDOWN_BUDGET_MS = REFRESH_SHUTDOWN_WAIT_MS + TELEMETRY_SHUTDOWN_DEADLINE_MS + FINAL_SAVES_MS;
+
+/**
+ * Header for the per-run shutdown token, the only thing that opens the route.
+ * Being on this machine is not enough: a web page open in a local browser can
+ * POST to loopback too. Nor is the proxy secret needed: the CLI may know a
+ * newer one than the running proxy (`configure --set-password`). The token is
+ * created at startup and kept in the owner-only instance lock, where `stop`
+ * reads it.
  */
 export const SHUTDOWN_TOKEN_HEADER = "x-cc-router-shutdown-token";
 
@@ -45,20 +65,41 @@ export function isLoopbackAddress(address: string | undefined): boolean {
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(v4);
 }
 
+/**
+ * Whether the peer of a connection is on this machine. With `HOST` set to a
+ * LAN address the proxy does not listen on loopback; a local caller then
+ * connects from that same address, which no other machine can do.
+ */
+export function isSameMachine(socket: { remoteAddress?: string; localAddress?: string }): boolean {
+  if (isLoopbackAddress(socket.remoteAddress)) return true;
+  return socket.remoteAddress !== undefined && socket.remoteAddress === socket.localAddress;
+}
+
 /** Headers a reverse proxy adds: behind one, every client looks local. */
 const RELAY_HEADERS = ["x-forwarded-for", "forwarded", "x-real-ip"];
 
+export interface ShutdownRouteOptions {
+  onShutdown: () => void;
+  /** This run's token (see SHUTDOWN_TOKEN_HEADER). */
+  token: string;
+  pid?: number;
+}
+
 /**
  * Answers 202 `{ status: "shutting_down", pid }` to a caller on this machine
- * and runs `onShutdown` once the answer is sent. The proxy secret, when one
- * is configured, is checked by the app-wide auth middleware in front of it,
- * which also lets the per-run shutdown token through for this route.
+ * that presents the token, and runs `onShutdown` once the answer is sent. The
+ * 403 comes before the token check: it tells `stop` that whatever listens on
+ * the port here is not the proxy itself (see ShutdownReply).
  */
-export function createShutdownHandler(onShutdown: () => void, pid: number = process.pid) {
+export function createShutdownHandler({ onShutdown, token, pid = process.pid }: ShutdownRouteOptions) {
   return (req: Request, res: Response): void => {
     const relayed = RELAY_HEADERS.some(header => req.headers[header] !== undefined);
-    if (relayed || !isLoopbackAddress(req.socket.remoteAddress)) {
+    if (relayed || !isSameMachine(req.socket)) {
       res.status(403).json({ error: "Shutdown is only accepted from this machine" });
+      return;
+    }
+    if (!presentsShutdownToken(req, token)) {
+      res.status(401).json({ error: "Missing or wrong shutdown token. Use: cc-router stop" });
       return;
     }
     res.once("finish", onShutdown);
@@ -66,8 +107,37 @@ export function createShutdownHandler(onShutdown: () => void, pid: number = proc
   };
 }
 
-export function registerShutdownRoute(app: Express, onShutdown: () => void, pid: number = process.pid): void {
-  app.post(SHUTDOWN_PATH, createShutdownHandler(onShutdown, pid));
+/**
+ * POST shuts the proxy down. GET names its PID to a caller with the token:
+ * proof that the process which wrote the lock is still running, for when its
+ * command line cannot tell (see holdsInstanceLock).
+ *
+ * The route checks the token itself, so it goes in front of the proxy-secret
+ * middleware, and before anything that answers for all of /cc-router/*.
+ */
+export function registerShutdownRoute(app: Express, options: ShutdownRouteOptions): void {
+  app.get(SHUTDOWN_PATH, (req, res) => {
+    if (!presentsShutdownToken(req, options.token)) {
+      res.status(401).json({ error: "Missing or wrong shutdown token" });
+      return;
+    }
+    res.json({ pid: options.pid ?? process.pid });
+  });
+  app.post(SHUTDOWN_PATH, createShutdownHandler(options));
+}
+
+/** Where a proxy listens. `host` is its HOST setting, absent for the default. */
+export interface ProxyAddress {
+  port: number;
+  host?: string;
+}
+
+/** HOST values that also listen on loopback. */
+const WILDCARD_HOSTS = new Set(["", "0.0.0.0", "::"]);
+
+function shutdownUrl({ port, host }: ProxyAddress): string {
+  const name = host === undefined || WILDCARD_HOSTS.has(host) ? "localhost" : host;
+  return `http://${name.includes(":") ? `[${name}]` : name}:${port}${SHUTDOWN_PATH}`;
 }
 
 /** What the proxy on a port said to a shutdown request. */
@@ -80,32 +150,33 @@ export type ShutdownReply =
    * listens on the port here is then Docker's port forwarder, not cc-router.
    */
   | { status: "forbidden" }
-  /** Nothing answered, the route is unknown (an older proxy), or auth failed. */
+  /** Nothing answered, the route is unknown (an older proxy), or the token is missing. */
   | { status: "unavailable" };
 
-/** What `stop` presents: the configured secret and the running proxy's token. */
-export interface ShutdownCredentials {
-  secret?: string;
-  token?: string;
-}
+/**
+ * How long `stop` waits for the answer. The alternative on Windows is
+ * TerminateProcess, so a proxy that is merely busy gets a few seconds.
+ */
+const SHUTDOWN_REQUEST_TIMEOUT_MS = 5_000;
 
 /**
- * Ask the proxy on `port` to shut down. A proxy from an older version does
- * not know the route: it forwards the path upstream and gets a 404.
+ * Ask the proxy at `address` to shut down. Without a `token` the answer is
+ * still worth having: 403 means the proxy is not on this machine.
+ *
+ * The proxy secret is never sent. The route does not need it, and a proxy
+ * from an older version does not know the route: it forwards the request with
+ * all its headers upstream and gets a 404.
  */
 export async function requestShutdown(
-  port: number,
-  credentials: ShutdownCredentials,
+  address: ProxyAddress,
+  token?: string,
   fetchImpl: typeof fetch = fetch,
 ): Promise<ShutdownReply> {
-  const headers: Record<string, string> = {};
-  if (credentials.secret) headers["authorization"] = `Bearer ${credentials.secret}`;
-  if (credentials.token) headers[SHUTDOWN_TOKEN_HEADER] = credentials.token;
   try {
-    const res = await fetchImpl(`http://localhost:${port}${SHUTDOWN_PATH}`, {
+    const res = await fetchImpl(shutdownUrl(address), {
       method: "POST",
-      headers,
-      signal: AbortSignal.timeout(2_000),
+      headers: token ? { [SHUTDOWN_TOKEN_HEADER]: token } : {},
+      signal: AbortSignal.timeout(SHUTDOWN_REQUEST_TIMEOUT_MS),
     });
     if (res.status === 403) return { status: "forbidden" };
     if (res.status !== 202) return { status: "unavailable" };
@@ -117,6 +188,34 @@ export async function requestShutdown(
   } catch {
     return { status: "unavailable" };
   }
+}
+
+/** Whether the proxy at `address` is process `pid` and knows `token`. */
+export async function confirmsIdentity(
+  address: ProxyAddress,
+  token: string,
+  pid: number,
+  fetchImpl: typeof fetch = fetch,
+): Promise<boolean> {
+  try {
+    const res = await fetchImpl(shutdownUrl(address), {
+      headers: { [SHUTDOWN_TOKEN_HEADER]: token },
+      signal: AbortSignal.timeout(2_000),
+    });
+    return res.ok && ((await res.json()) as { pid?: unknown }).pid === pid;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Exit code of a shutdown. 1 tells a script that something was not saved.
+ * Under a service manager it is always 0: launchd and systemd restart a
+ * failed job, so `stop` would bring the proxy straight back, with the tokens
+ * on disk that it failed to replace. The log names what was not saved.
+ */
+export function shutdownExitCode(saved: boolean, env: NodeJS.ProcessEnv = process.env): number {
+  return saved || env["CC_ROUTER_SERVICE"] === "1" ? 0 : 1;
 }
 
 /**

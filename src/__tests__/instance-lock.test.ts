@@ -2,15 +2,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import express from "express";
+import type { AddressInfo } from "node:net";
 import {
   acquireInstanceLock,
   findRunningInstance,
   holdsInstanceLock,
   instanceLockPath,
+  readInstanceOnPort,
   readInstanceRecord,
-  readShutdownToken,
   type InstanceLockDeps,
 } from "../daemon/instance-lock.js";
+import { registerShutdownRoute } from "../daemon/shutdown.js";
 
 let dir: string;
 let accountsFile: string;
@@ -27,7 +30,7 @@ function deps(overrides: Partial<InstanceLockDeps> = {}): InstanceLockDeps {
     pid: 1000,
     now: () => new Date("2026-12-15T10:00:00.000Z"),
     isAlive: () => false,
-    isCcRouter: async () => false,
+    isHolder: async () => false,
     sleep: async () => {},
     newToken: () => "run-token",
     ...overrides,
@@ -60,21 +63,37 @@ describe("instance lock", () => {
 
     expect(result.lock.shutdownToken).toBe("run-token");
     result.lock.setPort(4200);
-    expect(readShutdownToken(accountsFile, 4200)).toBe("run-token");
+    expect(readInstanceOnPort([accountsFile], 4200)?.shutdownToken).toBe("run-token");
     // Another port is another proxy: its token is not ours to send.
-    expect(readShutdownToken(accountsFile, 4100)).toBeUndefined();
+    expect(readInstanceOnPort([accountsFile], 4100)).toBeNull();
     result.lock.release();
-    expect(readShutdownToken(accountsFile, 4200)).toBeUndefined();
+    expect(readInstanceOnPort([accountsFile], 4200)).toBeNull();
+  });
+
+  it("finds the lock of a proxy that runs with its own accounts file", async () => {
+    const work = join(dir, "work.json");
+    await acquireInstanceLock(accountsFile, 4100, deps());
+    await acquireInstanceLock(work, 4200, deps({ pid: 2000, newToken: () => "work-token" }));
+
+    expect(readInstanceOnPort([accountsFile, work], 4200)).toMatchObject({ pid: 2000, shutdownToken: "work-token" });
+  });
+
+  it("records the address of a proxy that does not listen on localhost", async () => {
+    const result = await acquireInstanceLock(accountsFile, 4100, deps(), "192.168.1.5");
+    if (!result.acquired) throw new Error("not acquired");
+    result.lock.setPort(4200);
+
+    expect(readInstanceRecord(instanceLockPath(accountsFile))).toMatchObject({ port: 4200, host: "192.168.1.5" });
   });
 
   it("refuses a second instance while the first is alive and answering", async () => {
     writeHolder({ pid: 2000, port: 4100, startedAt: "2026-12-15T09:00:00.000Z" });
-    const isCcRouter = vi.fn(async () => true);
+    const isHolder = vi.fn(async () => true);
 
-    const result = await acquireInstanceLock(accountsFile, 3456, deps({ isAlive: pid => pid === 2000, isCcRouter }));
+    const result = await acquireInstanceLock(accountsFile, 3456, deps({ isAlive: pid => pid === 2000, isHolder }));
 
     expect(result).toEqual({ acquired: false, holder: { pid: 2000, port: 4100, startedAt: "2026-12-15T09:00:00.000Z" } });
-    expect(isCcRouter).toHaveBeenCalledWith(2000, 4100);
+    expect(isHolder).toHaveBeenCalledWith({ pid: 2000, port: 4100, startedAt: "2026-12-15T09:00:00.000Z" });
     // The holder's lock is left alone.
     expect(readInstanceRecord(instanceLockPath(accountsFile))?.pid).toBe(2000);
   });
@@ -91,19 +110,19 @@ describe("instance lock", () => {
   it("reclaims a lock whose PID now belongs to another program", async () => {
     writeHolder({ pid: 2000, port: 4100, startedAt: "2026-12-15T09:00:00.000Z" });
 
-    const result = await acquireInstanceLock(accountsFile, 3456, deps({ isAlive: () => true, isCcRouter: async () => false }));
+    const result = await acquireInstanceLock(accountsFile, 3456, deps({ isAlive: () => true, isHolder: async () => false }));
 
     expect(result.acquired).toBe(true);
   });
 
   it("reclaims its own PID left behind by a previous run (container restart)", async () => {
     writeHolder({ pid: 1, port: 3456, startedAt: "2026-12-14T09:00:00.000Z" });
-    const isCcRouter = vi.fn(async () => true);
+    const isHolder = vi.fn(async () => true);
 
-    const result = await acquireInstanceLock(accountsFile, 3456, deps({ pid: 1, isAlive: () => true, isCcRouter }));
+    const result = await acquireInstanceLock(accountsFile, 3456, deps({ pid: 1, isAlive: () => true, isHolder }));
 
     expect(result.acquired).toBe(true);
-    expect(isCcRouter).not.toHaveBeenCalled();
+    expect(isHolder).not.toHaveBeenCalled();
   });
 
   it("reclaims a lock it cannot parse once it stays unreadable", async () => {
@@ -119,7 +138,7 @@ describe("instance lock", () => {
     writeFileSync(other, "[]");
 
     const first = await acquireInstanceLock(accountsFile, 3456, deps({ pid: 1000 }));
-    const second = await acquireInstanceLock(other, 3457, deps({ pid: 2000, isAlive: () => true, isCcRouter: async () => true }));
+    const second = await acquireInstanceLock(other, 3457, deps({ pid: 2000, isAlive: () => true, isHolder: async () => true }));
 
     expect(first.acquired).toBe(true);
     expect(second.acquired).toBe(true);
@@ -162,33 +181,56 @@ describe("instance lock", () => {
 });
 
 describe("holdsInstanceLock", () => {
+  const record = { pid: 2000, port: 4100, startedAt: "", shutdownToken: "run-token" };
+
   // Windows reads the command line through PowerShell, which can take longer
-  // than its time limit on a busy machine (right after login). "Could not
-  // tell" was taken for "recycled PID": the live lock was removed and a second
-  // proxy rotated the same refresh tokens.
-  it("asks the recorded port when the command line cannot be read", async () => {
-    const answersHealth = vi.fn(async (port: number) => port === 4100);
-
-    expect(await holdsInstanceLock(2000, 4100, { readCommandLine: async () => null, answersHealth })).toBe(true);
-    expect(await holdsInstanceLock(2000, 4200, { readCommandLine: async () => null, answersHealth })).toBe(false);
+  // than its time limit on a busy machine (right after login), and PM2 hides
+  // it. Both were taken for a recycled PID: the live lock was removed and a
+  // second proxy rotated the same refresh tokens.
+  it.each([
+    ["cannot be read", null],
+    ["is the one of PM2's wrapper on Windows", "node C:\\npm\\node_modules\\pm2\\lib\\ProcessContainerFork.js start --foreground"],
+  ])("asks the recorded address when the command line %s", async (_name, commandLine) => {
+    for (const answer of [true, false]) {
+      const answersAsHolder = vi.fn(async () => answer);
+      expect(await holdsInstanceLock(record, { readCommandLine: async () => commandLine, answersAsHolder })).toBe(answer);
+      expect(answersAsHolder).toHaveBeenCalledWith(record);
+    }
   });
 
-  it("trusts a readable command line over whatever answers on the port", async () => {
-    const answersHealth = vi.fn(async () => true);
+  it("needs no answer when the command line proves it, so a hung proxy keeps its lock", async () => {
+    const answersAsHolder = vi.fn(async () => false);
 
-    expect(await holdsInstanceLock(2000, 4100, { readCommandLine: async () => "notepad.exe", answersHealth })).toBe(false);
-    expect(await holdsInstanceLock(2000, 4100, {
-      readCommandLine: async () => "node /x/dist/cli/index.js start --foreground", answersHealth,
+    expect(await holdsInstanceLock(record, {
+      readCommandLine: async () => "node /x/dist/cli/index.js start --foreground", answersAsHolder,
     })).toBe(true);
-    expect(answersHealth).not.toHaveBeenCalled();
+    expect(answersAsHolder).not.toHaveBeenCalled();
   });
+
+  it("is not convinced by another proxy that answers on the port", async () => {
+    // A recycled PID, and a proxy with other accounts on the recorded port.
+    // It answers health, but it does not know this lock's token.
+    const app = express();
+    registerShutdownRoute(app, { onShutdown: () => {}, token: "another-run", pid: 3000 });
+    const server = app.listen(0, "127.0.0.1");
+    try {
+      await new Promise(resolve => server.once("listening", resolve));
+      const { port } = server.address() as AddressInfo;
+      const here = { ...record, port, host: "127.0.0.1" };
+
+      expect(await holdsInstanceLock({ ...here })).toBe(false);
+      expect(await holdsInstanceLock({ ...here, pid: 3000, shutdownToken: "another-run" })).toBe(true);
+    } finally {
+      await new Promise(resolve => server.close(resolve));
+    }
+  }, 20_000);
 });
 
 describe("findRunningInstance", () => {
   it("names the live proxy that holds the accounts file", async () => {
     writeHolder({ pid: 2000, port: 4100, startedAt: "2026-12-15T09:00:00.000Z" });
 
-    expect(await findRunningInstance(accountsFile, deps({ isAlive: () => true, isCcRouter: async () => true })))
+    expect(await findRunningInstance(accountsFile, deps({ isAlive: () => true, isHolder: async () => true })))
       .toEqual({ pid: 2000, port: 4100, startedAt: "2026-12-15T09:00:00.000Z" });
   });
 
@@ -196,7 +238,7 @@ describe("findRunningInstance", () => {
     expect(await findRunningInstance(accountsFile, deps())).toBeNull();
 
     writeHolder({ pid: 2000, port: 4100, startedAt: "2026-12-15T09:00:00.000Z" });
-    expect(await findRunningInstance(accountsFile, deps({ isAlive: () => false, isCcRouter: async () => true }))).toBeNull();
-    expect(await findRunningInstance(accountsFile, deps({ isAlive: () => true, isCcRouter: async () => false }))).toBeNull();
+    expect(await findRunningInstance(accountsFile, deps({ isAlive: () => false, isHolder: async () => true }))).toBeNull();
+    expect(await findRunningInstance(accountsFile, deps({ isAlive: () => true, isHolder: async () => false }))).toBeNull();
   });
 });

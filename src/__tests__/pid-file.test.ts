@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { readPid, readPidRecord, writePid } from "../daemon/pid.js";
 import { resolveProxyPort } from "../daemon/proxy-port.js";
 
@@ -24,6 +24,11 @@ describe("PID file", () => {
     expect(typeof raw["startedAt"]).toBe("string");
     expect(readPidRecord(pidPath)).toMatchObject({ pid: 4242, port: 4100 });
     expect(readPid(pidPath)).toBe(4242);
+  });
+
+  it("records a custom accounts file as an absolute path, so stop finds its lock", () => {
+    writePid(4242, 4100, pidPath, "work.json");
+    expect(readPidRecord(pidPath)?.accountsFile).toBe(resolve("work.json"));
   });
 
   it("still reads the plain-number file older versions wrote", () => {

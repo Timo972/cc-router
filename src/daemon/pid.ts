@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, unlinkSync } from "fs";
+import { resolve } from "path";
 import { PID_PATH, PROXY_PORT } from "../config/paths.js";
 import { ensureConfigDir } from "../config/manager.js";
 
@@ -25,6 +26,8 @@ export interface PidRecord {
   pid: number;
   port?: number;
   startedAt?: string;
+  /** The `--accounts` file, when it is not the default one: `stop` finds the lock next to it. */
+  accountsFile?: string;
 }
 
 /**
@@ -32,10 +35,15 @@ export interface PidRecord {
  * `status` and `accounts` probed the default port and missed a proxy started
  * with `--port`.
  */
-export function writePid(pid: number, port?: number, path: string = PID_PATH): void {
+export function writePid(pid: number, port?: number, path: string = PID_PATH, accountsFile?: string): void {
   try {
     if (path === PID_PATH) ensureConfigDir();
-    const record: PidRecord = { pid, ...(port !== undefined ? { port } : {}), startedAt: new Date().toISOString() };
+    const record: PidRecord = {
+      pid,
+      ...(port !== undefined ? { port } : {}),
+      startedAt: new Date().toISOString(),
+      ...(accountsFile !== undefined ? { accountsFile: resolve(accountsFile) } : {}),
+    };
     writeFileSync(path, JSON.stringify(record), "utf-8");
   } catch (err) {
     console.warn(`Warning: cannot write PID file ${path}: ${(err as Error).message}`);
@@ -68,6 +76,7 @@ export function readPidRecord(path: string = PID_PATH): PidRecord | null {
       pid: value["pid"] as number,
       ...(isValidPort(value["port"]) ? { port: value["port"] } : {}),
       ...(typeof value["startedAt"] === "string" ? { startedAt: value["startedAt"] } : {}),
+      ...(typeof value["accountsFile"] === "string" ? { accountsFile: value["accountsFile"] } : {}),
     };
   } catch {
     return null;

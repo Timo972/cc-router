@@ -3,15 +3,21 @@ import express from "express";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
+  confirmsIdentity,
   createShutdownHandler,
   createShutdownToken,
   isLoopbackAddress,
+  isSameMachine,
   presentsShutdownToken,
   registerShutdownRoute,
   requestShutdown,
   SHUTDOWN_TOKEN_HEADER,
+  shutdownExitCode,
   shutdownSignals,
 } from "../daemon/shutdown.js";
+
+const TOKEN = "a".repeat(64);
+const WITH_TOKEN = { [SHUTDOWN_TOKEN_HEADER]: TOKEN };
 
 describe("isLoopbackAddress", () => {
   it.each([
@@ -31,7 +37,22 @@ describe("isLoopbackAddress", () => {
   });
 });
 
-function fakeExchange(remoteAddress: string | undefined, headers: Record<string, string> = {}) {
+describe("isSameMachine", () => {
+  it("accepts loopback, and a caller that connects from the proxy's own address", () => {
+    expect(isSameMachine({ remoteAddress: "::1", localAddress: "::1" })).toBe(true);
+    // HOST=192.168.1.5: nothing listens on loopback, and a local caller
+    // connects from 192.168.1.5 itself.
+    expect(isSameMachine({ remoteAddress: "192.168.1.5", localAddress: "192.168.1.5" })).toBe(true);
+  });
+
+  it("refuses everybody else, the Docker gateway included", () => {
+    expect(isSameMachine({ remoteAddress: "192.168.1.9", localAddress: "192.168.1.5" })).toBe(false);
+    expect(isSameMachine({ remoteAddress: "172.17.0.1", localAddress: "172.17.0.2" })).toBe(false);
+    expect(isSameMachine({})).toBe(false);
+  });
+});
+
+function fakeExchange(remoteAddress: string | undefined, headers: Record<string, string> = WITH_TOKEN) {
   const sent: { status?: number; body?: unknown } = {};
   const finish: Array<() => void> = [];
   const req = { socket: { remoteAddress }, headers } as never;
@@ -46,7 +67,7 @@ function fakeExchange(remoteAddress: string | undefined, headers: Record<string,
 describe("POST /cc-router/shutdown handler", () => {
   it("accepts a loopback caller, answers first, then shuts down", () => {
     const order: string[] = [];
-    const handler = createShutdownHandler(() => order.push("shutdown"), 4242);
+    const handler = createShutdownHandler({ onShutdown: () => order.push("shutdown"), token: TOKEN, pid: 4242 });
     const { req, res, sent } = fakeExchange("127.0.0.1");
 
     handler(req, res);
@@ -59,9 +80,28 @@ describe("POST /cc-router/shutdown handler", () => {
     const onShutdown = vi.fn();
     const { req, res, sent } = fakeExchange("192.168.1.5");
 
-    createShutdownHandler(onShutdown, 1)(req, res);
+    createShutdownHandler({ onShutdown, token: TOKEN })(req, res);
 
     expect(sent.status).toBe(403);
+    expect(onShutdown).not.toHaveBeenCalled();
+  });
+
+  it("refuses a local caller without this run's token", () => {
+    // Being local proves nothing: any web page open in a browser on this
+    // machine can POST here, and a stopped proxy exits 0, so launchd and
+    // systemd leave it down.
+    const onShutdown = vi.fn();
+    const attempts: Array<Record<string, string>> = [
+      {},
+      { origin: "https://evil.example" },
+      { authorization: "Bearer router-secret" },
+      { [SHUTDOWN_TOKEN_HEADER]: "b".repeat(64) },
+    ];
+    for (const headers of attempts) {
+      const { req, res, sent } = fakeExchange("127.0.0.1", headers);
+      createShutdownHandler({ onShutdown, token: TOKEN })(req, res);
+      expect(sent.status).toBe(401);
+    }
     expect(onShutdown).not.toHaveBeenCalled();
   });
 
@@ -70,8 +110,8 @@ describe("POST /cc-router/shutdown handler", () => {
     // from 127.0.0.1, so the socket address alone proves nothing.
     const onShutdown = vi.fn();
     for (const header of ["x-forwarded-for", "forwarded", "x-real-ip"]) {
-      const { req, res, sent } = fakeExchange("127.0.0.1", { [header]: "203.0.113.9" });
-      createShutdownHandler(onShutdown, 1)(req, res);
+      const { req, res, sent } = fakeExchange("127.0.0.1", { ...WITH_TOKEN, [header]: "203.0.113.9" });
+      createShutdownHandler({ onShutdown, token: TOKEN })(req, res);
       expect(sent.status).toBe(403);
     }
     expect(onShutdown).not.toHaveBeenCalled();
@@ -82,44 +122,73 @@ describe("registerShutdownRoute over HTTP", () => {
   let server: Server | undefined;
   afterEach(async () => { await new Promise<void>(r => (server ? server.close(() => r()) : r())); server = undefined; });
 
-  it("answers 202 with the PID on the loopback interface", async () => {
-    const onShutdown = vi.fn();
+  async function listen(onShutdown: () => void): Promise<number> {
     const app = express();
-    registerShutdownRoute(app, onShutdown, 777);
+    registerShutdownRoute(app, { onShutdown, token: TOKEN, pid: 777 });
     server = app.listen(0, "127.0.0.1");
     await new Promise(r => server!.once("listening", r));
-    const { port } = server.address() as AddressInfo;
+    return (server.address() as AddressInfo).port;
+  }
 
-    const res = await fetch(`http://127.0.0.1:${port}/cc-router/shutdown`, { method: "POST" });
+  it("answers 202 with the PID on the loopback interface", async () => {
+    const onShutdown = vi.fn();
+    const port = await listen(onShutdown);
 
-    expect(res.status).toBe(202);
-    expect(await res.json()).toEqual({ status: "shutting_down", pid: 777 });
+    expect(await requestShutdown({ port, host: "127.0.0.1" }, TOKEN)).toEqual({ status: "accepted", pid: 777 });
     await vi.waitFor(() => expect(onShutdown).toHaveBeenCalledTimes(1));
+  });
+
+  it("proves which process it is to a caller with the token, without shutting down", async () => {
+    const onShutdown = vi.fn();
+    const port = await listen(onShutdown);
+    const address = { port, host: "127.0.0.1" };
+
+    expect(await confirmsIdentity(address, TOKEN, 777)).toBe(true);
+    expect(await confirmsIdentity(address, TOKEN, 778)).toBe(false);
+    expect(await confirmsIdentity(address, "b".repeat(64), 777)).toBe(false);
+    expect(onShutdown).not.toHaveBeenCalled();
   });
 });
 
 describe("requestShutdown", () => {
-  it("returns the PID the proxy named and sends the proxy secret", async () => {
+  it("returns the PID the proxy named and sends the token of its run, nothing else", async () => {
     const fetchImpl = vi.fn(async () => Response.json({ status: "shutting_down", pid: 4242 }, { status: 202 }));
 
-    expect(await requestShutdown(4100, { secret: "router-secret" }, fetchImpl)).toEqual({ status: "accepted", pid: 4242 });
+    expect(await requestShutdown({ port: 4100 }, "run-token", fetchImpl)).toEqual({ status: "accepted", pid: 4242 });
+    // No Authorization: a proxy older than this route forwards the request
+    // upstream with every header on it.
     expect(fetchImpl).toHaveBeenCalledWith("http://localhost:4100/cc-router/shutdown", expect.objectContaining({
       method: "POST",
-      headers: { authorization: "Bearer router-secret" },
+      headers: { [SHUTDOWN_TOKEN_HEADER]: "run-token" },
     }));
+  });
+
+  it.each([
+    [undefined, "http://localhost:4100/"],
+    ["0.0.0.0", "http://localhost:4100/"],
+    ["::", "http://localhost:4100/"],
+    ["127.0.0.1", "http://127.0.0.1:4100/"],
+    ["192.168.1.5", "http://192.168.1.5:4100/"],
+    ["fd00::5", "http://[fd00::5]:4100/"],
+  ])("connects where the proxy listens: HOST %s -> %s", async (host, base) => {
+    const fetchImpl = vi.fn(async (_url: unknown) => new Response("", { status: 404 }));
+
+    await requestShutdown({ port: 4100, host }, "run-token", fetchImpl as unknown as typeof fetch);
+
+    expect(fetchImpl.mock.calls[0]![0]).toBe(`${base}cc-router/shutdown`);
   });
 
   it("is unavailable when nothing answers, the route is missing, or the reply is not a shutdown", async () => {
     const unavailable = { status: "unavailable" };
-    expect(await requestShutdown(4100, {}, async () => { throw new Error("ECONNREFUSED"); })).toEqual(unavailable);
+    expect(await requestShutdown({ port: 4100 }, undefined, async () => { throw new Error("ECONNREFUSED"); })).toEqual(unavailable);
     // A proxy from before this route forwards the path upstream: a 404.
-    expect(await requestShutdown(4100, {}, async () => new Response("not found", { status: 404 }))).toEqual(unavailable);
-    expect(await requestShutdown(4100, {}, async () => Response.json({ status: "ok" }, { status: 202 }))).toEqual(unavailable);
-    expect(await requestShutdown(4100, {}, async () => Response.json({ error: "auth" }, { status: 401 }))).toEqual(unavailable);
+    expect(await requestShutdown({ port: 4100 }, undefined, async () => new Response("not found", { status: 404 }))).toEqual(unavailable);
+    expect(await requestShutdown({ port: 4100 }, undefined, async () => Response.json({ status: "ok" }, { status: 202 }))).toEqual(unavailable);
+    expect(await requestShutdown({ port: 4100 }, undefined, async () => Response.json({ error: "auth" }, { status: 401 }))).toEqual(unavailable);
   });
 
   it("tells a refused local shutdown (403) apart, so stop does not fall back to killing by port", async () => {
-    expect(await requestShutdown(4100, {}, async () => Response.json({ error: "local only" }, { status: 403 })))
+    expect(await requestShutdown({ port: 4100 }, undefined, async () => Response.json({ error: "local only" }, { status: 403 })))
       .toEqual({ status: "forbidden" });
   });
 });
@@ -143,15 +212,17 @@ describe("per-run shutdown token", () => {
     // A proxy without a token accepts none, not even an empty header.
     expect(presentsShutdownToken(req({ [SHUTDOWN_TOKEN_HEADER]: "" }), undefined)).toBe(false);
   });
+});
 
-  it("is sent next to the proxy secret, so a changed password does not block stop", async () => {
-    const fetchImpl = vi.fn(async () => Response.json({ status: "shutting_down", pid: 4242 }, { status: 202 }));
+describe("shutdownExitCode", () => {
+  it("is 1 when something was not saved, so a script notices", () => {
+    expect(shutdownExitCode(true, {})).toBe(0);
+    expect(shutdownExitCode(false, {})).toBe(1);
+    expect(shutdownExitCode(false, { CC_ROUTER_DAEMON: "1" })).toBe(1);
+  });
 
-    await requestShutdown(4100, { secret: "new-secret", token: "run-token" }, fetchImpl);
-
-    expect(fetchImpl).toHaveBeenCalledWith("http://localhost:4100/cc-router/shutdown", expect.objectContaining({
-      headers: { authorization: "Bearer new-secret", [SHUTDOWN_TOKEN_HEADER]: "run-token" },
-    }));
+  it("is 0 under a service manager, which would undo `stop` by restarting a failed job", () => {
+    expect(shutdownExitCode(false, { CC_ROUTER_SERVICE: "1" })).toBe(0);
   });
 });
 

@@ -4,15 +4,15 @@ import { fileURLToPath } from "url";
 import { dirname, join } from "path";
 import chalk from "chalk";
 import { ACCOUNTS_PATH, LOG_PATH, PROXY_PORT } from "../config/paths.js";
-import { ensureConfigDir, readConfig } from "../config/manager.js";
+import { ensureConfigDir } from "../config/manager.js";
 import { writePid, isProcessAlive, removePid, isProxyRunning, readPidRecord, type PidRecord } from "./pid.js";
 import { isWindows } from "../utils/platform.js";
 import { windowsSystemTool } from "../utils/windows-tools.js";
-import { findRunningInstance, readShutdownToken, type InstanceRecord } from "./instance-lock.js";
+import { findRunningInstance, readInstanceOnPort, type InstanceRecord } from "./instance-lock.js";
 import { rotateLogIfLarge } from "./log-rotation.js";
 import { resolveCliEntry } from "./cli-entry.js";
-import { isCcRouterProcess } from "./process-identity.js";
-import { requestShutdown, type ShutdownReply } from "./shutdown.js";
+import { identifyProcess, isCcRouterProcess, type ProcessIdentity } from "./process-identity.js";
+import { requestShutdown, SHUTDOWN_BUDGET_MS, type ShutdownReply } from "./shutdown.js";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -151,128 +151,199 @@ export async function launchDaemon(
 export interface StopDeps {
   readPidRecord: () => PidRecord | null;
   removePid: () => void;
+  /** The lock of the proxy on `port`, if there is one: its PID, address and token. */
+  readHolder: (port: number) => InstanceRecord | null;
   isAlive: (pid: number) => boolean;
-  /** Is `pid` a cc-router proxy, by its command line? */
-  isCcRouter: (pid: number) => Promise<boolean>;
+  /** What `pid` is, by its command line. Only "cc-router" may be signalled. */
+  identify: (pid: number) => Promise<ProcessIdentity>;
   /** POST /cc-router/shutdown. */
-  requestShutdown: (port: number) => Promise<ShutdownReply>;
+  requestShutdown: (port: number, holder: InstanceRecord | null) => Promise<ShutdownReply>;
   kill: (pid: number, signal: NodeJS.Signals) => void;
-  killByPort: (port: number) => Promise<boolean>;
+  /** Windows: every signal is TerminateProcess, so SIGTERM saves nothing either. */
+  signalsAreFinal: boolean;
+  killByPort: (port: number) => Promise<PortKillResult>;
   sleep: (ms: number) => Promise<void>;
   now: () => number;
+  log: (message: string) => void;
   warn: (message: string) => void;
 }
 
 const defaultStopDeps = (): StopDeps => ({
   readPidRecord: () => readPidRecord(),
   removePid,
+  // A daemon started with --accounts keeps its lock next to that file.
+  readHolder: port => {
+    const custom = readPidRecord()?.accountsFile;
+    return readInstanceOnPort(custom === undefined ? [ACCOUNTS_PATH] : [ACCOUNTS_PATH, custom], port);
+  },
   isAlive: isProcessAlive,
-  isCcRouter: pid => isCcRouterProcess(pid),
-  // The configured secret may be newer than the one the proxy started with;
-  // the per-run token from the lock is accepted either way.
-  requestShutdown: port => requestShutdown(port, {
-    secret: readConfig().proxySecret,
-    token: readShutdownToken(ACCOUNTS_PATH, port),
-  }),
+  identify: pid => identifyProcess(pid),
+  requestShutdown: (port, holder) => requestShutdown({ port, host: holder?.host }, holder?.shutdownToken),
   kill: (pid, signal) => process.kill(pid, signal),
+  signalsAreFinal: process.platform === "win32",
   killByPort,
   sleep,
   now: Date.now,
+  log: message => console.log(chalk.gray(message)),
   warn: message => console.log(chalk.yellow(message)),
 });
 
-/** How long a proxy gets to save its tokens and exit, per step. */
-const GRACEFUL_STOP_MS = 5_000;
+/** After this long, a stop that is still waiting says what it waits for. */
+const QUIET_WAIT_MS = 5_000;
 
-/**
- * `refused`: the proxy on the port answered the shutdown with 403, so it sees
- * this machine as remote (a container behind a published port). Nothing here
- * is signalled then: the listener is Docker's port forwarder, not cc-router.
- */
-export type StopResult = "stopped" | "failed" | "refused";
+export type StopResult =
+  | "stopped"
+  /** It did not react and had to be killed: nothing was saved. */
+  | "killed"
+  | "failed"
+  /**
+   * The proxy on the port answered the shutdown with 403, so it sees this
+   * machine as remote (a container behind a published port). Nothing here is
+   * signalled then: the listener is Docker's port forwarder, not cc-router.
+   */
+  | "refused"
+  /** No cc-router process was found for the port. */
+  | "not-found";
 
 /**
  * Stop the cc-router proxy on `port`.
  *
- * 1. Ask it over loopback HTTP to run its own shutdown. That is the only
- *    graceful path on Windows, where a "signal" is TerminateProcess.
- * 2. Otherwise signal the PID from the PID file, but only once it is proven
- *    to be cc-router: a PID file outlives its process and the OS reuses the
- *    number, so "alive" alone used to be enough to kill an unrelated program.
+ * 1. Ask it over HTTP to run its own shutdown. That is the only graceful path
+ *    on Windows, where a "signal" is TerminateProcess.
+ * 2. Otherwise signal the PID from the PID file or, for a proxy without one
+ *    (`--foreground`), from the accounts lock. Only once it is proven to be
+ *    cc-router: both files outlive their process and the OS reuses the number,
+ *    so "alive" alone used to be enough to kill an unrelated program.
  * 3. Otherwise kill the cc-router proxies listening on the port, unless the
  *    proxy refused the request as not local (see StopResult).
+ *
+ * None of this needs the proxy to answer: one that hangs, or listens on a
+ * HOST this machine no longer has, is found through its files.
  */
 export async function stopDaemon(port = PROXY_PORT, deps: StopDeps = defaultStopDeps()): Promise<StopResult> {
+  const holder = deps.readHolder(port);
   let pid: number | null = null;
+  /** Probably the proxy, but its command line could not be read: never signalled. */
+  let unidentified: number | null = null;
   const record = deps.readPidRecord();
   if (record !== null) {
-    if (deps.isAlive(record.pid) && await deps.isCcRouter(record.pid)) {
-      pid = record.pid;
-    } else {
+    const identity = deps.isAlive(record.pid) ? await deps.identify(record.pid) : "other";
+    if (identity === "other") {
       deps.removePid(); // dead, or a recycled PID: never signal it
+    } else if (record.port === undefined || record.port === port) {
+      if (identity === "cc-router") pid = record.pid;
+      else unidentified = record.pid;
     }
   }
 
-  const reply = await deps.requestShutdown(port);
+  const reply = await deps.requestShutdown(port, holder);
+  let overdue = false;
   if (reply.status === "accepted") {
-    const ack = reply;
-    if (await waitForExit(ack.pid, GRACEFUL_STOP_MS, deps)) {
-      // The proxy removes its own PID file; clear what a crash would leave.
-      const left = deps.readPidRecord();
-      if (left !== null && (left.pid === ack.pid || !deps.isAlive(left.pid))) deps.removePid();
+    if ((await survivors([reply.pid], QUIET_WAIT_MS, deps)).length === 0) {
+      clearPidFile(reply.pid, deps);
       return "stopped";
     }
     // Accepted but still there. The reply names a PID, but only its command
     // line proves what that number is here: a proxy in a container names its
-    // own PID 1, which on the host is init.
-    if (ack.pid === pid || await deps.isCcRouter(ack.pid)) {
-      pid = ack.pid;
+    // own PID 1, which on the host is init and would be waited for in vain.
+    const identity = reply.pid === pid ? "cc-router" : await deps.identify(reply.pid);
+    if (identity === "other") {
+      deps.warn(`  ⚠ The proxy named PID ${reply.pid}, which is not a cc-router process on this machine; not signalling it.`);
     } else {
-      deps.warn(`  ⚠ The proxy named PID ${ack.pid}, which is not a cc-router process on this machine; not signalling it.`);
+      announceWait(reply.pid, deps);
+      if ((await survivors([reply.pid], SHUTDOWN_BUDGET_MS - QUIET_WAIT_MS, deps)).length === 0) {
+        clearPidFile(reply.pid, deps);
+        return "stopped";
+      }
+      overdue = true;
+      if (identity === "cc-router") pid = reply.pid;
+      else unidentified = reply.pid;
     }
+  } else if (pid === null && holder !== null && deps.isAlive(holder.pid)) {
+    const identity = await deps.identify(holder.pid);
+    if (identity === "cc-router") pid = holder.pid;
+    else if (identity === "unknown") unidentified = holder.pid;
   }
 
   if (pid === null) {
     if (reply.status === "forbidden") return "refused";
-    // Fallback: kill by port (foreground processes, older proxies). Only
+    // Fallback: kill by port (older proxies without a PID file). Only
     // listeners proven to be cc-router are signalled.
-    return await deps.killByPort(port) ? "stopped" : "failed";
+    const result = await deps.killByPort(port);
+    if (result !== "not-found" || unidentified === null) return result;
+    deps.warn(`  ⚠ PID ${unidentified} is probably the proxy, but it could not be identified; not signalling it.`);
+    return "failed";
   }
 
-  try {
-    deps.kill(pid, "SIGTERM");
-  } catch {
-    // Already dead
-    deps.removePid();
-    return "stopped";
-  }
-
-  // Wait for graceful shutdown
-  if (!await waitForExit(pid, GRACEFUL_STOP_MS, deps)) {
-    // Force kill
-    try { deps.kill(pid, "SIGKILL"); } catch { /* already dead */ }
-    // Verify it actually died
-    await deps.sleep(POST_KILL_GRACE_MS);
-    if (deps.isAlive(pid)) {
-      deps.warn(`  ⚠ Could not kill process ${pid}`);
-      return "failed"; // keep the PID file: the process is still alive
-    }
-  }
-  deps.removePid();
-  return "stopped";
+  // Past its own budget the proxy is stuck and ignores a second request.
+  const result = await terminate([pid], overdue ? QUIET_WAIT_MS : SHUTDOWN_BUDGET_MS, deps);
+  if (result === "failed") deps.warn(`  ⚠ Could not kill process ${pid}`); // keep the PID file: it is still alive
+  else clearPidFile(pid, deps);
+  return result;
 }
 
-async function waitForExit(
-  pid: number,
-  timeoutMs: number,
-  deps: Pick<StopDeps, "isAlive" | "sleep" | "now">,
-): Promise<boolean> {
+/** The proxy removes its own PID file; clear what a crash would leave. */
+function clearPidFile(stopped: number, deps: Pick<StopDeps, "readPidRecord" | "removePid" | "isAlive">): void {
+  const left = deps.readPidRecord();
+  if (left !== null && (left.pid === stopped || !deps.isAlive(left.pid))) deps.removePid();
+}
+
+function announceWait(pid: number, deps: Pick<StopDeps, "log">): void {
+  deps.log(`  Waiting for the proxy (PID ${pid}) to exit, up to ${SHUTDOWN_BUDGET_MS / 1000} s in total. It may be finishing a token refresh,`);
+  deps.log("  and killing it now would log that account out. Ctrl+C ends only this wait, not the shutdown.");
+}
+
+type WaitDeps = Pick<StopDeps, "isAlive" | "sleep" | "now">;
+
+/**
+ * Wait until every one of `pids` has exited, at most `timeoutMs`; returns the
+ * ones that have not. One that was seen to exit stays off the list, even if
+ * the OS gives its number to another program meanwhile.
+ */
+async function survivors(pids: number[], timeoutMs: number, deps: WaitDeps): Promise<number[]> {
   const deadline = deps.now() + timeoutMs;
-  while (deps.isAlive(pid)) {
-    if (deps.now() >= deadline) return false;
+  let left = pids.filter(pid => deps.isAlive(pid));
+  while (left.length > 0 && deps.now() < deadline) {
     await deps.sleep(DEATH_POLL_MS);
+    left = left.filter(pid => deps.isAlive(pid));
   }
-  return true;
+  return left;
+}
+
+/**
+ * SIGTERM `pids`, wait up to `graceMs`, then SIGKILL what is left. The caller
+ * has proven that they are cc-router proxies. SIGTERM runs the same shutdown
+ * as the HTTP request, so it gets the same time. Where it is final there is
+ * nothing to wait for.
+ */
+async function terminate(
+  pids: number[],
+  graceMs: number,
+  deps: WaitDeps & Pick<StopDeps, "kill" | "signalsAreFinal" | "log">,
+): Promise<"stopped" | "killed" | "failed"> {
+  let denied = false;
+  const signal = (targets: number[], name: NodeJS.Signals): void => {
+    for (const pid of targets) {
+      try {
+        deps.kill(pid, name);
+      } catch (err) {
+        // Another user's proxy (started with sudo). Anything else: it just exited.
+        if ((err as NodeJS.ErrnoException).code === "EPERM") denied = true;
+      }
+    }
+  };
+
+  signal(pids, "SIGTERM");
+  if (denied) return "failed";
+  let left = await survivors(pids, Math.min(QUIET_WAIT_MS, graceMs), deps);
+  if (left.length > 0 && graceMs > QUIET_WAIT_MS && !deps.signalsAreFinal) {
+    announceWait(left[0]!, deps);
+    left = await survivors(left, graceMs - QUIET_WAIT_MS, deps);
+  }
+  if (left.length === 0) return deps.signalsAreFinal ? "killed" : "stopped";
+  signal(left, "SIGKILL");
+  // Verify it actually died
+  return (await survivors(left, POST_KILL_GRACE_MS, deps)).length > 0 ? "failed" : "killed";
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -292,14 +363,12 @@ export async function waitForHealth(port: number, timeoutMs: number): Promise<bo
   return false;
 }
 
-export interface PortKillDeps {
+export type PortKillResult = "stopped" | "killed" | "failed" | "not-found";
+
+export interface PortKillDeps extends Pick<StopDeps, "kill" | "signalsAreFinal" | "isAlive" | "sleep" | "now" | "log"> {
   listPids: (port: number) => Promise<number[]>;
   /** Is `pid` a cc-router proxy, by its command line? */
   isCcRouter: (pid: number) => Promise<boolean>;
-  kill: (pid: number, signal: NodeJS.Signals) => void;
-  isAlive: (pid: number) => boolean;
-  sleep: (ms: number) => Promise<void>;
-  now: () => number;
 }
 
 /**
@@ -308,8 +377,8 @@ export interface PortKillDeps {
  * The previous implementation returned `true` as soon as SIGTERM was sent, so
  * `cc-router stop` reported "✓ Proxy process stopped" while the process was
  * still shutting down. A `start` issued immediately afterwards then raced that
- * teardown. The PID-based path already waited (`waitForDeath`); this is the
- * fallback taken when no PID file exists, and it now waits too.
+ * teardown. This is the fallback taken when neither the PID file nor the lock
+ * names the proxy, and it waits as long as the other paths do.
  *
  * Only listeners whose command line is a cc-router proxy are signalled: on a
  * published Docker port the listener is Docker Desktop's backend, and an SSH
@@ -318,29 +387,12 @@ export interface PortKillDeps {
 export async function killPortAndWait(
   port: number,
   deps: PortKillDeps,
-  timeoutMs = 5_000,
-): Promise<boolean> {
+  timeoutMs = SHUTDOWN_BUDGET_MS,
+): Promise<PortKillResult> {
   const listeners = await deps.listPids(port);
   const verdicts = await Promise.all(listeners.map(pid => deps.isCcRouter(pid)));
   const pids = listeners.filter((_pid, index) => verdicts[index]);
-  if (pids.length === 0) return false;
-
-  for (const pid of pids) deps.kill(pid, "SIGTERM");
-
-  const deadline = deps.now() + timeoutMs;
-  const anyAlive = () => pids.some(pid => deps.isAlive(pid));
-
-  while (anyAlive()) {
-    if (deps.now() >= deadline) {
-      for (const pid of pids) {
-        if (deps.isAlive(pid)) deps.kill(pid, "SIGKILL");
-      }
-      await deps.sleep(POST_KILL_GRACE_MS);
-      return !anyAlive();
-    }
-    await deps.sleep(DEATH_POLL_MS);
-  }
-  return true;
+  return pids.length === 0 ? "not-found" : terminate(pids, timeoutMs, deps);
 }
 
 const DEATH_POLL_MS = 200;
@@ -542,7 +594,7 @@ export function manualStopHint(port: number, platform: NodeJS.Platform = process
   return platform === "linux" ? `${hint}  (without lsof: ss -ltnp 'sport = :${port}')` : hint;
 }
 
-async function killByPort(port: number): Promise<boolean> {
+async function killByPort(port: number): Promise<PortKillResult> {
   const { execFile } = await import("child_process");
   const { promisify } = await import("util");
   const execFileAsync = promisify(execFile);
@@ -558,14 +610,16 @@ async function killByPort(port: number): Promise<boolean> {
           void execFileAsync(windowsSystemTool("taskkill.exe"), ["/PID", String(pid), "/F"]).catch(() => {});
           return;
         }
-        try { process.kill(pid, signal); } catch { /* already gone */ }
+        process.kill(pid, signal);
       },
+      signalsAreFinal: process.platform === "win32",
       isAlive: isProcessAlive,
       sleep,
       now: Date.now,
+      log: message => console.log(chalk.gray(message)),
     });
   } catch {
-    return false;
+    return "failed";
   }
 }
 
