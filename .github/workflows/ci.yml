@@ -46,8 +46,11 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # A new advisory is published independently of any PR, so it only warns
+      # there. On main it fails the run until the dependency is updated.
       - name: Audit production dependencies
         if: matrix.primary
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         run: pnpm audit --prod --audit-level high
 
       - name: Type-check
