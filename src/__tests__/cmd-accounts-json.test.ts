@@ -19,6 +19,11 @@ import type { AccountRecord } from "../proxy/types.js";
 import type { Account } from "../proxy/types.js";
 import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 
+/** No cc-router holds the accounts lock: the real one in ~/.cc-router is never read. */
+const noProxy = async () => null;
+/** A cc-router holds the accounts lock but did not answer the live call. */
+const silentProxy = async () => ({ pid: 4242, port: 4100, startedAt: "2026-12-15T00:00:00.000Z" });
+
 describe("buildStoredAccountsJson", () => {
   it("returns provider-tagged account metadata without tokens", () => {
     const anthropic = [{
@@ -116,6 +121,7 @@ describe("runtime-aware account removal", () => {
     await expect(removeAccountRuntimeAware("max-1", "anthropic_subscription", {
       tryRemoveLive: async () => false,
       removeStored,
+      findRunningProxy: noProxy,
     })).resolves.toEqual({ mode: "stored", removed: record });
     expect(removeStored).toHaveBeenCalledWith("max-1", "anthropic_subscription");
   });
@@ -144,6 +150,19 @@ describe("runtime-aware account removal", () => {
       vi.resetModules();
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  it("refuses to edit storage while a proxy that did not answer still holds the lock", async () => {
+    // That proxy keeps its accounts in memory and saves them over the file on
+    // its next refresh, which would bring the removed account back.
+    const removeStored = vi.fn();
+
+    await expect(removeAccountRuntimeAware("max-1", "anthropic_subscription", {
+      tryRemoveLive: async () => false,
+      removeStored,
+      findRunningProxy: silentProxy,
+    })).rejects.toThrow(/running on port 4100 \(PID 4242\) but did not answer/);
+    expect(removeStored).not.toHaveBeenCalled();
   });
 
   it("does not edit stored configuration when the running proxy rejects deletion", async () => {
@@ -248,8 +267,20 @@ describe("runtime-aware account add", () => {
     await expect(addAccountRuntimeAware(record, {
       tryAddLive: async () => false,
       addStored,
+      findRunningProxy: noProxy,
     })).resolves.toEqual({ mode: "stored" });
     expect(addStored).toHaveBeenCalledWith(record);
+  });
+
+  it("refuses to write storage while a proxy that did not answer still holds the lock", async () => {
+    const addStored = vi.fn();
+
+    await expect(addAccountRuntimeAware(record, {
+      tryAddLive: async () => false,
+      addStored,
+      findRunningProxy: silentProxy,
+    })).rejects.toThrow(/running on port 4100 \(PID 4242\) but did not answer/);
+    expect(addStored).not.toHaveBeenCalled();
   });
 
   it("does not write stored configuration when the running proxy rejects the add", async () => {
@@ -286,7 +317,7 @@ describe("runtime-aware account add", () => {
   });
 
   it("asks the proxy to replace an existing id when re-authenticating", async () => {
-    const fetch = vi.fn(async () => new Response(JSON.stringify({ account: { id: "openai-1" } }), { status: 200 }));
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ account: { id: "openai-1" } }), { status: 200 }));
 
     await expect(tryAddAccountToRunningProxy(record, { fetch, replace: true })).resolves.toBe(true);
 
@@ -295,7 +326,7 @@ describe("runtime-aware account add", () => {
   });
 
   it("does not ask for replacement unless the caller opts in", async () => {
-    const fetch = vi.fn(async () => new Response(JSON.stringify({ account: { id: "openai-1" } }), { status: 201 }));
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => new Response(JSON.stringify({ account: { id: "openai-1" } }), { status: 201 }));
 
     await tryAddAccountToRunningProxy(record, { fetch });
 
@@ -305,7 +336,7 @@ describe("runtime-aware account add", () => {
 
   it("re-authenticates an existing account through the running proxy instead of losing the token", async () => {
     // The live add used to reject a known id, and the CLI rethrew before it
-    // wrote anything — discarding the refresh token the OAuth login had just
+    // wrote anything, discarding the refresh token the OAuth login had just
     // minted. Replacement has to be requested for that to be recoverable.
     const tryAddLive = vi.fn(async () => true);
     const addStored = vi.fn();
@@ -330,7 +361,7 @@ describe("runtime-aware account add", () => {
   });
 
   it("probes the authenticated account API without mutating it", async () => {
-    const fetch = vi.fn(async () => Response.json({ accounts: [] }));
+    const fetch = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) => Response.json({ accounts: [] }));
 
     await expect(isAccountApiReachable({
       baseUrl: "http://router.local/",
@@ -420,8 +451,20 @@ describe("runtime-aware account rename", () => {
     await expect(renameAccountRuntimeAware("max-1", "max-eu", {
       tryRenameLive: async () => false,
       renameStored,
+      findRunningProxy: noProxy,
     })).resolves.toEqual({ mode: "stored", renamed: record });
     expect(renameStored).toHaveBeenCalledWith("max-1", "max-eu");
+  });
+
+  it("refuses to edit storage while a proxy that did not answer still holds the lock", async () => {
+    const renameStored = vi.fn();
+
+    await expect(renameAccountRuntimeAware("max-1", "max-eu", {
+      tryRenameLive: async () => false,
+      renameStored,
+      findRunningProxy: silentProxy,
+    })).rejects.toThrow(/running on port 4100 \(PID 4242\) but did not answer/);
+    expect(renameStored).not.toHaveBeenCalled();
   });
 
   it("does not edit stored configuration when the running proxy rejects the rename", async () => {
@@ -475,7 +518,7 @@ describe("tryRenameAccountOnRunningProxy", () => {
 
   it("throws when the proxy answers 200 but silently kept the old id", async () => {
     // A daemon from before rename support validates unknown fields away and
-    // reports success without doing anything — that must not be reported as
+    // reports success without doing anything. That must not be reported as
     // a completed rename.
     await expect(tryRenameAccountOnRunningProxy("a", "b", {
       fetch: vi.fn(async () => new Response(

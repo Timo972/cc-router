@@ -39,7 +39,7 @@ export interface AccountRateLimits {
   fiveHourReset: number;     // Unix timestamp in seconds
   sevenDayUtil: number;      // 0.0 – 1.0
   sevenDayReset: number;     // Unix timestamp in seconds
-  claim: string;             // "five_hour" | "seven_day" — which window is limiting
+  claim: string;             // "five_hour" | "seven_day": which window is limiting
   plan: string;              // "Pro" | "Max 5x" | "Max 20x" | ""
   requestsLimit: number;     // per-minute RPM from anthropic-ratelimit-requests-limit
   lastUpdated: number;       // Unix timestamp in ms
@@ -66,7 +66,7 @@ export const DEFAULT_RATE_LIMITS: AccountRateLimits = {
 export interface RateLimitWindow {
   /** Absent when the provider reported no usable figure. Consumers deciding
    *  whether to *block* treat that as 0 (see TokenPool.safeUtilization);
-   *  consumers deciding whether to *release* a block must not — missing data
+   *  consumers deciding whether to *release* a block must not: missing data
    *  is not evidence of capacity. */
   utilization?: number;
   resetAt: number;
@@ -78,7 +78,7 @@ export interface ModelRateLimit {
   modelId?: string;
   modelFamily: string;
   displayName: string;
-  /** Absent when the provider reported no usable figure — see
+  /** Absent when the provider reported no usable figure. See
    *  RateLimitWindow.utilization. */
   utilization?: number;
   resetAt: number;
@@ -175,7 +175,7 @@ export interface RefreshResponse {
   token_type: string;      // "Bearer"
   access_token: string;
   expires_in: number;      // seconds, typically 28800 (8h)
-  refresh_token: string;   // ROTATES on every refresh — must save immediately
+  refresh_token: string;   // ROTATES on every refresh. Must save immediately
   scope: string;           // "user:inference user:profile"
 }
 

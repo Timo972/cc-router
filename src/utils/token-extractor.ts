@@ -56,7 +56,7 @@ function credentialParseError(error: unknown): SetupDiagnosticError {
 
 /**
  * macOS: extract OAuth tokens from the macOS Keychain.
- * Uses execFile (not exec/execSync) — args are passed as an array,
+ * Uses execFile (not exec/execSync): args are passed as an array,
  * preventing any shell injection.
  */
 export async function extractFromKeychain(): Promise<OAuthTokens | null> {
@@ -92,15 +92,18 @@ export async function extractFromKeychainDetailed(): Promise<CredentialExtractio
 /**
  * Linux / Windows: read from ~/.claude/.credentials.json.
  * Claude Code writes credentials here on non-macOS platforms.
- * No shell — pure Node.js file read.
+ * No shell: pure Node.js file read.
  */
 export function extractFromCredentialsFile(): OAuthTokens | null {
   const result = extractFromCredentialsFileDetailed();
   return result.ok ? result.tokens : null;
 }
 
-export function extractFromCredentialsFileDetailed(): CredentialExtractionResult {
-  const credPath = join(os.homedir(), ".claude", ".credentials.json");
+/** @param configDir - a `CLAUDE_CONFIG_DIR`; defaults to ~/.claude */
+export function extractFromCredentialsFileDetailed(
+  configDir: string = join(os.homedir(), ".claude"),
+): CredentialExtractionResult {
+  const credPath = join(configDir, ".credentials.json");
   if (!existsSync(credPath)) {
     return {
       ok: false,
@@ -154,7 +157,7 @@ function parseCredentialJson(raw: unknown): OAuthTokens | null {
     } else if (typeof expiresAt === "string") {
       expiresAtMs = new Date(expiresAt).getTime();
     } else {
-      // No expiry info — assume 8h from now (standard OAuth token lifetime)
+      // No expiry info: assume 8h from now (standard OAuth token lifetime)
       expiresAtMs = Date.now() + 8 * 60 * 60 * 1000;
     }
 

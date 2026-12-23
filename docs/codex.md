@@ -6,7 +6,7 @@ the same local router Claude Code uses for Claude subscriptions.
 
 Sticky sessions pin each Codex conversation to one account for prompt-cache
 locality, and load- and headroom-aware selection spreads new sessions across
-available capacity — the same model as the Claude route, described in
+available capacity, the same model as the Claude route, described in
 [Session routing](session-routing.md). Usage is tracked from response headers:
 account-level 5-hour and 7-day windows, dynamically discovered model-scoped
 metered buckets, credits and plan. The user caps `sessionLimitPercent` and
@@ -23,7 +23,7 @@ a one-time code, you approve the login in your browser, and CC-Router saves the
 resulting account record.
 
 Device-code login is the supported path. Manual entry is also available for
-debugging — it prompts for the access token, refresh token, expiry timestamp and
+debugging: it prompts for the access token, refresh token, expiry timestamp and
 scopes, validates the record shape, and saves it without touching Claude
 accounts:
 
@@ -54,6 +54,7 @@ cc-router configure codex --model openai/gpt-5-codex
 This writes a managed provider block to `~/.codex/config.toml`:
 
 ```toml
+# cc-router:start
 model = "openai/gpt-5-codex"
 model_provider = "cc-router"
 
@@ -61,15 +62,50 @@ model_provider = "cc-router"
 name = "CC-Router"
 base_url = "http://localhost:3456/v1"
 wire_api = "responses"
+# cc-router:end
+```
+
+`cc-router cli codex start` writes the same block, and `cc-router client
+configure-codex` (or `cc-router client connect <url> --codex`) writes it for a
+remote router in [client mode](client-mode.md).
+
+### When the router has a password
+
+A router without a password needs nothing else. When it has one (client mode
+with a secret, or a local proxy password set with `cc-router configure
+--generate-password` or `--set-password`), the block also contains:
+
+```toml
 env_key = "CC_ROUTER_TOKEN"
 ```
 
-Then run Codex with the proxy secret in `CC_ROUTER_TOKEN` if your router is
-password-protected:
+Codex then sends the value of the `CC_ROUTER_TOKEN` environment variable as the
+proxy password, and it refuses to start while that variable is unset. Set it to
+the router's password in the terminal you start Codex from:
 
 ```bash
-CC_ROUTER_TOKEN=cc-rtr-your-secret codex -m openai/gpt-5.5
+# bash / zsh
+export CC_ROUTER_TOKEN="cc-rtr-your-secret"
+codex -m openai/gpt-5.5
 ```
+
+```powershell
+# PowerShell
+$env:CC_ROUTER_TOKEN = "cc-rtr-your-secret"
+codex -m openai/gpt-5.5
+```
+
+```bat
+:: cmd
+set CC_ROUTER_TOKEN=cc-rtr-your-secret
+codex -m openai/gpt-5.5
+```
+
+To keep it, add the `export` line to `~/.bashrc` or `~/.zshrc`, or on Windows
+run `setx CC_ROUTER_TOKEN "cc-rtr-your-secret"` once and open a new terminal.
+After you change the router's password, update the variable as well; a wrong
+value is answered with a 401 (see
+[Troubleshooting](troubleshooting.md#invalid-or-missing-proxy-authentication-token)).
 
 ## Model routing
 
@@ -84,9 +120,9 @@ A model's provider prefix decides its upstream:
 | anything else with no prefix | Claude subscription route |
 
 The unprefixed `gpt-*` rule exists for clients that do not speak this convention.
-Codex CLI writes the bare slug from its own registry — either
+Codex CLI writes the bare slug from its own registry (either
 `model = "gpt-5.6-sol"` in `~/.codex/config.toml` or whatever its `/model` picker
-selects — so those names arrive without a prefix and would otherwise be routed to
+selects), so those names arrive without a prefix and would otherwise be routed to
 Claude, where `/v1/responses` answers `501`. Configured `openAIAliases` apply to
 the bare form too.
 

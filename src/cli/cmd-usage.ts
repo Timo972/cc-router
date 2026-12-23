@@ -38,7 +38,7 @@ export function formatUsageText(report: UsageReport): string {
   const { totals: t, costs: c } = report;
   const money = (n: number | null) => n === null ? "unavailable" : `${n < 0 ? "-" : ""}$${Math.abs(n).toFixed(2)}`;
   return [
-    `Usage ${report.period}: ${report.start.slice(0, 10)} — ${report.end.slice(0, 10)} (UTC, end exclusive)`,
+    `Usage ${report.period}: ${report.start.slice(0, 10)} to ${report.end.slice(0, 10)} (UTC, end exclusive)`,
     // Same four categories the dashboard shows, so the two surfaces read alike.
     `Tokens: ${totalTokens(t).toLocaleString("en-US")} | input ${t.input} | output ${t.output} | cache read ${t.cacheRead} | cache write ${t.cacheWrite}`,
     // Subscription cost and net savings are hidden for now; the API-equivalent

@@ -16,7 +16,7 @@ export function logRoute(accountId: string, requestCount: number, expiresInMin: 
 
 export function logRefresh(accountId: string, ok: boolean, expiresInMin?: number): void {
   if (ok) {
-    console.log(chalk.yellow(`[${ts()}] [REFRESH] ${accountId}: OK — expires in ${expiresInMin}min`));
+    console.log(chalk.yellow(`[${ts()}] [REFRESH] ${accountId}: OK, expires in ${expiresInMin}min`));
   } else {
     console.log(chalk.red(`[${ts()}] [REFRESH] ${accountId}: FAILED`));
   }

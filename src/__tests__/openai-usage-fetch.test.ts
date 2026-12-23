@@ -14,6 +14,7 @@ import {
   CODEX_USAGE_ENDPOINT,
   fetchCodexUsage,
   OpenAIUsageRefresher,
+  type CodexUsageFetchResult,
 } from "../providers/openai/usage-fetch.js";
 import { createOpenAIAccount } from "../providers/openai/account-state.js";
 import type { OpenAIAccount } from "../providers/openai/account-state.js";
@@ -145,7 +146,7 @@ describe("parseCodexUsagePayload", () => {
       used_percent: 50,
       limit_window_seconds: 18_000,
       reset_after_seconds: 3_600,
-      reset_at: NOW_SEC - 10, // already past — untrustworthy
+      reset_at: NOW_SEC - 10, // already past, untrustworthy
     };
 
     const update = parseCodexUsagePayload(payload, NOW_MS);
@@ -156,7 +157,7 @@ describe("parseCodexUsagePayload", () => {
     const payload = samplePayload() as Record<string, unknown>;
     (payload["rate_limit"] as Record<string, unknown>)["primary_window"] = {
       used_percent: 250,
-      limit_window_seconds: 60 * 60 * 24 * 365, // a year — beyond the 8-day horizon
+      limit_window_seconds: 60 * 60 * 24 * 365, // a year, beyond the 8-day horizon
       reset_after_seconds: 60 * 60 * 24 * 300,
       reset_at: NOW_SEC + 60 * 60 * 24 * 300,
     };
@@ -279,7 +280,7 @@ describe("OpenAIUsageRefresher", () => {
     const account = makeAccount("quarantined");
     account.authState = "quarantined";
     account.authFailure = "permanent";
-    let result = { ok: false, reason: "auth" } as const;
+    let result: CodexUsageFetchResult = { ok: false, reason: "auth" } as const;
     const refresher = new OpenAIUsageRefresher(poolOf(account), {
       fetchUsage: async () => result,
     });

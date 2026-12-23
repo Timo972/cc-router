@@ -29,7 +29,13 @@ export interface OpenAIFunctionCallOutput {
   output: string;
 }
 
-export type OpenAIInputContent = OpenAIInputText | OpenAIOutputText;
+/** An image in a user message: a URL or a `data:<media type>;base64,...` URL. */
+export interface OpenAIInputImage {
+  type: "input_image";
+  image_url: string;
+}
+
+export type OpenAIInputContent = OpenAIInputText | OpenAIOutputText | OpenAIInputImage;
 
 export interface OpenAIInputMessage {
   role: OpenAIInputRole;
@@ -54,7 +60,7 @@ export interface OpenAIResponsesRequest {
   max_output_tokens?: number;
   stream?: boolean;
   store?: boolean;
-  /** Codex thread id — stable per conversation; used for sticky routing and upstream cache routing. */
+  /** Codex thread id: stable per conversation; used for sticky routing and upstream cache routing. */
   prompt_cache_key?: string;
 }
 
@@ -72,7 +78,7 @@ export interface OpenAIResponseCompleted {
   output?: OpenAIResponseOutputItem[];
   /** `"completed"` | `"incomplete"` | `"failed"` | `"in_progress"`. */
   status?: string;
-  /** Present when `status` is `"incomplete"` — e.g. `"max_output_tokens"`. */
+  /** Present when `status` is `"incomplete"`, e.g. `"max_output_tokens"`. */
   incomplete_details?: { reason?: string };
   usage?: {
     input_tokens?: number;

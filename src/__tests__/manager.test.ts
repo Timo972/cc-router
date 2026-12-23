@@ -444,7 +444,7 @@ describe("saveOpenAIAccountsToPath", () => {
       },
     ]);
 
-    // The default accounts.json must be byte-identical to before the call —
+    // The default accounts.json must be byte-identical to before the call:
     // a custom-path save must never fall through to the default file.
     expect(fs.readFileSync(accountsPath(), "utf-8")).toBe(before);
   });
@@ -539,7 +539,7 @@ describe("loadAccounts", () => {
     // An account whose refresh token the server rejected as terminally expired,
     // then persisted and read back by a restarted process. `authExpired` keeps
     // it out of the refresh loop, so the startup refresh that used to mark it
-    // unhealthy never runs — `healthy` must therefore come from disk state, or
+    // unhealthy never runs. `healthy` must therefore come from disk state, or
     // TokenPool.hardBlock() (which gates only on `enabled && healthy`) routes
     // live traffic to an account whose access token is long dead.
     writeAccountsAtomic([{ ...sampleRecord, authExpired: true }]);
@@ -571,7 +571,7 @@ describe("serialize", () => {
 
     const parsed = JSON.parse(fs.readFileSync(accountsPath(), "utf-8"));
     expect(parsed[0].authExpired).toBe(true);
-    // And it survives the read back — the restarted process starts with the
+    // And it survives the read back: the restarted process starts with the
     // account already marked expired.
     expect(readAccountsFromPath(accountsPath())[0].authExpired).toBe(true);
   });

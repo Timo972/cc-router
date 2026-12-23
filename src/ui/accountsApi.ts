@@ -74,7 +74,7 @@ export interface RefreshAllResult {
 
 export interface AccountRefreshResult {
   id: string;
-  /** null when no token refresh was due — not a failure. */
+  /** null when no token refresh was due, not a failure. */
   tokenRefreshed: boolean | null;
   usageRefreshed: boolean;
   durationMs: number;
@@ -115,7 +115,7 @@ export interface AccountsApi {
   /** Read the authenticated, disclosure-safe account status view. */
   list(): Promise<AccountSafeView[]>;
   /** Ask the router to sweep cooldowns, re-try due tokens and re-fetch every
-   *  account's usage — a restart's worth of freshness without a restart. */
+   *  account's usage: a restart's worth of freshness without a restart. */
   refreshAll(): Promise<RefreshAllResult>;
   /** Refresh one account: its token if due, its usage, and identity metadata. */
   refreshAccount(id: string): Promise<AccountRefreshResult>;

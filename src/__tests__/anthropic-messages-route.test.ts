@@ -10,17 +10,18 @@ import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
 import { SessionRouter } from "../proxy/session-router.js";
 import { TokenPool } from "../proxy/token-pool.js";
+import { refreshAfterUpstream401 } from "../proxy/token-refresher.js";
 import type { Account } from "../proxy/types.js";
 import { DEFAULT_RATE_LIMITS } from "../proxy/types.js";
 import type { LogEntry } from "../proxy/stats.js";
 
-function makeAccount(id: string): Account {
+function makeAccount(id: string, expiresInMs = 60_000): Account {
   return {
     id,
     tokens: {
       accessToken: `access-${id}`,
       refreshToken: `refresh-${id}`,
-      expiresAt: Date.now() + 60_000,
+      expiresAt: Date.now() + expiresInMs,
       scopes: ["user:inference"],
     },
     healthy: true,
@@ -294,6 +295,68 @@ describe("mountAnthropicMessagesRoute", () => {
     expect(activity[2]!.details).not.toContain(":will-retry");
   });
 
+  it("fails a 529 over to another account once and serves the request there", async () => {
+    const { server, calls } = scriptedUpstream((call, _req, res) => {
+      if (call === 1) {
+        res.writeHead(529, { "content-type": "application/json" });
+        res.end("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{\"id\":\"msg_1\"}");
+    });
+    const upstreamPort = await listen(server);
+    const { app } = mountRoute([makeAccount("a"), makeAccount("b")], upstreamPort);
+
+    try {
+      await withApp(app, async baseUrl => {
+        const response = await postMessages(baseUrl, { "x-claude-code-session-id": "session-1" });
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe("{\"id\":\"msg_1\"}");
+      });
+    } finally {
+      await close(server);
+    }
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]!.authorization).not.toBe(calls[0]!.authorization);
+  });
+
+  it("fails a 529 over at most once and keeps the overload hold on the requested model", async () => {
+    const { server, calls } = scriptedUpstream((_call, _req, res) => {
+      res.writeHead(529, { "content-type": "application/json", "x-attempt-marker": "overloaded" });
+      res.end("{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}");
+    });
+    const upstreamPort = await listen(server);
+    const accounts = [makeAccount("a"), makeAccount("b"), makeAccount("c")];
+    const { app, pool, activity } = mountRoute(accounts, upstreamPort);
+
+    try {
+      await withApp(app, async baseUrl => {
+        const response = await postMessages(baseUrl, { "x-claude-code-session-id": "session-1" });
+        expect(response.status).toBe(529);
+        expect(response.headers.get("x-attempt-marker")).toBe("overloaded");
+        expect(await response.json()).toEqual({ type: "error", error: { type: "overloaded_error" } });
+      });
+    } finally {
+      await close(server);
+    }
+
+    // One failover, not the whole attempt budget: a third account is not
+    // spent on an overload that is most likely model-wide.
+    expect(calls).toHaveLength(2);
+    expect(activity).toHaveLength(2);
+    expect(activity[0]!.details).toContain(":will-retry");
+    expect(activity[1]!.details).not.toContain(":will-retry");
+    const tried = new Set(calls.map(call => call.authorization.slice("Bearer access-".length)));
+    expect(tried.size).toBe(2);
+    for (const account of accounts) {
+      // The overload hold covers only the requested family.
+      expect(pool.isEligible(account.id, { modelFamily: "haiku" })).toBe(true);
+      expect(pool.isEligible(account.id, { modelFamily: "sonnet" })).toBe(!tried.has(account.id));
+    }
+  });
+
   it("forwards auth, oauth beta, host, and query string; keeps SSE byte-transparent", async () => {
     const chunks = [
       Buffer.from("event: message_start\nda"),
@@ -348,7 +411,7 @@ describe("mountAnthropicMessagesRoute", () => {
     expect(call.body).toBe(JSON.stringify({ model: "claude-sonnet-5", messages: [] }));
   });
 
-  it("relays the original failure when the failover account's token refresh fails", async () => {
+  it("relays the original failure when the failover account's expired token cannot be refreshed", async () => {
     const { server, calls } = scriptedUpstream((_call, _req, res) => {
       res.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
       res.end("{\"type\":\"error\"}");
@@ -356,7 +419,7 @@ describe("mountAnthropicMessagesRoute", () => {
     const upstreamPort = await listen(server);
     const onRefreshFailure = vi.fn();
     const refresh = vi.fn(async () => refresh.mock.calls.length === 1);
-    const { app } = mountRoute([makeAccount("a"), makeAccount("b")], upstreamPort, {
+    const { app } = mountRoute([makeAccount("a", -1_000), makeAccount("b", -1_000)], upstreamPort, {
       needsRefresh: () => true,
       refresh,
       onRefreshFailure,
@@ -379,10 +442,10 @@ describe("mountAnthropicMessagesRoute", () => {
     expect(onRefreshFailure).toHaveBeenCalledTimes(1);
   });
 
-  it("relays the held failure when the failover account's refresh stalls", async () => {
+  it("relays the held failure when the failover account's refresh stalls on an expired token", async () => {
     // The failover account's OAuth refresh never settles. Without the
     // bounded wait, the ready-to-relay 429 would be withheld for as long as
-    // the refresh fetch takes — the client must instead get the 429 shortly
+    // the refresh fetch takes. The client must instead get the 429 shortly
     // after the deadline.
     const { server, calls } = scriptedUpstream((_call, _req, res) => {
       res.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
@@ -392,7 +455,7 @@ describe("mountAnthropicMessagesRoute", () => {
     const onRefreshFailure = vi.fn();
     const refresh = vi.fn((): Promise<boolean> =>
       refresh.mock.calls.length === 1 ? Promise.resolve(true) : new Promise(() => {}));
-    const { app } = mountRoute([makeAccount("a"), makeAccount("b")], upstreamPort, {
+    const { app } = mountRoute([makeAccount("a", -1_000), makeAccount("b", -1_000)], upstreamPort, {
       needsRefresh: () => true,
       refresh,
       onRefreshFailure,
@@ -413,7 +476,7 @@ describe("mountAnthropicMessagesRoute", () => {
 
     expect(calls).toHaveLength(1);
     expect(refresh).toHaveBeenCalledTimes(2);
-    // A refresh that never settles is not a failed refresh — it may still
+    // A refresh that never settles is not a failed refresh. It may still
     // succeed in the background, so no failure bookkeeping runs.
     expect(onRefreshFailure).not.toHaveBeenCalled();
   }, 10_000);
@@ -430,7 +493,7 @@ describe("mountAnthropicMessagesRoute", () => {
       refresh.mock.calls.length === 1
         ? Promise.resolve(true)
         : new Promise(resolve => { settleLate = resolve; }));
-    const { app } = mountRoute([makeAccount("a"), makeAccount("b")], upstreamPort, {
+    const { app } = mountRoute([makeAccount("a", -1_000), makeAccount("b", -1_000)], upstreamPort, {
       needsRefresh: () => true,
       refresh,
       onRefreshFailure,
@@ -444,7 +507,7 @@ describe("mountAnthropicMessagesRoute", () => {
         expect(response.status).toBe(429);
         expect(onRefreshFailure).not.toHaveBeenCalled();
 
-        // The refresh now fails, long after the response went out — the same
+        // The refresh now fails, long after the response went out. The same
         // operational failure an in-deadline settle books must still be
         // booked, once.
         settleLate(false);
@@ -457,6 +520,118 @@ describe("mountAnthropicMessagesRoute", () => {
     expect(calls).toHaveLength(1);
     expect(onRefreshFailure).toHaveBeenCalledTimes(1);
   }, 10_000);
+
+  /** 429 for account a, 200 for anyone else. */
+  function upstreamLimitingA() {
+    return scriptedUpstream((_call, req, res) => {
+      if (String(req.headers.authorization) === "Bearer access-a") {
+        res.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
+        res.end("{\"type\":\"error\"}");
+        return;
+      }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{\"id\":\"msg_1\"}");
+    });
+  }
+
+  it.each([
+    ["fails", (): Promise<boolean> => Promise.resolve(false)],
+    ["stalls", (): Promise<boolean> => new Promise(() => {})],
+  ])("fails over at once to a still-valid token whose refresh %s", async (_label, failoverRefresh) => {
+    // B is inside the refresh window with 8 minutes left while the OAuth
+    // endpoint is down. Its token works, so the held 429 must neither wait
+    // for the refresh nor be relayed while B could serve.
+    const { server, calls } = upstreamLimitingA();
+    const upstreamPort = await listen(server);
+    const onRefreshFailure = vi.fn();
+    const refresh = vi.fn(failoverRefresh);
+    const { app } = mountRoute([makeAccount("a", 8 * 60_000), makeAccount("b", 8 * 60_000)], upstreamPort, {
+      needsRefresh: () => true,
+      refresh,
+      onRefreshFailure,
+      retryRefreshTimeoutMs: 5_000,
+    });
+
+    try {
+      await withApp(app, async baseUrl => {
+        const start = Date.now();
+        const response = await postMessages(baseUrl, { "x-claude-code-session-id": "session-1" });
+        expect(response.status).toBe(200);
+        expect(await response.text()).toBe("{\"id\":\"msg_1\"}");
+        expect(Date.now() - start).toBeLessThan(2_500);
+      });
+    } finally {
+      await close(server);
+    }
+
+    expect(calls.map(call => call.authorization)).toEqual(["Bearer access-a", "Bearer access-b"]);
+    // The refresh still started in the background, once per account.
+    expect(refresh).toHaveBeenCalledTimes(2);
+    // B served the request, so no refresh failure is booked against it.
+    await new Promise(resolve => setImmediate(resolve));
+    expect(onRefreshFailure).not.toHaveBeenCalled();
+  }, 10_000);
+
+  it("fails over with a token in its last minute when the refresh it waited for fails", async () => {
+    const { server, calls } = upstreamLimitingA();
+    const upstreamPort = await listen(server);
+    const onRefreshFailure = vi.fn();
+    const refresh = vi.fn(async (account: Account) => account.id === "a");
+    const { app } = mountRoute([makeAccount("a", 8 * 60_000), makeAccount("b", 30_000)], upstreamPort, {
+      needsRefresh: () => true,
+      refresh,
+      onRefreshFailure,
+    });
+
+    try {
+      await withApp(app, async baseUrl => {
+        const response = await postMessages(baseUrl, { "x-claude-code-session-id": "session-1" });
+        expect(response.status).toBe(200);
+        await response.text();
+      });
+    } finally {
+      await close(server);
+    }
+
+    expect(calls.map(call => call.authorization)).toEqual(["Bearer access-a", "Bearer access-b"]);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(onRefreshFailure).not.toHaveBeenCalled();
+  });
+
+  it("relays the held failure when the failover account's rejected token cannot be refreshed", async () => {
+    const { server, calls } = upstreamLimitingA();
+    const upstreamPort = await listen(server);
+    const accountA = makeAccount("a", 8 * 60 * 60_000);
+    const accountB = makeAccount("b", 8 * 60 * 60_000);
+    // Anthropic answered 401 for B's token; the refresh that 401 started is
+    // the one the failover now waits for.
+    await refreshAfterUpstream401(accountB, { findById: () => accountB, getAll: () => [accountB] }, {
+      refresh: async () => false,
+      persist: () => {},
+    });
+    const onRefreshFailure = vi.fn();
+    const refresh = vi.fn(async (account: Account) => account.id === "a");
+    const { app } = mountRoute([accountA, accountB], upstreamPort, {
+      needsRefresh: account => account.id === "b",
+      refresh,
+      onRefreshFailure,
+    });
+
+    try {
+      await withApp(app, async baseUrl => {
+        const response = await postMessages(baseUrl, { "x-claude-code-session-id": "session-1" });
+        expect(response.status).toBe(429);
+        expect(response.headers.get("retry-after")).toBe("60");
+      });
+    } finally {
+      await close(server);
+    }
+
+    expect(calls.map(call => call.authorization)).toEqual(["Bearer access-a"]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(onRefreshFailure).toHaveBeenCalledTimes(1);
+    expect(onRefreshFailure).toHaveBeenCalledWith(accountB);
+  });
 
   it("does not forward a retry for a client that disconnected during the delay", async () => {
     const { server, calls } = scriptedUpstream((_call, _req, res) => {
@@ -561,14 +736,14 @@ describe("mountAnthropicMessagesRoute", () => {
   it("answers 502 instead of hanging when the held failure body dies during a failed failover refresh", async () => {
     // The 429 arrives with headers but its body never completes; while the
     // failover account's token refresh is pending, the upstream socket dies.
-    // The refresh then fails, so the route falls back to the held response —
+    // The refresh then fails, so the route falls back to the held response,
     // which is now a destroyed stream that can never be piped. The client
     // must get a terminal 502, not an open response that never ends.
     const upstreamSockets: import("node:http").ServerResponse[] = [];
     const { server, calls } = scriptedUpstream((_call, _req, res) => {
       res.writeHead(429, { "content-type": "application/json", "content-length": "64" });
       res.write("{\"type\":\"error\"");
-      upstreamSockets.push(res); // held open — destroyed by the refresh mock below
+      upstreamSockets.push(res); // held open, destroyed by the refresh mock below
     });
     const upstreamPort = await listen(server);
     const refresh = vi.fn(async () => {
@@ -577,7 +752,7 @@ describe("mountAnthropicMessagesRoute", () => {
       await new Promise(resolve => setTimeout(resolve, 100));
       return false; // failover account's refresh fails → fall back to held 429
     });
-    const { app, activity } = mountRoute([makeAccount("a"), makeAccount("b")], upstreamPort, {
+    const { app, activity } = mountRoute([makeAccount("a", -1_000), makeAccount("b", -1_000)], upstreamPort, {
       needsRefresh: () => true,
       refresh,
     });
@@ -603,7 +778,7 @@ describe("mountAnthropicMessagesRoute", () => {
   it("relays every failure unchanged when maxAttempts is 1 (autoFailover: false)", async () => {
     // The config opt-out is wired through as a single-attempt budget: an idle
     // second account exists, but the 429 must pass through untouched with no
-    // second upstream request — the pre-failover contract.
+    // second upstream request (the pre-failover contract).
     const { server, calls } = scriptedUpstream((_call, _req, res) => {
       res.writeHead(429, { "content-type": "application/json", "retry-after": "60" });
       res.end("{\"type\":\"error\"}");
@@ -631,7 +806,7 @@ describe("mountAnthropicMessagesRoute", () => {
 
   it("retries an unscoped plain 5xx wherever a fresh request would route", async () => {
     // A session-less request has no affinity to preserve, and the failed
-    // attempt's still-held lease counts as load — so the retry lands on the
+    // attempt's still-held lease counts as load, so the retry lands on the
     // idle account, exactly where the client's own retry would have gone
     // before the router absorbed it. (Same-account-after-pause is the
     // sticky/single-account behavior, covered above.)
@@ -728,7 +903,7 @@ describe("mountAnthropicMessagesRoute", () => {
           headers: { "content-type": "text/plain" },
           body: "not json",
         });
-        // No fallback route exists in this test app, so Express 404s — the
+        // No fallback route exists in this test app, so Express 404s. The
         // point is that the retry route neither crashed nor forwarded.
         expect(response.status).toBe(404);
       });

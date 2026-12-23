@@ -168,8 +168,8 @@ export class SessionRouter<TAccount extends PoolAccount = Account> {
   /**
    * Re-point every binding (and the aggregate session count) at an account's
    * new id after a rename. Without this the sticky re-acquire looks the old
-   * id up in the pool, finds nothing, and silently fails the session over —
-   * a rename must not break prompt-cache affinity. Returns bindings moved.
+   * id up in the pool, finds nothing, and silently fails the session over.
+   * A rename must not break prompt-cache affinity. Returns bindings moved.
    */
   renameAccount(oldId: string, newId: string): number {
     if (newId === oldId) return 0;

@@ -103,7 +103,7 @@ describe("collectCodexResponseStream", () => {
 
   it("maps a terminal event carrying no response object to a 502 upstream_error", async () => {
     // The event type alone is not a result. Rejecting only `undefined` let
-    // `"response":null` through as a terminal success — a 200 whose body was
+    // `"response":null` through as a terminal success: a 200 whose body was
     // literally `null`.
     // `{}` is the same emptiness wearing an object's clothes: it clears a
     // bare typeof check and then yields a 200 whose body says nothing.
@@ -245,7 +245,7 @@ describe("createCodexUsageObserver", () => {
     expect(observer.finish()).toBeUndefined();
   });
 
-  it("never throws on a malformed SSE data line — push() and finish() swallow the parse error", () => {
+  it("never throws on a malformed SSE data line: push() and finish() swallow the parse error", () => {
     const observer = createCodexUsageObserver();
     expect(() => observer.push(encoder.encode("data: not-json\n\n"))).not.toThrow();
     expect(() => observer.finish()).not.toThrow();
@@ -288,7 +288,7 @@ describe("createCodexUsageObserver", () => {
 
   it("reports a synthetic failure when a terminal frame carries no response object", () => {
     const observer = createCodexUsageObserver();
-    // Well-formed SSE, so tolerant parsing keeps the frame — the payload
+    // Well-formed SSE, so tolerant parsing keeps the frame. The payload
     // itself is what makes this no result at all.
     observer.push(encoder.encode('data: {"type":"response.incomplete","response":null}\n\n'));
     observer.finish();

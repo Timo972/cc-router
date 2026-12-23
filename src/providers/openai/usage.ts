@@ -8,7 +8,7 @@ export interface CodexRateWindow {
   utilization: number;
   resetAt: number;
   windowMinutes: number;
-  /** Unix ms of the last response that actually reported *this* window — set
+  /** Unix ms of the last response that actually reported *this* window, set
    *  at merge time, never by pure parsing. A response can carry one window of
    *  a bucket and not the other, so the bucket's own `lastSeenAt` is not an
    *  answer to "how long since we heard about this window". */
@@ -20,14 +20,14 @@ export interface CodexLimitBucket {
   limitName?: string;
   primary?: CodexRateWindow;
   secondary?: CodexRateWindow;
-  /** Unix ms of this bucket's own last header update — set at merge time,
+  /** Unix ms of this bucket's own last header update, set at merge time,
    *  never by pure parsing. Staleness self-healing keys off this rather than
    *  the account-wide lastUpdated so traffic on other buckets cannot defer a
    *  quiet bucket's recovery. */
   lastSeenAt?: number;
   /** Set by the sweep when every window this bucket carries has expired to
    *  zero, so the reap survives a pool cooldown holding the bucket back. A
-   *  fresh report from upstream clears it — see `applyCodexRateLimits`.
+   *  fresh report from upstream clears it (see `applyCodexRateLimits`).
    *  Internal bookkeeping: never parsed from headers, never serialized. */
   reapPending?: boolean;
 }
@@ -68,7 +68,7 @@ const CONTROL_CHAR_PATTERN = /[\x00-\x1f\x7f]/g;
  * Reject a parsed reset timestamp (or clamp a window length) implausibly far
  * in the future rather than trust it verbatim. Matches the same 8-day trust
  * horizon already enforced downstream by `MAX_TRUSTED_RATE_LIMIT_RESET_MS`
- * (token-pool.ts) and `MAX_RATE_LIMIT_COOLDOWN_MS` (lease-lifecycle.ts) — a
+ * (token-pool.ts) and `MAX_RATE_LIMIT_COOLDOWN_MS` (lease-lifecycle.ts): a
  * malformed or malicious header must not be able to park an account in a
  * cooldown/exhausted state for months. A reset beyond the horizon is treated
  * as unknown (0), the same sentinel already used for "no usable reset value".
@@ -128,8 +128,8 @@ function parseResetAtSeconds(
     // The absolute value is unusable (already past, or implausibly far out), so
     // fall through to the relative header rather than reporting "no reset
     // known". Giving up here would leave an exhausted window with no
-    // trustworthy expiry — an indefinite block the pool can only clear via the
-    // multi-hour staleness sweep — while the upstream had just advertised a
+    // trustworthy expiry (an indefinite block the pool can only clear via the
+    // multi-hour staleness sweep) while the upstream had just advertised a
     // reset seconds or minutes away.
   }
   const relative = headerNumber(headers, `${prefix}-${kind}-reset-after-seconds`);
@@ -208,7 +208,7 @@ export function parseCodexRateLimits(
 // (used_percent / limit_window_seconds / reset_after_seconds / reset_at)
 // under `rate_limit.{primary,secondary}_window`, named buckets under
 // `additional_rate_limits`, and a `credits` object. Parsed with the same
-// trust rules as the headers — the payload is upstream-controlled data
+// trust rules as the headers: the payload is upstream-controlled data
 // either way.
 
 function usageNumber(value: unknown): number | undefined {
@@ -272,7 +272,7 @@ function usageBucketFromJson(
  * Parse a usage-endpoint response body into the same update shape the
  * response-header parser produces, so both feed `applyCodexRateLimits`
  * identically. Returns null when the body is not a usage payload at all
- * (e.g. an error object) — as opposed to a payload with no windows, which
+ * (e.g. an error object), as opposed to a payload with no windows, which
  * is a valid empty update.
  */
 export function parseCodexUsagePayload(value: unknown, nowMs: number): CodexRateLimitsUpdate | null {

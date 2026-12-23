@@ -8,9 +8,28 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cc-router rc` starts one Claude Code session past the router with Remote
+  Control (`/rc`) on. Claude Code turns Remote Control off behind a proxy, so
+  this session talks to Anthropic directly with your claude.ai login, while all
+  other sessions stay on the router. `~/.claude/settings.json` is not changed.
+  See [Remote Control](docs/remote-control.md).
+- `cc-router status` shows the sessions on this computer that are connected to
+  Remote Control. `Tab` opens the details of a session: whether the last message
+  came from a phone or browser or from this computer, account, model, permission
+  mode, folder, branch and a link to it.
+
+### Changed
+
+- On Windows and Linux, `cc-router accounts login claude`, `accounts reauth` and
+  the setup wizard sign in with a temporary config directory. They used to
+  replace Claude Code's own login and share its refresh token, which the next
+  token refresh then invalidated. macOS still shares the login and now says so.
+
 ---
 
-## [0.13.1] — 2026-11-06
+## [0.13.1] · 2026-11-06
 
 ### Added
 
@@ -47,7 +66,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.13.0] — 2026-10-18
+## [0.13.0] · 2026-10-18
 
 ### ⚠️ Breaking
 
@@ -100,27 +119,27 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Pressing `n` (and now `l`) in the dashboard no longer kills the process
   before the sign-in prompt can take input. Ink unrefs stdin when it
   unmounts and nothing ref'd it again, so with no other work pending the
-  process exited while inquirer was still waiting — reported as
+  process exited while inquirer was still waiting, reported as
   `User force closed the prompt with 0 null`. The dashboard now refs stdin
   for the duration of the interactive flow.
 - Re-authenticating an account replaces its credentials only. Previously the
   replacement was built from the freshly collected record, so a disabled
-  account came back enabled and custom session/weekly caps reset to 100 —
+  account came back enabled and custom session/weekly caps reset to 100,
   both on the live pool and in `accounts.json`.
 
 ---
 
-## [0.12.4] — 2026-09-18
+## [0.12.4] · 2026-09-18
 
 ### Added
 
 - Accounts whose refresh token the provider rejected permanently are now
-  reported as `re-auth required` in `cc-router accounts list` — in both the
-  live and the stored view — and named once with the command that recovers
+  reported as `re-auth required` in `cc-router accounts list` (in both the
+  live and the stored view) and named once with the command that recovers
   them. Previously they were indistinguishable from an account holding a
   merely stale access token, which the next refresh tick replaces on its own.
   `authExpired` is exposed through the health endpoint and in
-  `cc-router accounts list --json` — with and without a running proxy — for
+  `cc-router accounts list --json` (with and without a running proxy) for
   the same reason: both states otherwise read as nothing but a past
   `expiresAt`.
 
@@ -137,7 +156,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Re-authenticating an existing account id while the proxy is running no
   longer discards the new credentials. `cc-router accounts add` already
   replaced by id on disk, but the live pool refused the id and the CLI
-  aborted before writing anything — so the OAuth login that had just
+  aborted before writing anything, so the OAuth login that had just
   completed, and the refresh token it minted, were lost. This was the
   documented recovery for an account needing re-authentication.
   `POST /cc-router/accounts` accepts an opt-in `replace` flag; without it the
@@ -146,8 +165,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   minutes indefinitely. One account produced 1754 identical 401 diagnostics
   over four days and dominated the proxy log.
 - `cc-router start --accounts <path>` now writes Claude accounts back to that
-  file. Every Anthropic write — token rotation, re-authentication, add, patch,
-  rename, delete, and the shutdown save — targeted the default
+  file. Every Anthropic write (token rotation, re-authentication, add, patch,
+  rename, delete, and the shutdown save) targeted the default
   `~/.cc-router/accounts.json` regardless of the file the pool was loaded from.
   Rotated refresh tokens therefore never reached the selected file and were
   lost on the next restart, while the default file was overwritten with a pool
@@ -155,7 +174,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.12.3] — 2026-09-17
+## [0.12.3] · 2026-09-17
 
 ### Added
 
@@ -182,7 +201,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Security
 
 - Identity metadata is memory-only: it is never written to `accounts.json`,
-  never included in health responses — including authenticated health — and
+  never included in health responses (including authenticated health) and
   never sent to telemetry. Provider responses are rebuilt field by field from an
   allowlist with bounded, control-character-free strings and strict timestamps,
   metadata requests refuse redirects so credentials cannot follow one, and
@@ -190,7 +209,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.12.2] — 2026-09-16
+## [0.12.2] · 2026-09-16
 
 ### Added
 
@@ -226,7 +245,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.12.1] — 2026-09-14
+## [0.12.1] · 2026-09-14
 
 ### Added
 
@@ -282,7 +301,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.12.0] — 2026-09-11
+## [0.12.0] · 2026-09-11
 
 ### Added
 
@@ -297,7 +316,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stopping the proxy (`[c]` still sets the Claude model default while MODELS
   is focused).
 - Status dashboard `rst` column shows Codex banked usage-limit reset count
-  (`0` = none available); Claude cells are `—`.
+  (`0` = none available); Claude cells are `-`.
 - Grok subscriptions are first-class accounts: device login and token import,
   persisted account records, live plan/usage refresh, CLI account management,
   allowance reporting, and grouped dashboard rows with credits and reset data.
@@ -329,7 +348,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.11.0] — 2026-08-30
+## [0.11.0] · 2026-08-30
 
 ### Added
 
@@ -348,7 +367,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   401s still pass through with a background token refresh, and the router
   still never retries after response bytes have started. Failed attempts
   show up in the activity log with a `:will-retry` suffix. On by
-  default — set `"autoFailover": false` in `~/.cc-router/config.json`
+  default. Set `"autoFailover": false` in `~/.cc-router/config.json`
   (restart required) to opt out and restore pure pass-through behavior.
   Note that current Claude Code builds no longer retry 429s themselves,
   so with failover off a rate limit surfaces directly in the session.
@@ -364,15 +383,15 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- An account whose quota refills early — upgrading a Claude plan being the
-  common case — is returned to rotation as soon as the usage endpoint says
+- An account whose quota refills early (upgrading a Claude plan being the
+  common case) is returned to rotation as soon as the usage endpoint says
   so, instead of staying benched for the rest of the pre-upgrade window. A
   429 records a cooldown whose expiry comes from the reset timestamps on
   that response, and both that cooldown and the header-derived
   `rate_limited` flag were released only by the wall clock. Nothing
   reconnected them to the usage refresher, so a plan upgrade produced an
   account reporting `0%` on every window, `usage fresh`, and `busy` with a
-  multi-hour cooldown — and because it was benched, no new response could
+  multi-hour cooldown, and because it was benched, no new response could
   ever arrive to correct it. In the reported case one stale cooldown on the
   only account with capacity left the whole pool answering
   `429 no-eligible`.
@@ -381,7 +400,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   keep it from unbenching an account that is still limited.
 
   The refresh must have been *initiated* after the block was recorded.
-  `fetchedAt` cannot answer that — it is stamped after the response body is
+  `fetchedAt` cannot answer that: it is stamped after the response body is
   parsed, so a refresh already on the wire when a 429 lands completes
   afterwards while describing the account as it was before. Neither can
   wall-clock milliseconds: the 429, the headers taken from it, and the
@@ -393,18 +412,18 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
   And the snapshot must report on the scope that caused the block: only the
   claimed window releases a global cooldown, and only the matching family
-  releases a model cooldown. Blocks for limits no snapshot describes — an
+  releases a model cooldown. Blocks for limits no snapshot describes (an
   upstream 529 overload, the `seven_day_oauth_apps` quota, an unattributed
-  claim — stay purely time-based. Cooldowns are grouped by scope — global by
-  limiting window, model by family — and within each scope every expiry keeps
+  claim) stay purely time-based. Cooldowns are grouped by scope (global by
+  limiting window, model by family), and within each scope every expiry keeps
   the sequence of the event that produced it, so overlapping blocks neither
   merge nor cancel each other: releasing a quota cooldown leaves a concurrent
   overload running, a brief overload does not make a multi-hour cooldown
   permanent, and a later shorter 429 cannot revive an expiry a refresh had
   already retired.
 
-  Relatedly, a usage window with no usable figure — `five_hour: {}`, a
-  non-numeric utilization — no longer parses as `0`. It now arrives with the
+  Relatedly, a usage window with no usable figure (`five_hour: {}`, a
+  non-numeric utilization) no longer parses as `0`. It now arrives with the
   figure absent, so missing data can never read as proof of capacity and
   retire a live cooldown. Rolling a spent window over past its reset likewise
   clears the reading instead of writing a `0` nobody reported. Blocking
@@ -416,7 +435,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `fetchedAt` against `lastUpdated`. A refresh that starts before a response
   and finishes after it holds the older picture despite the later clock
   reading, and preferring it hid a fresher exhaustion signal behind a snapshot
-  that never saw it — while cooldown release, already running on the event
+  that never saw it, while cooldown release, already running on the event
   order, disagreed about which source was current. Snapshots predating the
   ordering tokens still fall back to the timestamp comparison.
 
@@ -424,15 +443,15 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   exhausted-window check, so an account with no real capacity stays blocked
   on its own merits.
 
-- The activity log's "cooldown expired — rate limit cleared" entry now marks
+- The activity log's "cooldown expired, rate limit cleared" entry now marks
   the moment an account is actually routable again. It hung off the
   header `rate_limited` flag alone, which both over- and under-reports as soon
   as anything else can block the account: a 429 overlapping a 529 announced
   recovery while the overload cooldown still kept the account out of rotation,
   and because that flag only flips once, the moment it genuinely came back
   passed unannounced. The entry is now emitted when the last account-wide
-  blocker clears — header status, global cooldown, or a spent account-wide
-  window — whichever that turns out to be, including a cooldown that lapses
+  blocker clears (header status, global cooldown, or a spent account-wide
+  window), whichever that turns out to be, including a cooldown that lapses
   during an idle stretch with nothing routing or polling in the meantime. A
   model-scoped limit never emits one, since the account kept serving every
   other family and so never left the rotation to rejoin.
@@ -445,7 +464,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.10.1] — 2026-08-20
+## [0.10.1] · 2026-08-20
 
 ### Fixed
 
@@ -454,12 +473,12 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   plain upstream 500 left no trace: an overnight Anthropic 500 stopped an
   unattended Claude session while the daemon log showed nothing and the
   stats reported a clean night. It now produces an `[ERROR]` line, an
-  activity entry (`upstream-error`), and error counts — with no cooldown,
+  activity entry (`upstream-error`), and error counts, with no cooldown,
   since a plain 5xx says nothing about the account's capacity and can even
   be request-specific.
 - A client-cancelled stream abort is no longer logged as an error on the
   OpenAI path. The Codex CLI aborts streams routinely, and each abort
-  rejects the relay's body read — the log printed an `[ERROR] ... relay
+  rejects the relay's body read. The log printed an `[ERROR] ... relay
   failed` line for every one (eight hours of them in one overnight
   session) while the stats correctly classified them as cancellations. The
   log line now waits for the cancellation check, so it fires only for real
@@ -467,40 +486,40 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.10.0] — 2026-08-19
+## [0.10.0] · 2026-08-19
 
 ### Added
 
 - OpenAI/Codex account usage is fetched proactively, so `cc-router status`
-  shows the 5h/weekly bars immediately after a restart — matching how
+  shows the 5h/weekly bars immediately after a restart, matching how
   Anthropic accounts already behaved. Codex usage previously arrived only on
   `x-codex-*` response headers, so a freshly restarted daemon rendered empty
   OpenAI bars until the first request happened to route there. The daemon now
   polls the usage endpoint the Codex CLI itself reads
   (`GET chatgpt.com/backend-api/wham/usage`) on the same bounded scheduler the
   Anthropic usage refresher uses (staggered startup, 5-minute cadence, failure
-  backoff, identity-owned application), feeding the JSON — the payload twin of
-  the response headers, parsed under the same trust rules — through the exact
+  backoff, identity-owned application), feeding the JSON (the payload twin of
+  the response headers, parsed under the same trust rules) through the exact
   merge the headers go through. A failed poll keeps whatever the account
   already knew; an expired access token is refreshed before the first fetch
   rather than 401-ing until traffic happens to fix it.
 - `cc-router accounts rename <id> <new-id>`. An account's id is the key its
-  routing state hangs off — in-flight counters and sticky session bindings are
-  both id-keyed — so on a running proxy the rename runs as a transaction
+  routing state hangs off (in-flight counters and sticky session bindings are
+  both id-keyed), so on a running proxy the rename runs as a transaction
   (`PATCH /cc-router/accounts/:id` with `{"id": ...}`): pool, session router,
   and accounts.json move together, and are rolled back together if persistence
   fails. Sticky sessions keep their prompt-cache affinity through the rename.
   With no proxy running the record is renamed on disk. A proxy from before
-  this feature answers the PATCH with 200 having silently ignored the field —
-  that is detected and reported as an error rather than falling back to a disk
+  this feature answers the PATCH with 200 having silently ignored the field.
+  That is detected and reported as an error rather than falling back to a disk
   write its refresh loop would overwrite. The id namespace is shared across
   both providers, so a rename onto any existing account name is refused (409).
 
 - The health endpoint reports the daemon's version, and the dashboard shows a
   version-mismatch banner when the daemon runs a different build than the CLI
   rendering it. A service manager can keep an old build alive long after an
-  upgrade — launchd pins the versioned pnpm store path in its plist, so the
-  daemon silently stays on the old version across upgrades and even reboots —
+  upgrade (launchd pins the versioned pnpm store path in its plist, so the
+  daemon silently stays on the old version across upgrades and even reboots),
   and every log row and account view on the dashboard comes from that build.
   Until now nothing surfaced this: a fix could ship, the package could update,
   and the dashboard would still render the old daemon's output as if the new
@@ -508,7 +527,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   field, which is itself proof it is outdated, and banners the same way.
 - The activity list scrolls to follow its selection. The dashboard renders the
   newest 20 of up to 50 entries, but the arrow keys would walk the selection
-  through all 50 — past row 20 the highlight left the screen while the detail
+  through all 50: past row 20 the highlight left the screen while the detail
   panel kept updating for rows that were not visible. The window now shifts by
   one row when the selection steps past its bottom or top edge, stays put while
   the selection moves inside it, and re-clamps when new entries push the
@@ -523,8 +542,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Dashboard: OpenAI accounts now show 5h/weekly bars, per-bucket rows, credits,
   plan, request/error/in-flight/session counts, and cooldown state.
 - Unprefixed `gpt-*` models route to OpenAI. The Codex CLI writes the bare slug
-  from its own registry — `model = "gpt-5.6-sol"` in `config.toml`, or whatever
-  its `/model` picker selects — and an unprefixed name went to the Claude path,
+  from its own registry (`model = "gpt-5.6-sol"` in `config.toml`, or whatever
+  its `/model` picker selects), and an unprefixed name went to the Claude path,
   where `/v1/responses` answers `501 Not Implemented`. No configuration could
   redirect it, because `openAIAliases` is only consulted for names that are
   already prefixed; those aliases now apply to the bare form as well. Every
@@ -539,20 +558,20 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
-- The dashboard fits the terminal. The frame had a fixed shape — 20 activity
-  rows, a detail panel, and every account expanded — which with a real fleet
+- The dashboard fits the terminal. The frame had a fixed shape (20 activity
+  rows, a detail panel, and every account expanded), which with a real fleet
   of accounts rendered ~70 lines. Ink can only erase as many lines as the
   viewport holds, so on any shorter terminal every 2-second poll re-appended
   the frame and scrolled the header and OPERATIONS panel permanently out of
   view (the "jumps back down" effect, especially in split panes). The layout
   is now height-aware: the activity list absorbs the deficit first (down to 3
   rows), and if the chrome alone still exceeds the viewport the frame is
-  clipped at the bottom — the header always wins over the detail panel. The
+  clipped at the bottom: the header always wins over the detail panel. The
   fit tracks terminal resizes.
 
 - Anthropic activity rows show their cache rate and token counts. The proxy
   captures usage by passively parsing the response body, but skipped any
-  compressed response — and since the proxy is byte-transparent, the client's
+  compressed response, and since the proxy is byte-transparent, the client's
   own `accept-encoding` makes upstream compress essentially every response, so
   no `/messages` row ever carried token fields while Codex rows (whose relay
   decompresses anyway) did. The capture now decompresses its own copy of the
@@ -560,7 +579,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   stream once both usage events have been seen, and remains strictly
   best-effort: a corrupt or unsupported coding ends the capture, never the
   response.
-- `cc-router stop` no longer terminates itself — or your editor sessions —
+- `cc-router stop` no longer terminates itself (or your editor sessions)
   when it falls back to killing by port. The fallback listed every process
   with a socket on the proxy port (`lsof -ti :port` reports both ends of
   every connection), which included the stop CLI itself (its health-check
@@ -573,14 +592,14 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   a service that comes up moments later. The post-bootstrap health wait was
   10 seconds, but a stop→start restart re-bootstraps a label whose process
   exited moments earlier, and launchd throttles that spawn by up to ~10s
-  (default ThrottleInterval) before the daemon even begins booting — so the
+  (default ThrottleInterval) before the daemon even begins booting, so the
   window regularly closed right as throttled spawns landed, and the very
   next `cc-router status` connected fine. The wait now outlasts the throttle
   (30s), says what it is waiting for, and a genuine timeout points to
   `cc-router status` before suggesting the logs.
 - OpenAI activity rows carry the same columns as Claude ones. The OpenAI ingress
   recorded a path but no method and no client, and the dashboard needs both
-  `method` and `path` to render the request — so those rows fell back to the
+  `method` and `path` to render the request, so those rows fell back to the
   bare entry type and read `route` under a blank client column, beside
   `POST /messages` and `cli` on the Claude rows. Codex CLI traffic now reports
   a `codex` source of its own rather than borrowing `cli`, which the detail
@@ -589,12 +608,12 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - An OpenAI account's usage bars are labelled from each window's own duration
   instead of by position. Codex reports its weekly window in the `primary` slot
   and leaves `secondary` empty, but the bars assumed primary meant 5h and
-  secondary meant weekly — so an account at 100% of its weekly quota displayed
+  secondary meant weekly, so an account at 100% of its weekly quota displayed
   as `5h 100%` next to a `weekly 0%` bar that was really the empty slot. The
   countdown gave it away: a 5h window cannot reset five days out.
 - A named Codex bucket no longer renders twice. Codex sends an absent window as
   an all-zero placeholder rather than omitting it, so the empty `secondary` was
-  treated as real and emitted a second row — carrying the same label as the
+  treated as real and emitted a second row, carrying the same label as the
   first, because a zero-length window falls through to a guessed one.
 - An account id exactly as long as its column no longer runs into the status
   next to it (`plus-developer-droidLIMITED`).
@@ -607,14 +626,14 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   inconsistency visible.
 - `cc-router start` no longer has to be run twice. In service mode it wrote the
   LaunchAgent plist and immediately bootstrapped it, but `launchctl bootout`
-  returns as soon as launchd accepts the request — not once the job is gone.
+  returns as soon as launchd accepts the request, not once the job is gone.
   Bootstrapping the same label during that window fails with
   `Bootstrap failed: 5: Input/output error`, and the legacy `launchctl load`
   fallback fails identically, so the command printed a warning and exited
   successfully with nothing running. It now waits for launchd to release the
   label before loading, and retries the bootstrap until a deadline.
 - A failed start is no longer reported as a success. Service mode installed the
-  service and returned without checking that anything was listening — the
+  service and returned without checking that anything was listening. The
   background path already health-checked, the service path did not. It now
   polls the health endpoint and exits non-zero with the log location if the
   proxy never answers.
@@ -624,54 +643,54 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   then raced the still-running process. The port path now waits for the
   process to die and escalates to SIGKILL, matching the PID path.
 - A service-managed proxy writes a PID file. `writePid`/`removePid` were gated
-  on `CC_ROUTER_DAEMON`, which the LaunchAgent and systemd unit never set —
-  they set `CC_ROUTER_SERVICE` — so every service-managed instance left no PID
+  on `CC_ROUTER_DAEMON`, which the LaunchAgent and systemd unit never set
+  (they set `CC_ROUTER_SERVICE`), so every service-managed instance left no PID
   behind and took the weaker port-based stop path.
 - A refresh token the OAuth server rejects as terminally expired
   (`400 invalid_grant`) is no longer retried forever. Every rejection was
   treated as transient, so the five-minute refresh loop kept re-POSTing a token
-  that could never succeed — one account issued roughly 2000 futile requests
+  that could never succeed: one account issued roughly 2000 futile requests
   over three weeks on the shared Claude Code `client_id`, and nothing marked it
   as needing re-authentication. Such an account is now flagged, dropped from the
   refresh loop, and reported once to the operator; the flag is persisted, so a
   restart neither resumes the futile traffic nor returns the dead account to the
   routing pool, where it would have answered every request with a `401`. Any
-  other rejection — a different 400, 401, 429, 5xx, a network error — is still
+  other rejection (a different 400, 401, 429, 5xx, a network error) is still
   retried. Thanks to @ethanhawkes-gif.
 - `accounts list` no longer prints a count that contradicts the rows beneath it.
   The proxy reads `accounts.json` once at startup and holds that snapshot, so
   the two sources diverge the moment anything rewrites the file underneath it;
   the count came from disk while the rows came from the live pool, and a real
   drift surfaced only as "Accounts (4 configured)" above six rows. An account
-  could be routing live while its refresh token existed nowhere on disk — one
-  restart from needing re-authentication — with nothing to indicate it. The
+  could be routing live while its refresh token existed nowhere on disk (one
+  restart from needing re-authentication) with nothing to indicate it. The
   count now describes the rows it sits above, and both directions of drift are
   named: accounts missing from disk (a credential-loss risk, with the recovery)
   and accounts on disk the proxy has not loaded (merely stale).
 - `accounts remove` accepts an account that exists only in the running proxy.
   The guard validated the id against disk while the removal it guards prefers
-  the live pool — the same pool `list` displays — so an account you could see
+  the live pool (the same pool `list` displays), so an account you could see
   and the code could remove was rejected as "not found". The inventory is now
   the union of both sources.
-- An unexpected failure partway through an OpenAI request — an upstream
-  connection error, a rejected token refresh, a mid-stream abort — no longer
+- An unexpected failure partway through an OpenAI request (an upstream
+  connection error, a rejected token refresh, a mid-stream abort) no longer
   takes down the proxy. Both `/v1/responses` and the `/v1/messages` OpenAI
   branch awaited the upstream call without catching a rejection, so a single
   network blip could kill the daemon and lose every account's routing state.
 - `/v1/messages` no longer reports an upstream OpenAI failure as a success. A
   stream ending in `response.failed`, an `error` event, a JSON error body, or
-  no completion event at all — a stream that stopped mid-flight, or an
-  event-stream response with no body — was translated into an empty Anthropic
+  no completion event at all (a stream that stopped mid-flight, or an
+  event-stream response with no body) was translated into an empty Anthropic
   message with HTTP 200; each now surfaces as an error response, so a rate
   limit reads as a rate limit instead of an empty assistant turn. A non-2xx
   upstream response (401, 429, 5xx) is now relayed with its real status, error
-  message, and safe headers — `Retry-After` included, so a client can honor the
-  backoff the server asked for — instead of being parsed as an event stream and
+  message, and safe headers (`Retry-After` included, so a client can honor the
+  backoff the server asked for) instead of being parsed as an event stream and
   reported as a success or a generic failure; non-2xx Codex responses also keep
   their real content type instead of being rewritten to `text/event-stream`.
 - A terminal event that carries no response object is no longer treated as a
-  successful result. `{"type":"response.completed","response":null}` — or any
-  other non-object payload — satisfied the completion check, so a
+  successful result. `{"type":"response.completed","response":null}` (or any
+  other non-object payload) satisfied the completion check, so a
   non-streaming request got HTTP 200 with a `null` body, and `/v1/messages` got
   a fabricated empty assistant turn; a streamed `/v1/messages` turn was closed
   with `message_stop` and `end_turn`, telling the client a truncated answer had
@@ -691,11 +710,11 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - OpenAI credentials are written back to the accounts file the proxy was
   started with. Under `--accounts <path>` accounts were read from that file
   but every refresh, add, delete, and update wrote the default
-  `accounts.json` — discarding the change and copying OAuth tokens into an
+  `accounts.json`, discarding the change and copying OAuth tokens into an
   unrelated file.
 - OpenAI token refresh survives a malformed token response. A payload missing
   `expires_in` produced a `NaN` expiry that read as "never needs refreshing",
-  so the account kept presenting a stale token indefinitely — as did a lifetime
+  so the account kept presenting a stale token indefinitely, as did a lifetime
   large enough to overflow into an infinite expiry, while a zero or negative
   one reported success on a token that was already due for another refresh.
   Each is now treated as the failed refresh it is; a failure to
@@ -708,13 +727,13 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   capped without toggling the whole provider. `POST /cc-router/accounts` now
   rejects an out-of-range percentage cap the same way `PATCH` does, rather
   than silently coercing it.
-- A Codex response that ends as `response.incomplete` — e.g. hitting the
-  output-token ceiling — is now delivered with its partial content and token
+- A Codex response that ends as `response.incomplete` (e.g. hitting the
+  output-token ceiling) is now delivered with its partial content and token
   usage instead of being discarded. `/v1/responses` treated only
   `response.completed` as a terminal event, so `response.incomplete` looked
   identical to a stream that stopped mid-flight and turned a usable partial
   answer into a `502 upstream_error`. A streamed `/v1/messages` turn that ends
-  incomplete now closes properly too — the Anthropic translation emitted no
+  incomplete now closes properly too. The Anthropic translation emitted no
   `message_stop` for it, leaving the client waiting on a turn that was already
   over. Both `/v1/messages` paths, streamed or collected, now report
   `max_tokens` as the stop reason when the output-token ceiling was the cause,
@@ -722,12 +741,12 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.9.0] — 2026-08-04
+## [0.9.0] · 2026-08-04
 
 ### Added
 
 - **Non-streaming `/v1/responses` requests are served correctly.** A caller that
-  posts `stream: false` — the public Responses API default — now receives a
+  posts `stream: false` (the public Responses API default) now receives a
   single JSON Responses object. The Codex backend is SSE-only, so the router
   reconciles the forced event stream into one body instead of returning raw SSE
   bytes the client cannot parse. Streaming callers (the Codex CLI) are
@@ -742,8 +761,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `invalid_request_error` instead of silently rewriting it to `false`. The Codex
   subscription backend is stateless and cannot offer server-side response
   retrieval by id. An omitted `store` is still normalized to `false` silently.
-- An explicit `max_output_tokens` is still dropped — the backend does not
-  support it — but each drop now surfaces as a warning in both the console log
+- An explicit `max_output_tokens` is still dropped (the backend does not
+  support it), but each drop now surfaces as a warning in both the console log
   and the dashboard activity feed, so the ignored cap is observable.
 
 ### Fixed
@@ -757,19 +776,19 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.8.3] — 2026-08-04
+## [0.8.3] · 2026-08-04
 
 ### Fixed
 
 - Accounts added while the proxy is running (`accounts add`, `add-openai`,
-  `login-openai`) are now loaded into the live pool immediately — routable and
+  `login-openai`) are now loaded into the live pool immediately, routable and
   visible in `accounts list` without a restart. Previously only removals were
   applied at runtime; adds required restarting the proxy. When no proxy is
   running the add still falls back to a plain disk write.
 
 ---
 
-## [0.8.2] — 2026-08-03
+## [0.8.2] · 2026-08-03
 
 ### Fixed
 
@@ -784,7 +803,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.8.1] — 2026-08-03
+## [0.8.1] · 2026-08-03
 
 ### Fixed
 
@@ -803,7 +822,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.8.0] — 2026-08-01
+## [0.8.0] · 2026-08-01
 
 ### Added
 
@@ -850,7 +869,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ---
 
-## [0.7.0] — 2026-07-26
+## [0.7.0] · 2026-07-26
 
 First release of `@timo972/cc-router`, an independently maintained fork of
 [VictorMinemu/CC-Router](https://github.com/VictorMinemu/CC-Router). Adds
@@ -873,7 +892,7 @@ cache-aware session routing and a round of security hardening.
   installed. Opt back in with `autoUpdate: true` in `~/.cc-router/config.json`
   or `CC_ROUTER_AUTO_UPDATE=1`.
 
-- **Server mode now requires a proxy secret.** The "skip — no password" option
+- **Server mode now requires a proxy secret.** The "skip (no password)" option
   is gone, and the router refuses to bind a non-loopback interface without a
   secret. Loopback-only setups are unchanged.
 
@@ -892,7 +911,7 @@ cache-aware session routing and a round of security hardening.
 - **Passive stream lifecycle diagnostics** on `cc-router status --json` and
   `/cc-router/health`, for diagnosing stalled streams without buffering or
   altering response bytes.
-- **[docs/session-routing.md](docs/session-routing.md)** — operational guide for
+- **[docs/session-routing.md](docs/session-routing.md)**: operational guide for
   running the router across a team.
 
 ### Changed
@@ -924,15 +943,15 @@ cache-aware session routing and a round of security hardening.
 ### Security
 
 - Strict semver validation on registry responses before the version reaches a
-  child process, and `shell:true` dropped from the update spawn — closes a
-  Windows command-injection path.
+  child process, and `shell:true` dropped from the update spawn (closes a
+  Windows command-injection path).
 - Release pipeline publishes with `--provenance` under least-privilege
   permissions, with actions pinned by commit SHA.
 - mitmproxy root CA can now be removed at teardown (`cc-router client disconnect`)
   instead of leaving a trusted root installed permanently.
 - Docker runs as non-root with digest-pinned images, `cap_drop: ALL`,
   `no-new-privileges`, loopback-bound ports, and a required `LITELLM_MASTER_KEY`.
-  `--detailed_debug` was dropped — it logged the injected OAuth bearer.
+  `--detailed_debug` was dropped: it logged the injected OAuth bearer.
 - `docs/security.md` corrected on telemetry, file permissions, and TLS.
 - `http-proxy-middleware` 3.0.5 → 3.0.7 for GHSA-gcq2-9pq2-cxqm (high). The
   affected APIs are not used here.

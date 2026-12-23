@@ -1,7 +1,7 @@
 /**
  * Every interactive "get me a credential for this provider" flow, in one place.
  *
- * These functions collect an account and hand it back — they never persist.
+ * These functions collect an account and hand it back. They never persist.
  * The commands that call them decide where the record goes (disk, a running
  * proxy, or both), which is what lets `setup`, `accounts add`, the dashboard's
  * add-account key and the re-authentication path all share one sign-in.
@@ -21,6 +21,7 @@ import { serialize, loadOpenAIAccounts, loadXaiAccounts } from "../config/manage
 import type { Account, AccountRecord, OAuthTokens } from "../proxy/types.js";
 import { DEFAULT_RATE_LIMITS, ACCOUNT_USER_DEFAULTS } from "../proxy/types.js";
 import {
+  claudeLoginIsShared,
   loginWithClaudeCli,
   createLongLivedTokenWithClaudeCli,
   LONG_LIVED_TOKEN_TTL_MS,
@@ -73,8 +74,8 @@ const CLAUDE_METHOD_TELEMETRY: Record<ClaudeMethod, SetupMethod> = {
 
 function claudeMethodChoices(offer: "login" | "import" | "all"): Array<{ name: string; value: ClaudeMethod }> {
   const login: Array<{ name: string; value: ClaudeMethod }> = [
-    { name: "Sign in with the browser  (claude auth login — recommended)", value: "cli_login" },
-    { name: "Create a long-lived token (claude setup-token — does not change Claude Code's login)", value: "setup_token" },
+    { name: "Sign in with the browser  (claude auth login, recommended)", value: "cli_login" },
+    { name: "Create a long-lived token (claude setup-token, does not change Claude Code's login)", value: "setup_token" },
   ];
   const imports: Array<{ name: string; value: ClaudeMethod }> = [
     ...(isMacos() ? [{ name: "Extract automatically from macOS Keychain", value: "keychain" as const }] : []),
@@ -82,6 +83,16 @@ function claudeMethodChoices(offer: "login" | "import" | "all"): Array<{ name: s
     { name: "Paste tokens manually", value: "manual" },
   ];
   return offer === "login" ? login : offer === "import" ? imports : [...login, ...imports];
+}
+
+/**
+ * Refresh tokens rotate, so the router's first refresh leaves Claude Code with
+ * one that no longer works. Routed sessions never notice; `cc-router rc` does.
+ */
+function printSharedLoginNote(lead = "Claude Code and the router now share this login."): void {
+  console.log(chalk.yellow(`  Note: ${lead}`));
+  console.log(chalk.gray("  The router's token refresh can sign Claude Code out. Before you use Remote Control"));
+  console.log(chalk.gray("  (cc-router rc), sign in again with `claude auth login`."));
 }
 
 /** Only an unexpected failure gets a diagnostic ID worth quoting in a bug report. */
@@ -116,8 +127,8 @@ export async function collectClaudeAccount(
     // once here, and `printDiagnosticId` stays silent for an expected failure.
     const outcome = failAttemptFromError(current.attempt, error, reached);
     if (outcome) printDiagnosticId(outcome);
-    // An expected failure — `claude` missing, or a browser sign-in the operator
-    // closed — is this one account declined, not a dead run. Returning null
+    // An expected failure (`claude` missing, or a browser sign-in the operator
+    // closed) is this one account declined, not a dead run. Returning null
     // puts it on the same footing as the import methods, which already do, so
     // the setup wizard prints "Skipped account N" and keeps the accounts it
     // collected before this one instead of losing them to a stack trace.
@@ -141,8 +152,9 @@ async function collectAnthropicAccount(
   if (method === "cli_login") {
     console.log(chalk.gray("\n  Handing the terminal to Claude Code. Sign in with the account you want to add.\n"));
     tokens = await loginWithClaudeCli({ email: options.email }, undefined);
-    console.log(chalk.green(`  ✓ Signed in — token ${redactToken(tokens.accessToken)}, expires ${formatExpiry(tokens.expiresAt)}`));
-    console.log(chalk.gray("  Note: Claude Code on this machine is now logged in as this account."));
+    console.log(chalk.green(`  ✓ Signed in: token ${redactToken(tokens.accessToken)}, expires ${formatExpiry(tokens.expiresAt)}`));
+    if (claudeLoginIsShared()) printSharedLoginNote("Claude Code on this machine is now logged in as this account.");
+    else console.log(chalk.gray("  Claude Code's own login on this machine is unchanged."));
   }
 
   if (method === "setup_token") {
@@ -173,6 +185,7 @@ async function collectAnthropicAccount(
       console.log(chalk.green("✓"));
       console.log(chalk.gray(`  Token: ${redactToken(tokens.accessToken)}`));
       console.log(chalk.gray(`  Expiry: ${formatExpiry(tokens.expiresAt)}`));
+      printSharedLoginNote();
     } else {
       console.log(chalk.red("✗"));
       console.log(chalk.yellow("  Could not find credentials in Keychain."));
@@ -192,6 +205,7 @@ async function collectAnthropicAccount(
       console.log(chalk.green(`  ✓ Found credentials in ~/.claude/.credentials.json`));
       console.log(chalk.gray(`    Token: ${redactToken(tokens.accessToken)}`));
       console.log(chalk.gray(`    Expiry: ${formatExpiry(tokens.expiresAt)}`));
+      printSharedLoginNote();
     } else {
       console.log(chalk.red("  ✗ ~/.claude/.credentials.json not found or unreadable."));
       console.log(chalk.gray("  Make sure Claude Code is installed and you've run `claude login`."));
@@ -473,7 +487,7 @@ export async function collectReauthRecord(
   options: { longLived?: boolean; signal?: AbortSignal } = {},
 ): Promise<{ record: AccountRecord; attempt: SetupAttempt } | null> {
   console.log(chalk.cyan(`\nRe-authenticating "${target.id}" (${target.provider === "openai_subscription" ? "openai" : "claude"})`
-    + (target.email ? ` — sign in as ${chalk.bold(target.email)}` : "") + "\n"));
+    + (target.email ? `: sign in as ${chalk.bold(target.email)}` : "") + "\n"));
   if (target.provider === "openai_subscription") {
     const { record, attempt } = await loginOpenAIAccount({
       accountId: target.id,

@@ -59,11 +59,11 @@ const REFRESH_FAILURE_COOLDOWN_MS = 30_000;
  *  - hop-by-hop headers per RFC 7230 §6.1 (content-length, transfer-encoding,
  *    connection, keep-alive, te, trailer, upgrade, proxy-authenticate,
  *    proxy-authorization) are meaningless (or actively wrong/dangerous) once
- *    re-framed by our own HTTP server — e.g. `upgrade` would claim a protocol
+ *    re-framed by our own HTTP server: e.g. `upgrade` would claim a protocol
  *    switch never negotiated with this client, and the two `proxy-*` headers
  *    are scoped to the upstream hop's own (unrelated) proxy auth.
  *  - content-encoding is dropped because undici's fetch() already
- *    transparently decompresses the body while leaving this header intact —
+ *    transparently decompresses the body while leaving this header intact:
  *    forwarding it would tell the client to gunzip bytes that are no longer
  *    compressed. Deliberate drop, not RFC hop-by-hop.
  *  - set-cookie must never leak the upstream service's session cookies to a
@@ -85,7 +85,7 @@ export const EXCLUDED_UPSTREAM_RELAY_HEADERS = new Set([
 
 /**
  * The `Connection` header can nominate additional header names as hop-by-hop
- * for this specific response (RFC 7230 §6.1), beyond the fixed set above —
+ * for this specific response (RFC 7230 §6.1), beyond the fixed set above:
  * e.g. `Connection: close, X-Internal-Token` means `X-Internal-Token` is also
  * hop-by-hop here and must not reach the client.
  */
@@ -105,7 +105,7 @@ function connectionNominatedHeaders(source: Headers): Set<string> {
  * mirror to the local client, so every relay site shares the same policy
  * instead of re-implementing the exclusion set (and the dynamic `Connection`
  * nomination) inline. `apply` is called once per header that passes the
- * filter, in `source`'s own iteration order — callers still own their own
+ * filter, in `source`'s own iteration order. Callers still own their own
  * per-header special cases (e.g. content-type) by skipping in `apply`.
  */
 export function mirrorUpstreamHeaders(source: Headers, apply: (name: string, value: string) => void): void {
@@ -128,7 +128,7 @@ export interface OpenAIIngressEnvelope {
 
 /** Result of relaying the upstream response to the client. */
 export interface OpenAIIngressRelayResult {
-  /** The status code actually sent to the client — may differ from the raw
+  /** The status code actually sent to the client. It may differ from the raw
    * upstream HTTP status when the relay synthesizes a failure (e.g. a
    * non-streaming collector that turns an upstream `response.failed` SSE
    * event, arriving on a 200, into a local 502). */
@@ -142,7 +142,7 @@ export interface OpenAIIngressRelayResult {
  * A relay can throw after learning the answer: aborting the upstream fetch on
  * disconnect rejects a pending read, and that read may well be the one after
  * the `response.failed` event was already parsed. Carrying the verdict on the
- * return value loses it exactly then — precisely the case where getting it
+ * return value loses it exactly then, precisely the case where getting it
  * wrong records a real backend failure as a benign cancellation.
  */
 export interface OpenAIRelayReport {
@@ -173,7 +173,7 @@ export interface OpenAIIngressOptions {
   requestedModel: string;
   path: string;
   /** HTTP method and client, recorded so an OpenAI activity row carries the same
-   *  columns as a Claude one — the dashboard needs both `method` and `path` to
+   *  columns as a Claude one: the dashboard needs both `method` and `path` to
    *  render the request, and blanks the client column without `source`. */
   method?: string;
   source?: LogEntry["source"];
@@ -197,12 +197,12 @@ export interface OpenAIIngressOptions {
     report: OpenAIRelayReport,
   ) => Promise<OpenAIIngressRelayResult>;
   /** Invoked (best-effort, fire-and-forget from the caller's perspective)
-   * when a relayed upstream response carries a 401 — lets the caller kick
+   * when a relayed upstream response carries a 401. This lets the caller kick
    * off a background subscription-token refresh outside the request path. */
   onUpstreamAuthFailure?: (account: OpenAIAccount) => void;
   timeoutMs?: number;
   /** Upstream attempts per client request (default 3). `1` disables
-   *  router-side failover/retry entirely — the `autoFailover: false`
+   *  router-side failover/retry entirely. The `autoFailover: false`
    *  config opt-out is wired through here. */
   maxAttempts?: number;
   /** Delay before re-sending to the SAME account (test override). */
@@ -218,7 +218,7 @@ export interface OpenAIIngressOptions {
  * failure for cooldown/eligibility purposes, relay the response to the
  * client, then record activity/stats keyed on what the client actually
  * received. Every awaited step is guarded so a rejection here can only ever
- * produce a local error response — it must never crash the daemon or leave
+ * produce a local error response. It must never crash the daemon or leave
  * an unhandled rejection behind.
  */
 export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void> {
@@ -230,7 +230,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
   // The model comes from a client-controlled body and is retained in the
   // activity ring buffer below. Bound it once, here, so every activity entry,
   // routing context and bucket lookup on this path carries an identifier that
-  // cannot grow with the request. The body forwarded upstream is untouched —
+  // cannot grow with the request. The body forwarded upstream is untouched:
   // it still carries whatever model the caller asked for.
   const requestedModel = boundModelId(opts.requestedModel);
   const correlationId = createCorrelationId();
@@ -249,7 +249,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
 
   // A client that hangs up must take the upstream request with it. Releasing
   // the lease (which the response's own close listener does) only returns the
-  // account's *local* capacity — without this the Codex request keeps
+  // account's *local* capacity. Without this the Codex request keeps
   // streaming to a socket nobody is reading, so the pool counts the account
   // idle and routes more work onto an upstream slot that is still occupied.
   //
@@ -281,7 +281,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
       return;
     }
     // Never let an unexpected routing failure crash the daemon or reject
-    // this handler's promise — no account lease was taken, so there is
+    // this handler's promise. No account lease was taken, so there is
     // nothing to release.
     stats.totalErrors++;
     logError("proxy", 500, formatTransportDiagnostic({
@@ -303,11 +303,11 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
     return;
   }
 
-  // Mirrors the Anthropic path's route log (server.ts) — without this the
+  // Mirrors the Anthropic path's route log (server.ts). Without this the
   // OpenAI/Responses ingress made every routing decision (sticky/new-session/
   // failover) invisible, unlike the Anthropic path which logs every routed
   // request. `selected.details` is the pool's preformatted, session-id-free
-  // reason string — keep it that way.
+  // reason string. Keep it that way.
   logRoute(
     selected.route.account.id,
     selected.route.account.requestCount,
@@ -324,7 +324,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
   /**
    * Refresh a routed account's token if needed. On failure this applies the
    * shared refresh-failure bookkeeping and returns false; what the caller
-   * sends instead is its own decision — the first attempt answers a local
+   * sends instead is its own decision: the first attempt answers a local
    * 401, a retry attempt relays the upstream failure it already holds.
    */
   const attemptEntries = new WeakMap<object, LogEntry>();
@@ -367,7 +367,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
       // It must, however, break session affinity and cool the account down.
       // A sticky binding survives this failure, so without both the session
       // would re-acquire the same broken account on every retry and never fail
-      // over — 401ing forever while healthy accounts sit idle.
+      // over, 401ing forever while healthy accounts sit idle.
       if (routed.route.sessionId !== undefined && routed.route.bindingGeneration !== undefined) {
         openAIRouter.invalidate(routed.route.sessionId, account.id, routed.route.bindingGeneration);
       }
@@ -404,7 +404,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
   if (responseTerminated(res)) {
     // The client disconnected while the token refresh was in flight. Forwarding
     // now would burn an upstream request nobody can receive the response to.
-    // Just release the lease and stop — no response to send, and it is safe to
+    // Just release the lease and stop: no response to send, and it is safe to
     // release again even if the response's own close/finish listener already
     // did so (`attachLeaseLifecycle`'s release() is idempotent).
     discardUsageAttempt(entryFor(selected));
@@ -517,7 +517,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
       });
     }
 
-    // Cooldown/eligibility react to the raw upstream signal — this must not
+    // Cooldown/eligibility react to the raw upstream signal. This must not
     // change based on how the relay later renders the response to the client.
     upstreamFailed = upstream.status === 401 || upstream.status === 429 || upstream.status >= 500;
     details = routeReasonDetails(selected.route);
@@ -530,7 +530,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
     accountFailureCounted = false;
     try {
       // Header/rate-limit parsing and cooldown bookkeeping run on live upstream
-      // data between the two request-level try/catches above — a throw here
+      // data between the two request-level try/catches above. A throw here
       // (e.g. an unreadable header) must degrade to "skip this bookkeeping",
       // never crash the daemon or leave the relay below un-reached.
       const headerRecord = headersToRecord(upstream.headers);
@@ -583,13 +583,13 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
     // byte has been relayed, so the request can move to whichever account the
     // pool would hand a brand-new request: a different one after a 429 or
     // 503/529 cooldown, the same one after a plain 5xx. Everything is decided
-    // BEFORE the held failure response is abandoned — any dead end below
+    // BEFORE the held failure response is abandoned: any dead end below
     // still relays the original upstream failure unchanged.
     let next: typeof selected;
     try {
       next = acquireRequestRoute(sessionKey, res, openAIRouter, { requestedModel });
     } catch (error) {
-      // Nothing eligible to fail over to — pass the failure through. Only
+      // Nothing eligible to fail over to. Pass the failure through. Only
       // routing-level rejections are expected here; anything else is a bug
       // worth a log line, though pass-through stays the safe outcome.
       if (!(error instanceof NoEligibleAccountError) && !(error instanceof EmptyPoolError)) {
@@ -607,7 +607,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
     }
     // Same bound as the Anthropic route: the held failure is ready to relay
     // and the refresh fetch has no deadline of its own, so an unbounded wait
-    // here could withhold it for minutes. The refresh is not cancelled — a
+    // here could withhold it for minutes. The refresh is not cancelled: a
     // late outcome still runs prepareRoute's own bookkeeping in the
     // background and readies (or cools down) the account for later requests.
     const prepared = await boundedWait(
@@ -622,7 +622,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
         logError(
           next.route.account.id,
           0,
-          `failover token refresh still pending after ${retryRefreshTimeoutMs}ms — relaying held upstream failure`,
+          `failover token refresh still pending after ${retryRefreshTimeoutMs}ms, relaying held upstream failure`,
         );
       }
       next.release();
@@ -696,8 +696,8 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
     finalStatus = result.statusCode;
   } catch (error) {
     // Never let a relay failure become an unhandled rejection. Only send a
-    // local response if no upstream bytes have reached the client yet —
-    // otherwise the client already has a partial response and the best we
+    // local response if no upstream bytes have reached the client yet.
+    // Otherwise the client already has a partial response and the best we
     // can do is tear the connection down.
     relayFailed = true;
     // The same reader rejection is produced by two very different events:
@@ -714,7 +714,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
     // The recorded status is what this request *became*, which is a failure
     // whether or not another HTTP response can still be sent. Leaving it at
     // the upstream's 200 in the headers-already-sent case produced an
-    // activity entry typed "error" carrying statusCode 200 — a diagnostic
+    // activity entry typed "error" carrying statusCode 200: a diagnostic
     // that contradicts itself, and one that reads as a success in any view
     // that keys off the status.
     finalStatus = 502;
@@ -732,12 +732,12 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
   // `relayFailed`), and a stream cut short never reaches its terminal event
   // (so the observer synthesizes a 502). Neither is the account's doing, and
   // charging them would let routine Ctrl-C walk a healthy account to the
-  // unhealthy threshold. Only the abort signal can say this — `res` reads as
+  // unhealthy threshold. Only the abort signal can say this: `res` reads as
   // "terminated" after every normal response too.
   //
   // Upstream's own verdict still stands: a 429 is a 429 whether or not the
   // client stayed to read it, and neither is an explicit `response.failed` on
-  // a 200 stream — the client can truncate a stream, but it cannot make
+  // a 200 stream: the client can truncate a stream, but it cannot make
   // upstream announce a failure. Only the truncation is the disconnect's to
   // explain away.
   const clientCancelled = clientGone.signal.aborted
@@ -748,7 +748,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
   // aborts streams routinely (a superseded turn, Ctrl-C, a pane closing),
   // and each abort rejects the relay's body read with "This operation was
   // aborted". Logging that from the catch block printed an [ERROR] line for
-  // every one — eight hours of them in one unattended overnight session —
+  // every one (eight hours of them in one unattended overnight session)
   // while the stats correctly ignored them. The log now matches the stats.
   if (relayFailed && !clientCancelled) {
     logError(account.id, 502, relayFailureMessage);

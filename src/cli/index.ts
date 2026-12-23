@@ -14,7 +14,9 @@ import { registerTelemetry } from "./cmd-telemetry.js";
 import { registerLogs } from "./cmd-logs.js";
 import { registerModels } from "./cmd-models.js";
 import { registerCliTargets } from "./cmd-cli-targets.js";
-import { getCurrentVersion, checkForUpdate, printUpdateBanner } from "../utils/self-update.js";
+import { registerRc } from "./cmd-rc.js";
+import { getCurrentVersion, checkForUpdate } from "../utils/self-update.js";
+import { printUpdateBannerToStderr, shouldShowUpdateBanner } from "./update-banner.js";
 import { recordApplicationStart, shutdownTelemetryWithin } from "../telemetry/facade.js";
 import { isTelemetryTracingActive } from "../telemetry/runtime.js";
 import { describeExpectedCliError } from "./cli-errors.js";
@@ -46,6 +48,8 @@ Examples:
   $ cc-router client connect <url>   # Route Claude Code through a remote CC-Router
   $ cc-router cli claude stop        # Point Claude Code at native auth (proxy stays up)
   $ cc-router cli claude resume      # Point Claude Code back at the running proxy
+  $ cc-router rc                     # One session past the router, with Remote Control (/rc)
+  $ cc-router rc --continue          # Same, continuing the latest conversation here
   $ cc-router cli codex start        # Point Codex CLI at the running proxy
   $ cc-router cli                    # Show Claude Code + Codex routing state
 `);
@@ -60,18 +64,20 @@ registerModels(program);
 registerAccounts(program);
 registerConfigure(program);
 registerCliTargets(program);
+registerRc(program);
 registerDocker(program);
 registerUpdate(program);
 registerClient(program);
 registerTelemetry(program);
 registerLogs(program);
 
-// Background update check — fires on every CLI invocation, uses 6h disk cache
-// so it's essentially free after the first check. Notify on process exit.
-if (!process.env["NO_UPDATE_NOTIFIER"] && !process.env["CI"]) {
+// Background update check: fires on interactive CLI invocations and uses a 6h
+// disk cache, so it's essentially free after the first check. Notify on
+// process exit, on stderr, and never into piped or --json output.
+if (shouldShowUpdateBanner(process.argv, process.env, process.stdout.isTTY)) {
   checkForUpdate().then((check) => {
     if (check.updateAvailable) {
-      process.on("exit", () => printUpdateBanner(check));
+      process.on("exit", () => printUpdateBannerToStderr(check));
     }
   }).catch(() => { /* silent */ });
 }

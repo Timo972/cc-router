@@ -3,7 +3,7 @@
  *
  * The Grok CLI's own backend is `https://cli-chat-proxy.grok.com/v1`. A
  * bearer-only GET on `/v1/user?include=subscription` answers with the account
- * identity plus `subscriptionTier` ("GrokPro", …) and `hasGrokCodeAccess` — the
+ * identity plus `subscriptionTier` ("GrokPro", …) and `hasGrokCodeAccess`, the
  * only quota-relevant signals xAI exposes to the OIDC CLI token. The
  * `?include=subscription` query is REQUIRED: the bare `/v1/user` omits
  * `subscriptionTier` entirely (verified live 2026-08-21).
@@ -13,7 +13,7 @@
  * no `x-ratelimit-*` response headers. xAI's weekly usage pool lives only in the
  * web app's Settings → Usage surface behind a different auth context, so the
  * dashboard shows the plan, not a percentage. This is why the Grok row has no
- * Claude-style 5h/7d windows — they do not exist.
+ * Claude-style 5h/7d windows: they do not exist.
  */
 export const GROK_USER_ENDPOINT = "https://cli-chat-proxy.grok.com/v1/user?include=subscription";
 

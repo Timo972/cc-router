@@ -2,7 +2,7 @@
 
 ## Requirements
 
-- **Node.js 20 or 22**
+- **Node.js 22 or newer**
 - macOS, Linux or Windows
 - Claude Code installed and logged in at least once (`claude login`) for token extraction
 
@@ -26,19 +26,19 @@ it offers depends on the platform.
 
 ### macOS
 
-CC-Router can read OAuth tokens directly from the macOS Keychain — no manual
-copy-pasting.
+CC-Router can read OAuth tokens directly from the macOS Keychain (no manual
+copy-pasting).
 
 ```bash
 cc-router setup
 # Select "Extract automatically from macOS Keychain"
 ```
 
-For multiple accounts, let cc-router run the sign-in — there is no log-out /
+For multiple accounts, let cc-router run the sign-in. There is no log-out /
 log-in dance between extractions:
 
 ```bash
-# Account 1 is already logged in — run setup and extract
+# Account 1 is already logged in: run setup and extract
 cc-router setup
 
 # To add account 2:
@@ -62,7 +62,7 @@ Make sure Claude Code is installed and you have run `claude login` at least once
 
 ### Windows
 
-Same as Linux — tokens are read from `%USERPROFILE%\.claude\.credentials.json`:
+Same as Linux. Tokens are read from `%USERPROFILE%\.claude\.credentials.json`:
 
 ```bash
 cc-router setup
@@ -80,8 +80,8 @@ See [Codex CLI & OpenAI](codex.md).
 
 ### Grok / xAI accounts
 
-Grok accounts are tracked for visibility rather than routed — see
-[Grok / xAI](grok.md) for what that means. Add one either by importing an
+Grok accounts are tracked for visibility rather than routed (see
+[Grok / xAI](grok.md) for what that means). Add one either by importing an
 existing Grok CLI login or with a device-code sign-in:
 
 ```bash
@@ -94,7 +94,7 @@ cc-router accounts login grok   # device-code sign-in
 On the first `cc-router start` you're asked how you want the router to run, and
 the answer is remembered. `cc-router start --reconfigure` re-asks.
 
-### Standalone (default — no Docker)
+### Standalone (default, no Docker)
 
 ```text
 Claude Code → cc-router:3456 → api.anthropic.com
@@ -110,10 +110,10 @@ cc-router start
 |---|---|---|
 | Background daemon | `cc-router start` | Detaches; `cc-router logs -f` to follow |
 | Foreground | `cc-router start --foreground` | Stays attached to the terminal |
-| Native auto-start | choose it during `start` | launchd (macOS) / systemd (Linux) on boot |
+| Native auto-start | `cc-router start --autostart`, or choose it during `start` | launchd (macOS) / systemd (Linux) on boot, a registry Run entry (Windows) at login |
 | Server mode | choose it during `start` | Binds a non-loopback interface; a proxy secret is required |
 
-### With LiteLLM (optional — requires Docker)
+### With LiteLLM (optional, requires Docker)
 
 ```text
 Claude Code → cc-router:3456 → LiteLLM:4000 → api.anthropic.com
@@ -138,6 +138,17 @@ cc-router docker logs        # tail all logs
 cc-router docker down        # stop
 ```
 
+**Run one proxy per accounts file.** The container mounts your host's
+`~/.cc-router/accounts.json`. On one machine cc-router keeps a second proxy
+from starting with a lock next to that file, but the lock does not work
+across the container boundary: a proxy on the host and one in the container
+cannot see each other's lock or PID. Both would then refresh the same tokens,
+and each refresh retires the refresh token the other one holds. Stop the
+host proxy (`cc-router stop`) before `cc-router docker up`, and stop the stack
+(`cc-router docker down`) before you start cc-router on the host again.
+`cc-router stop` on the host cannot stop the container; it says so and
+points you to `docker compose stop cc-router`.
+
 ## Reverting to normal Claude Code
 
 ```bash
@@ -150,4 +161,4 @@ own authentication on the next launch.
 
 For a gentler path, `cc-router stop` asks interactively what to clean up. To send
 a single CLI back to native auth while leaving the router running, use
-`cc-router cli claude stop` — see the [CLI reference](cli-reference.md).
+`cc-router cli claude stop` (see the [CLI reference](cli-reference.md)).

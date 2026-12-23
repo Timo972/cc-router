@@ -2,8 +2,8 @@
  * Parse an operator-typed expiry: a Unix timestamp in milliseconds or an ISO
  * date. Returns null when the input is neither.
  *
- * `new Date("1790000000000")` is `NaN` — the Date constructor only parses
- * date strings — so a pasted millisecond timestamp has to go through
+ * `new Date("1790000000000")` is `NaN` (the Date constructor only parses
+ * date strings), so a pasted millisecond timestamp has to go through
  * `Number()` first, or the saved account carries an invalid expiry.
  */
 export function parseExpiryInput(raw: string): number | null {

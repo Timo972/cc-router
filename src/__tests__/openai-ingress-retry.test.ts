@@ -7,10 +7,11 @@ import type { OpenAIResponsesRequest } from "../protocol/openai-responses-types.
 import { SessionRouter } from "../proxy/session-router.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
+import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 import type { LogEntry } from "../proxy/stats.js";
 
 type ForwardOpenAI = (opts: {
-  account: OpenAIAccount;
+  account: OpenAISubscriptionAccount;
   body: OpenAIResponsesRequest;
   stream: boolean;
   signal?: AbortSignal;
@@ -249,7 +250,7 @@ describe("runOpenAIIngress upstream retry", () => {
     });
 
     // The idle second account was acquired, but its stalled token prepare
-    // must not withhold the ready 429 — one upstream attempt, relayed as-is.
+    // must not withhold the ready 429: one upstream attempt, relayed as-is.
     expect(attempts).toHaveLength(1);
     expect(prepare).toHaveBeenCalledTimes(2);
     expect(activity.at(-1)).toEqual(expect.objectContaining({ type: "error", statusCode: 429 }));

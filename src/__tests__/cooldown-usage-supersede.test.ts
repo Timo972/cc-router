@@ -220,8 +220,8 @@ describe("global cooldowns superseded only within the scope that created them", 
   });
 
   it("keeps a cooldown when the window carries no utilization figure", () => {
-    // A recognized but malformed payload — `five_hour: {}`, or a non-numeric
-    // utilization — leaves a window present with nothing reported in it. That
+    // A recognized but malformed payload (`five_hour: {}`, or a non-numeric
+    // utilization) leaves a window present with nothing reported in it. That
     // is missing data, not proof of capacity, and must not unbench an account
     // that may still be answering 429s.
     const h = harness("unreported-utilization");
@@ -262,7 +262,7 @@ describe("global cooldowns superseded only within the scope that created them", 
 
   it("does not let a rolled-over window become reported headroom", () => {
     // The snapshot carries a reset but no utilization. When that reset passes,
-    // the window rolls over — and if the rollover writes a zero, an unreported
+    // the window rolls over, and if the rollover writes a zero, an unreported
     // window turns into apparent headroom and retires a cooldown that runs
     // past it. A figure we synthesized is not a figure the provider reported.
     const h = harness("rolled-over-unreported");
@@ -403,7 +403,7 @@ describe("overlapping global cooldowns from different scopes", () => {
     h.pool.setGlobalCooldownForAccount(h.account, TWO_HOURS, "five_hour");
     h.pool.setGlobalCooldownForAccount(h.account, 30_000);
 
-    // Once the overload has passed, the quota cooldown is still supersedable —
+    // Once the overload has passed, the quota cooldown is still supersedable:
     // the short unscoped block must not have made it permanent.
     h.advance(31_000);
     setUsage(h.account, snapshot({ requestedSeq: h.nextSeq(), fiveHour: 0, sevenDay: 0 }));
@@ -436,7 +436,7 @@ describe("overlapping global cooldowns from different scopes", () => {
   it("does not let a later shorter 429 revive an already-superseded expiry", () => {
     // Two requests are in flight. The first 429s with a long reset, the
     // refresh it triggers comes back with headroom, and only then does the
-    // second — already on the wire — 429 with a short reset. Nothing swept
+    // second (already on the wire) 429 with a short reset. Nothing swept
     // in between, so the release had no chance to run.
     const h = harness("shorter-429-after-refresh");
 
@@ -457,7 +457,7 @@ describe("overlapping global cooldowns from different scopes", () => {
     expect(h.pool.getCooldownSummary(h.account.id).globalUntilMs).toBe(shortUntil);
     expect(h.pool.isEligible(h.account.id, FABLE)).toBe(false);
 
-    // Once the short cooldown is out, nothing holds the account back — the
+    // Once the short cooldown is out, nothing holds the account back. The
     // long expiry must not outlive the snapshot that superseded it.
     h.jumpTo(shortUntil + 1);
     expect(h.pool.getCooldownSummary(h.account.id).globalUntilMs).toBe(0);
@@ -488,7 +488,7 @@ describe("ordering survives same-millisecond events", () => {
     h.pool.setGlobalCooldownForAccount(h.account, TWO_HOURS, "five_hour");
     expect(h.pool.isEligible(h.account.id, FABLE)).toBe(false);
 
-    // No h.advance() — the clock does not move at all.
+    // No h.advance(): the clock does not move at all.
     setUsage(h.account, snapshot({ requestedSeq: h.nextSeq(), fiveHour: 0, sevenDay: 0 }));
 
     expect(h.pool.getCooldownSummary(h.account.id).globalUntilMs).toBe(0);
@@ -569,7 +569,7 @@ describe("ordering survives same-millisecond events", () => {
   it("refuses a refresh carrying the cooldown's own token", () => {
     // A token equal to the cooldown's is not later than it. The live sequence
     // never repeats a value, so this pins the boundary rather than a
-    // reachable state — it is the contract a future ordering source must keep.
+    // reachable state. It is the contract a future ordering source must keep.
     const h = harness("equal-sequence");
     h.pool.setGlobalCooldownForAccount(h.account, TWO_HOURS, "five_hour");
     const cooldownUntil = h.now() + TWO_HOURS;
@@ -621,7 +621,7 @@ describe("capacity source precedence", () => {
     // The usage fetch starts, a response lands with exhausting headers while
     // it is in flight, and the fetch finishes last. Its data is older than
     // those headers however late its clock reading is, so the headers decide
-    // capacity — otherwise the fresher exhaustion signal is hidden behind a
+    // capacity. Otherwise the fresher exhaustion signal is hidden behind a
     // snapshot that never saw it.
     const h = harness("headers-newer-than-usage");
     h.pool.setGlobalCooldownForAccount(h.account, TWO_HOURS, "five_hour");
@@ -893,7 +893,7 @@ describe("header rate_limited status superseded by a later usage snapshot", () =
   it("waits for every account-global blocker before announcing recovery", () => {
     // A 529 overlaps the quota 429. Superseding the header status leaves the
     // account still blocked by the overload cooldown, so announcing recovery
-    // there would tell the user it rejoined a rotation it is absent from —
+    // there would tell the user it rejoined a rotation it is absent from,
     // and, since the status only flips once, the real recovery would pass
     // unannounced.
     const h = harness("recovery-gated-on-cooldown");
@@ -916,7 +916,7 @@ describe("header rate_limited status superseded by a later usage snapshot", () =
     h.pool.sweepExpiredCooldowns();
     expect(recovered).toEqual([]);
 
-    // Once the overload clears, the account really is back — announce it once.
+    // Once the overload clears, the account really is back, so announce it once.
     h.jumpTo(overloadUntil + 1);
     h.pool.sweepExpiredCooldowns();
     expect(h.pool.isEligible(h.account.id, FABLE)).toBe(true);
@@ -929,7 +929,7 @@ describe("header rate_limited status superseded by a later usage snapshot", () =
 
   it("announces recovery for a cooldown that expires before any sweep observes it", () => {
     // A 529 without unified headers leaves no rate_limited flag behind, so the
-    // cooldown is the whole of the block — and unlike a flag or a spent
+    // cooldown is the whole of the block, and unlike a flag or a spent
     // window it erases itself at its expiry rather than waiting to be rolled
     // over. If nothing routed or polled in between, the first sweep after it
     // lapses already sees a clear account, and the log would show the cooldown
@@ -1014,7 +1014,7 @@ describe("header rate_limited status superseded by a later usage snapshot", () =
   it("never announces recovery for a model-scoped limit, which is not a rotation exit", () => {
     // A seven_day_<family> claim limits one family. The account keeps serving
     // everything else, so it never left the rotation and there is no rejoining
-    // to report — matching hardBlock, which does not treat that claim as an
+    // to report, matching hardBlock, which does not treat that claim as an
     // account-wide blocker either.
     const h = harness("model-scoped-claim");
     h.account.rateLimits = {

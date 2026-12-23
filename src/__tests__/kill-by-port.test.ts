@@ -7,6 +7,8 @@ import { killPortAndWait, type PortKillDeps } from "../daemon/launcher.js";
  */
 function fakeProcesses(options: {
   pids: number[];
+  /** Listeners whose command line is a cc-router proxy; all of them by default. */
+  ccRouter?: number[];
   survivesTermPolls?: number;
   immortal?: boolean;
 }) {
@@ -17,6 +19,7 @@ function fakeProcesses(options: {
 
   const deps: PortKillDeps = {
     listPids: async () => options.pids,
+    isCcRouter: async pid => (options.ccRouter ?? options.pids).includes(pid),
     kill: (pid, signal) => {
       signals.push({ pid, signal: String(signal) });
       if (signal === "SIGKILL" && !options.immortal) terminated = true;
@@ -67,6 +70,22 @@ describe("killPortAndWait", () => {
     expect(signals).toHaveLength(0);
   });
 
+  it("never signals a listener that is not a cc-router proxy", async () => {
+    // Docker Desktop's port forwarder holds a published port on the host;
+    // killing it took the whole Docker backend down.
+    const { deps, signals } = fakeProcesses({ pids: [700, 4242], ccRouter: [4242] });
+
+    expect(await killPortAndWait(3456, deps)).toBe(true);
+    expect(signals.map(s => s.pid)).toEqual([4242]);
+  });
+
+  it("reports failure without signalling when no listener is cc-router", async () => {
+    const { deps, signals } = fakeProcesses({ pids: [700], ccRouter: [] });
+
+    expect(await killPortAndWait(3456, deps)).toBe(false);
+    expect(signals).toEqual([]);
+  });
+
   it("signals every pid holding the port", async () => {
     const { deps, signals } = fakeProcesses({ pids: [1, 2, 3] });
 
@@ -85,7 +104,7 @@ describe("listListeningPids", () => {
       const { listListeningPids } = await import("../daemon/launcher.js");
 
       // A child process owns the listener; this test process connects to it
-      // as a client — exactly the shape of `cc-router stop` after its own
+      // as a client, exactly the shape of `cc-router stop` after its own
       // health-check fetch left a keep-alive socket open. Killing by port
       // must target the daemon, not the CLI (or any other connected client,
       // e.g. a live Claude Code / Codex session).

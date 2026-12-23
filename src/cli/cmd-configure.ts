@@ -1,7 +1,8 @@
 import type { Command } from "commander";
 import chalk from "chalk";
 import { writeClaudeSettings, removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
-import { writeCodexRouterConfig, removeCodexRouterConfig } from "../utils/codex-config.js";
+import { removeCodexRouterConfig } from "../utils/codex-config.js";
+import { printCodexTokenReminder, writeLocalCodexRouterConfig } from "../utils/cli-routing.js";
 import { readConfig, readConfigStrict, writeConfig, generateProxySecret } from "../config/manager.js";
 import { PROXY_PORT, CLAUDE_SETTINGS_PATH } from "../config/paths.js";
 import { buildModelRoutingUpdate } from "../protocol/model-routing-config.js";
@@ -47,19 +48,16 @@ export function registerConfigure(program: Command): void {
           return;
         }
         const port = parseInt(opts.port, 10);
-        // Local routing has no auth in front of the proxy, so no env_key is
-        // written — Codex would otherwise hard-abort on startup if that env
-        // var isn't set.
-        const result = writeCodexRouterConfig({
-          baseUrl: `http://localhost:${port}/v1`,
-          defaultModel: opts.model,
-        });
+        const result = writeLocalCodexRouterConfig(port, opts.model);
         console.log(chalk.green(`✓ Updated ${result.path}`));
         console.log(chalk.gray("  CODEX provider configured:"));
         if (opts.model) console.log(chalk.gray(`    model          = ${opts.model}`));
         console.log(chalk.gray("    model_provider = cc-router"));
         console.log(chalk.gray(`    base_url       = http://localhost:${port}/v1`));
-        if (result.tokenEnvKey) console.log(chalk.gray(`    env_key        = ${result.tokenEnvKey}`));
+        if (result.tokenEnvKey) {
+          console.log(chalk.gray(`    env_key        = ${result.tokenEnvKey}`));
+          printCodexTokenReminder(result.tokenEnvKey);
+        }
         return;
       }
 
@@ -98,7 +96,10 @@ export function registerConfigure(program: Command): void {
         }
         const cfg = readConfig();
         const pwStatus = cfg.proxySecret ? chalk.green("yes") : chalk.gray("no");
-        const autoUpdateEnabled = cfg.autoUpdate !== false;
+        // Same rule as the server (src/proxy/server.ts): off unless opted in.
+        const autoUpdateEnabled =
+          (cfg.autoUpdate === true || process.env["CC_ROUTER_AUTO_UPDATE"] === "1") &&
+          process.env["CC_ROUTER_NO_AUTO_UPDATE"] !== "1";
         const auStatus = autoUpdateEnabled ? chalk.green("enabled") : chalk.gray("disabled");
         console.log(`    Password protected:  ${pwStatus}`);
         console.log(`    Auto-update:         ${auStatus}`);
@@ -134,7 +135,7 @@ export function registerConfigure(program: Command): void {
         const { baseUrl } = readClaudeProxySettings();
         writeClaudeSettings(parseInt(opts.port, 10), baseUrl);
         console.log(chalk.green("✓ Proxy password set."));
-        console.log("  " + chalk.bold.yellow("Save this — it will not be shown again:"));
+        console.log("  " + chalk.bold.yellow("Save this. It will not be shown again:"));
         console.log("  " + chalk.bold(secret));
         console.log(chalk.gray("  Restart cc-router for the change to take effect."));
         return;

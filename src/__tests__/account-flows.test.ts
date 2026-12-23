@@ -4,7 +4,7 @@ import type { SetupMethod } from "../telemetry/contracts.js";
 
 const prompts = vi.hoisted(() => ({ select: vi.fn(), input: vi.fn(), confirm: vi.fn(), password: vi.fn() }));
 vi.mock("@inquirer/prompts", () => prompts);
-const cli = vi.hoisted(() => ({ loginWithClaudeCli: vi.fn(), createLongLivedTokenWithClaudeCli: vi.fn(), LONG_LIVED_TOKEN_TTL_MS: 365 * 86_400_000 }));
+const cli = vi.hoisted(() => ({ claudeLoginIsShared: vi.fn(() => false), loginWithClaudeCli: vi.fn(), createLongLivedTokenWithClaudeCli: vi.fn(), LONG_LIVED_TOKEN_TTL_MS: 365 * 86_400_000 }));
 vi.mock("../providers/anthropic/claude-cli.js", () => cli);
 
 /** Mutable so one test can make the token look rejected. */
@@ -33,7 +33,7 @@ vi.mock("../providers/openai/device-oauth.js", async importOriginal => ({
   loginOpenAIWithDeviceCode: openai.loginOpenAIWithDeviceCode,
 }));
 
-// The attempt itself stays real — only its construction is observed, so the
+// The attempt itself stays real. Only its construction is observed, so the
 // method name that reaches telemetry is the one the flow actually chose.
 const telemetry = vi.hoisted(() => ({ createSetupAttempt: vi.fn() }));
 vi.mock("../telemetry/setup-diagnostics.js", async importOriginal => {
@@ -118,10 +118,10 @@ describe("collectClaudeAccount", () => {
 
 /**
  * A cancelled browser sign-in is one account the operator chose not to add, not
- * a reason to lose the accounts collected before it — the wizard persists only
+ * a reason to lose the accounts collected before it: the wizard persists only
  * after its loop, so a throw here would take the whole run down with it.
  */
-describe("collectClaudeAccount — an expected sign-in failure skips the account", () => {
+describe("collectClaudeAccount: an expected sign-in failure skips the account", () => {
   beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); });
   afterEach(() => { vi.restoreAllMocks(); });
 
@@ -170,7 +170,7 @@ describe("collectClaudeAccount — an expected sign-in failure skips the account
   });
 });
 
-describe("collectClaudeAccount — which methods the picker offers", () => {
+describe("collectClaudeAccount: which methods the picker offers", () => {
   it('offer "login" lists only the two browser methods, sign-in first', async () => {
     prompts.select.mockResolvedValue("cli_login");
     cli.loginWithClaudeCli.mockResolvedValue({ ...TOKENS });
@@ -194,7 +194,7 @@ describe("collectClaudeAccount — which methods the picker offers", () => {
   });
 });
 
-describe("collectClaudeAccount — telemetry method names", () => {
+describe("collectClaudeAccount: telemetry method names", () => {
   const MAPPING: Array<[ClaudeMethod, SetupMethod]> = [
     ["cli_login", "claude_cli_login"],
     ["setup_token", "claude_setup_token"],
@@ -232,6 +232,36 @@ describe("collectClaudeAccount cancellation signal", () => {
     await expect(collectClaudeAccount({ index: 1, signal: new AbortController().signal }))
       .rejects.toMatchObject({ name: "AbortPromptError" });
     expect(cli.loginWithClaudeCli).not.toHaveBeenCalled();
+  });
+});
+
+describe("collectClaudeAccount: what happens to Claude Code's own login", () => {
+  let printed: string[];
+  beforeEach(() => {
+    printed = [];
+    vi.spyOn(console, "log").mockImplementation((...parts) => { printed.push(parts.join(" ")); });
+    cli.loginWithClaudeCli.mockResolvedValue({ ...TOKENS });
+  });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it("says that a separate sign-in left it alone", async () => {
+    cli.claudeLoginIsShared.mockReturnValue(false);
+    await collectClaudeAccount({ index: 1, method: "cli_login", fixedId: "max" });
+    expect(printed.join("\n")).toContain("Claude Code's own login on this machine is unchanged.");
+    expect(printed.join("\n")).not.toContain("claude auth login");
+  });
+
+  it("warns where the sign-in replaces it", async () => {
+    cli.claudeLoginIsShared.mockReturnValue(true);
+    await collectClaudeAccount({ index: 1, method: "cli_login", fixedId: "max" });
+    expect(printed.join("\n")).toContain("now logged in as this account");
+    expect(printed.join("\n")).toContain("claude auth login");
+  });
+
+  it.each(["keychain", "credentials"] as const)("warns that an import from %s shares it", async method => {
+    await collectClaudeAccount({ index: 1, method, fixedId: "max" });
+    expect(printed.join("\n")).toContain("now share this login");
+    expect(printed.join("\n")).toContain("claude auth login");
   });
 });
 

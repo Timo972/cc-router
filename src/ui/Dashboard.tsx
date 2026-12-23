@@ -17,6 +17,7 @@ import {
   type ClaudeRoutingStatus,
   type CodexRoutingStatus,
 } from "../utils/cli-routing.js";
+import { createRemoteSessionReader, type RemoteControlSession } from "../utils/remote-sessions.js";
 import { mergeGrokIntoHealth, loadGrokHealthSnapshotsWithSubscription } from "../providers/xai/overview.js";
 import type { GrokAccountSnapshot } from "../providers/xai/overview.js";
 import { formatAccountInfo, type AccountInfo } from "../providers/account-info.js";
@@ -27,18 +28,19 @@ const POLL_INTERVAL_MS = 2_000;
 const REFRESH_ALL_BANNER_MS = 120_000;
 /** Grok's plan/code-access rarely change; refresh far slower than the 2s poll. */
 const GROK_SUBSCRIPTION_INTERVAL_MS = 60_000;
-/** Most activity rows the dashboard will show — the list shrinks below this
+/** Most activity rows the dashboard will show. The list shrinks below this
  *  (down to MIN_LOG_VISIBLE) when the terminal is too short for the full
  *  frame. Ink can only erase as many lines as the viewport holds, so a frame
- *  taller than the terminal makes every poll re-append it — scrolling the
+ *  taller than the terminal makes every poll re-append it, scrolling the
  *  header and OPERATIONS panel permanently out of view. */
 const LOG_VISIBLE = 20;
 const MIN_LOG_VISIBLE = 3;
 /** The model window may shrink to a single row: it follows its selection, so
- *  one visible row IS the selected row — while a larger minimum rendered
+ *  one visible row IS the selected row, while a larger minimum rendered
  *  rows below the clip that the selection could land on invisibly. */
 const MIN_MODELS_VISIBLE = 1;
 const MODEL_VISIBLE_ROWS = 16;
+const REMOTE_VISIBLE_ROWS = 4;
 const DASHBOARD_VERSION = getCurrentVersion();
 // Distinguishes "this machine's daemon" (restartable from this shell) from a
 // remote router the dashboard is merely pointed at.
@@ -119,7 +121,7 @@ interface AccountStat {
   modelCooldowns?: Array<{ modelFamily: string; untilMs: number }>;
   codexRateLimits?: CodexRateLimitsView;
   credentialsPendingWrite?: boolean;
-  /** No refresh token on disk — the session ends when this token expires. */
+  /** No refresh token on disk: the session ends when this token expires. */
   tokenOnly?: boolean;
   xai?: { tier?: number; subscriptionTier?: string; hasCodeAccess?: boolean };
 }
@@ -245,7 +247,7 @@ type CodexWindow = { utilization: number; resetAt: number; windowMinutes: number
  *
  * Codex sends absent windows as all-zero placeholders rather than omitting the
  * field, so a truthiness check treats "no such window" as a window with no
- * duration — which then renders under a guessed label.
+ * duration, which then renders under a guessed label.
  */
 function hasWindow(window: CodexWindow | undefined): window is CodexWindow {
   return window !== undefined && window.windowMinutes > 0;
@@ -262,7 +264,7 @@ export interface CodexDefaultWindow {
 /**
  * The default (`codex`) bucket's windows, each labelled from its own duration.
  *
- * These used to be read positionally — `primary` as the 5h window, `secondary`
+ * These used to be read positionally: `primary` as the 5h window, `secondary`
  * as the weekly one. Codex reports the weekly window in `primary` and leaves
  * `secondary` empty, so an account at 100% of its weekly quota displayed as
  * "5h 100%" beside a "weekly 0%" bar that was really the empty slot. The reset
@@ -302,7 +304,7 @@ export function getCodexCapacityRows(
     const cooling = bucket.cooldownUntilMs > now;
     const windows: Array<{ label: string; utilization: number; resetAt: number }> = [];
     // A zero-width window is Codex's placeholder for "this bucket has no such
-    // window", not a real one — it arrives as an all-zero object rather than
+    // window", not a real one: it arrives as an all-zero object rather than
     // being omitted. Rendering it duplicated the bucket, and both rows carried
     // the same label because codexWindowLabel(0) falls through to its fallback.
     if (hasWindow(bucket.primary)) {
@@ -314,8 +316,8 @@ export function getCodexCapacityRows(
 
     for (const window of windows) {
       const exhausted = window.utilization >= 1;
-      // While cooling, the countdown that matters is the cooldown's own expiry
-      // — it can come from Retry-After and outlast (or replace) the window
+      // While cooling, the countdown that matters is the cooldown's own expiry:
+      // it can come from Retry-After and outlast (or replace) the window
       // reset, and a row labeled "bucket cooldown" showing the window's reset
       // instant, or no time at all when that reset is unknown, tells the
       // operator the wrong thing about when routing resumes.
@@ -349,7 +351,7 @@ export function getCodexCapacityRows(
  * True when an OpenAI/Codex account is hard-blocked from routing: the
  * account-wide status reports `rate_limited`, or the default bucket
  * (`limitId === "codex"`) has a fully exhausted primary or secondary window.
- * Named model-scoped buckets exhausting on their own does not count — the
+ * Named model-scoped buckets exhausting on their own does not count: the
  * account can still serve other models via those buckets' fallback.
  */
 export function isCodexLimited(codex: CodexRateLimitsView | undefined): boolean {
@@ -373,14 +375,14 @@ export function isClaudeAccount(account: Pick<AccountStat, "provider">): boolean
 }
 
 /** Compact `rst` column: banked usage-limit resets. Grok and unknown or
- *  ineligible Claude status are an em dash. */
+ *  ineligible Claude status are `-`. */
 export function resetCreditsColumnLabel(
   account: Pick<AccountStat, "provider" | "codexRateLimits" | "rateLimits">,
 ): string {
   if (isOpenAIAccount(account)) return String(account.codexRateLimits?.resetCredits?.available ?? 0);
-  if (!isClaudeAccount(account)) return "—";
+  if (!isClaudeAccount(account)) return "-";
   const resets = account.rateLimits?.usage?.limitResets;
-  return resets?.eligible ? String(resets.available) : "—";
+  return resets?.eligible ? String(resets.available) : "-";
 }
 
 // Every window a grant can clear (LimitResetWindow): the operator must see
@@ -397,18 +399,18 @@ const RESET_WINDOW_LABELS: Record<string, string> = {
 export function claudeResetBlocker(account: Pick<AccountStat, "rateLimits">): string | undefined {
   const usage = account.rateLimits?.usage;
   const resets = usage?.limitResets;
-  if (!resets) return "Reset status unknown — reload with R";
+  if (!resets) return "Reset status unknown. Reload with R";
   // A failed poll keeps the last grant data but marks it stale; a new
   // redemption must not be chosen from it.
-  if (usage.fetchStatus !== "fresh") return "Reset status is out of date — reload with R";
+  if (usage.fetchStatus !== "fresh") return "Reset status is out of date. Reload with R";
   if (!resets.eligible) {
     return resets.ineligibleReason === "cli_version"
-      ? "Claude Code version too old for resets — update cc-router"
+      ? "Claude Code version too old for resets. Update cc-router"
       : `Resets unavailable for this account (${resets.ineligibleReason ?? "unknown"})`;
   }
   if (resets.available <= 0) return "No resets available";
   // Never spend a reset whose effect cannot be shown in the confirmation.
-  if (resets.clears.length === 0) return "Reset refill scope unknown — update cc-router";
+  if (resets.clears.length === 0) return "Reset refill scope unknown. Update cc-router";
   if (!resets.usableNow) return resets.requiresLimit ? "Reset only usable at a limit" : "Reset not usable right now";
   return undefined;
 }
@@ -451,6 +453,22 @@ export function orderAccountsForDashboard<T extends Pick<AccountStat, "id" | "pr
     ...usableThenLimited(accounts.filter(isOpenAIAccount)),
     ...usableThenLimited(accounts.filter(isXaiAccount)),
   ];
+}
+
+/**
+ * When the router stops skipping the whole account, in ms: its global
+ * cooldown while one is active (it blocks every model), else undefined.
+ * Requested-model (Claude) and bucket (Codex) cooldowns are left out on
+ * purpose. They can last days (a spent weekly Opus limit) while the account
+ * still serves other models, so they are listed under the selected account
+ * instead of replacing its 5h reset.
+ */
+export function accountCooldownUntilMs(
+  account: Pick<AccountStat, "globalCooldownUntilMs">,
+  now = Date.now(),
+): number | undefined {
+  const until = account.globalCooldownUntilMs;
+  return until !== undefined && until > now ? until : undefined;
 }
 
 /** Compact view hides healthy/inactive model rows; selection shows the full set. */
@@ -536,7 +554,7 @@ export function earliestWeeklyReset(accounts: AccountStat[]): number | undefined
  * First visible row of a scrolling list window that follows its selection.
  *
  * The window stays where it is while the selection moves inside it, and
- * shifts just far enough to contain the selection when it crosses an edge —
+ * shifts just far enough to contain the selection when it crosses an edge:
  * one row per one-row step, but any distance when the selection jumps (it is
  * timestamp-anchored, so a burst of new entries can move it many rows at
  * once). A stale `scrollTop` from a longer list clamps back into range.
@@ -566,11 +584,11 @@ export interface FitList {
   min: number;
   max: number;
   /** MEASURED average lines per rendered row (≥ 1). Every amount the planner
-   *  computes is converted through this — treating a row as one line is
+   *  computes is converted through this. Treating a row as one line is
    *  exactly the assumption that made each list oscillate in turn (tall
    *  accounts, wrapped activity details, wrapped model ids). */
   avgRow: number;
-  /** Grow one row per step instead of filling the slack — for lists whose
+  /** Grow one row per step instead of filling the slack, for lists whose
    *  row heights vary so wildly that even the average misleads. */
   growOne?: boolean;
 }
@@ -590,7 +608,7 @@ export interface FitMemory {
  * updates the reset key cannot enumerate (an account gaining or losing
  * capacity rows, a scrolled window showing different entries). Expiry is the
  * general cure: a stale denial costs at most one clipped grow/shrink pair
- * per TTL — invisible under the frame bound — instead of a list that stays
+ * per TTL (invisible under the frame bound) instead of a list that stays
  * collapsed until an unrelated resize.
  */
 export const FIT_DENIAL_TTL_MS = 2_500;
@@ -598,8 +616,8 @@ export const FIT_DENIAL_TTL_MS = 2_500;
 /**
  * One reallocation step for the height-fitting controller. `excess` is the
  * measured content height minus the viewport budget: positive shrinks lists
- * in array order until covered; negative (slack) grows exactly ONE list —
- * the last eligible in the array — so a single mispredicted growth can be
+ * in array order until covered; negative (slack) grows exactly ONE list
+ * (the last eligible in the array), so a single mispredicted growth can be
  * attributed, denied, and refined rather than compounding.
  *
  * Denial rule: a growth whose commit overflows is remembered with the slack
@@ -633,7 +651,7 @@ export function planViewportFit(
         // Re-denials escalate the TTL (capped at a minute): a hidden row that
         // stays tall would otherwise be probed every TTL forever, while one
         // that changed shape is picked up on the next expiry. The count
-        // continues from ANY prior denial of this list — including a lapsed
+        // continues from ANY prior denial of this list, including a lapsed
         // one, and regardless of the target (the frontier is monotone while
         // active, so a different target means a lapse happened in between).
         const count = (memory.denials[list.key]?.count ?? 0) + 1;
@@ -661,7 +679,7 @@ export function planViewportFit(
   for (const list of lists) {
     // A standing attempt in the fitting branch means last commit's growth
     // fit. That disproves a denial only when the growth reached the denied
-    // target — a smaller growth fitting says nothing about the larger one,
+    // target: a smaller growth fitting says nothing about the larger one,
     // and resetting on it would let the denied target be retried in a loop.
     const attempt = memory.attempts[list.key];
     const denied = memory.denials[list.key];
@@ -675,16 +693,16 @@ export function planViewportFit(
     // The slack alone may not cover this list's growth gate after a
     // lower-priority list absorbed it (e.g. logs grew while an account
     // growth was denied). A higher-priority growth may RECLAIM budget by
-    // shrinking lower-priority lists in the same step — without this, an
+    // shrinking lower-priority lists in the same step. Without this, an
     // expired denial finds no slack left and the list stays collapsed.
     const unitCost = Math.max(1, Math.ceil(list.avgRow));
     const gate = list.growOne ? unitCost + 1 : 2;
     let usable = slack;
     const funding: Array<{ key: string; to: number }> = [];
     if (usable < gate) {
-      if (i === 0) continue; // no lower-priority lists to fund from — the gate stands
+      if (i === 0) continue; // no lower-priority lists to fund from. The gate stands
       // Fund one row's ACTUAL cost, not the gate: the +1 hysteresis margin
-      // applies only to free-slack growth — a funded growth is protected
+      // applies only to free-slack growth: a funded growth is protected
       // from flapping by the denial memory, and demanding the margin here
       // made a growth permanently unfundable when lower-priority lists
       // could yield exactly the row's height and nothing more.
@@ -697,7 +715,7 @@ export function planViewportFit(
         funding.push({ key: funder.key, to: funder.current - drop });
         deficit -= drop * funder.avgRow;
       }
-      if (deficit > 0) continue; // cannot fund this growth — try lower priority
+      if (deficit > 0) continue; // cannot fund this growth: try lower priority
       usable = Math.max(usable, unitCost);
     }
     let target = list.growOne
@@ -705,7 +723,7 @@ export function planViewportFit(
       : Math.min(list.max, list.current + Math.max(1, Math.floor((usable - 1) / list.avgRow)));
     const denied = activeDenial(list.key);
     if (denied && usable < denied.slack) target = Math.min(target, denied.to - 1);
-    if (target <= list.current) continue; // denied or no room — funding is discarded
+    if (target <= list.current) continue; // denied or no room: funding is discarded
     for (const fund of funding) targets[fund.key] = fund.to;
     memory.attempts[list.key] = { to: target, slack: usable };
     targets[list.key] = target;
@@ -721,7 +739,7 @@ export function planViewportFit(
  * re-wraps text and changes the RENDERED height without changing the row
  * count, and the fitting effect only runs on a React commit. Bailing out
  * when rows is unchanged would leave the freshly wrapped, taller frame
- * unmeasured until the next poll — reintroducing the scroll jump this hook
+ * unmeasured until the next poll, reintroducing the scroll jump this hook
  * exists to prevent.
  */
 function useTerminalViewport(): { rows: number; columns: number } {
@@ -747,7 +765,7 @@ function useTerminalViewport(): { rows: number; columns: number } {
 interface HealthData {
   status: "ok" | "degraded";
   /** Version of the code the daemon is running. Absent on daemons built
-   *  before the field existed — which itself proves they are outdated. */
+   *  before the field existed, which itself proves they are outdated. */
   version?: string;
   mode: string;
   target: string;
@@ -800,12 +818,13 @@ interface ProviderOperationalStatus {
   enabled: number;
 }
 
-type Focus = "logs" | "accounts" | "models";
+type Focus = "logs" | "remote" | "accounts" | "models";
 /** A redemption id kept for retry; `maybeSubmitted` once an attempt with it had an unknown outcome. */
 interface PendingReset { requestId: string; maybeSubmitted: boolean }
 interface ResetSession { inFlight: boolean; pendingIds: Map<string, PendingReset> }
 
-type Mode = "view" | "editSession" | "editWeekly" | "confirmDelete" | "confirmReset";
+type Mode = "view" | "editSession" | "editWeekly" | "confirmDelete" | "confirmReset" | "confirmProvider";
+type ProviderId = "anthropic_subscription" | "openai_subscription" | "xai_subscription";
 
 // ─── Dashboard component ──────────────────────────────────────────────────────
 
@@ -824,14 +843,18 @@ export interface DashboardProps {
   onIntent?: (intent: DashboardIntent) => void;
 }
 
+/** Why the last health poll failed. `secretRejected`: the router answered
+ *  but withheld account data, so it is running and refused the token. */
+interface ConnectError { message: string; secretRejected?: boolean }
+
 export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps) {
   const { exit } = useApp();
   const [data, setData] = useState<HealthData | null>(null);
-  const [connectError, setConnectError] = useState<string | null>(null);
+  const [connectError, setConnectError] = useState<ConnectError | null>(null);
   const [lastUpdate, setLastUpdate] = useState<number>(0);
   const [retryCount, setRetryCount] = useState(0);
-  // LiveDashboard unmounts on a health-poll failure. Redemption ownership and
-  // retry IDs must survive that transition, not just a change in focus.
+  // Held above LiveDashboard so redemption ownership and retry IDs never
+  // depend on it staying mounted, not just across a change in focus.
   const resetSession = useRef<ResetSession>({ inFlight: false, pendingIds: new Map() });
 
   const resolvedBase = baseUrl
@@ -847,13 +870,14 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
     [resolvedBase, authToken],
   );
 
-  // Only q to quit when no live data yet (no mode to cancel)
+  // Until the first poll lands, the connecting or error screen is all there
+  // is (no mode to cancel), so q and Esc quit; LiveDashboard has its own keys.
   useInput((input, key) => {
-    if (!data && (input === "q" || key.escape)) exit();
+    if (!data && (input === "q" || key.escape)) { onIntent?.({ kind: "quit" }); exit(); }
   });
 
   // Live Grok plan name / code-access, refreshed on a slow cadence and merged
-  // synchronously into each 2s health poll — so the plan shows without a
+  // synchronously into each 2s health poll, so the plan shows without a
   // /v1/user round-trip every tick. Undefined until the first fetch lands, at
   // which point `mergeGrokIntoHealth` falls back to its access-token tier.
   const grokSnapshotsRef = useRef<GrokAccountSnapshot[] | undefined>(undefined);
@@ -890,16 +914,28 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
         });
         if (cancelled) return;
         if (res.ok) {
-          setData(mergeGrokIntoHealth(await res.json() as HealthData, grokSnapshotsRef.current));
+          const body = await res.json() as { accounts?: unknown } | null;
+          if (cancelled) return;
+          // With a proxySecret set, health answers a wrong or missing secret
+          // with only `{ status }`: the router is up and refused the token.
+          // Used as health data, that body threw, and the catch below then
+          // reported a running router as unreachable.
+          if (!Array.isArray(body?.accounts)) {
+            setConnectError({ message: `${resolvedBase} answered but rejected the secret`, secretRejected: true });
+            setRetryCount(n => n + 1);
+            return;
+          }
+          setData(mergeGrokIntoHealth(body as HealthData, grokSnapshotsRef.current));
           setConnectError(null);
           setLastUpdate(Date.now());
           setRetryCount(0);
         } else {
-          setConnectError(`Proxy returned HTTP ${res.status}`);
+          setConnectError({ message: `Proxy returned HTTP ${res.status}` });
+          setRetryCount(n => n + 1);
         }
       } catch {
         if (cancelled) return;
-        setConnectError(`Cannot connect to ${resolvedBase}`);
+        setConnectError({ message: `Cannot connect to ${resolvedBase}` });
         setRetryCount(n => n + 1);
       }
     };
@@ -915,11 +951,14 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
     await pollRef.current();
   }, [refreshGrokSnapshots]);
 
-  if (connectError) {
-    return <ErrorScreen error={connectError} port={port} retries={retryCount} />;
-  }
-
+  // The error screen is only for a dashboard that never connected. After the
+  // first poll, a failed or slow one keeps LiveDashboard mounted on the last
+  // data with a "disconnected" line: remounting it reset focus, compact view,
+  // the models panel, scroll positions, typed caps and open confirmations.
   if (!data) {
+    if (connectError) {
+      return <ErrorScreen error={connectError} baseUrl={resolvedBase} retries={retryCount} />;
+    }
     return (
       <Box flexDirection="column" marginTop={1}>
         <Text color="yellow">⠋ Connecting to {resolvedBase}...</Text>
@@ -938,19 +977,38 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
       onIntent={onIntent}
       onRefreshAll={refreshLocalViews}
       resetSession={resetSession.current}
+      connectError={connectError}
+      retries={retryCount}
     />
   );
 }
 
 // ─── Error screen ─────────────────────────────────────────────────────────────
 
-function ErrorScreen({ error, port, retries }: { error: string; port: number; retries: number }) {
+function ErrorScreen({ error, baseUrl, retries }: { error: ConnectError; baseUrl: string; retries: number }) {
   return (
     <Box flexDirection="column" marginY={1} marginX={2}>
-      <Text color="red" bold>✗ {error}</Text>
+      <Text color="red" bold>✗ {error.message}</Text>
       <Box marginTop={1} flexDirection="column">
-        <Text color="yellow">Is the proxy running? Start it with:</Text>
-        <Text color="cyan">  cc-router start</Text>
+        {!error.secretRejected ? (
+          <>
+            <Text color="yellow">Is the proxy running? Start it with:</Text>
+            <Text color="cyan">  cc-router start</Text>
+          </>
+        ) : LOCAL_TARGET_RE.test(baseUrl) ? (
+          // The dashboard just read the current secret from config, so the
+          // daemon is the one still holding an old one.
+          <>
+            <Text color="yellow">It only shows account data to a caller with its current secret.</Text>
+            <Text color="yellow">After configure --generate-password or --set-password, restart the daemon:</Text>
+            <Text color="cyan">  cc-router stop --keep-config && cc-router start</Text>
+          </>
+        ) : (
+          <>
+            <Text color="yellow">It only shows account data to a caller with its current secret.</Text>
+            <Text color="yellow">Check client.remoteSecret: run cc-router client connect again with the router's secret.</Text>
+          </>
+        )}
       </Box>
       <Box marginTop={1}>
         <Text color="gray">Retrying every {POLL_INTERVAL_MS / 1000}s</Text>
@@ -964,13 +1022,17 @@ function ErrorScreen({ error, port, retries }: { error: string; port: number; re
 // ─── Live dashboard ───────────────────────────────────────────────────────────
 
 function LiveDashboard({
-  data, port, baseUrl, lastUpdate, api, modelsApi, onIntent, onRefreshAll, resetSession,
+  data, port, baseUrl, lastUpdate, api, modelsApi, onIntent, onRefreshAll, resetSession, connectError = null, retries = 0,
 }: {
   data: HealthData; port: number; baseUrl: string; lastUpdate: number;
   api: AccountsApi; modelsApi: ModelsApi; onIntent?: (intent: DashboardIntent) => void;
   /** Re-read dashboard-side state (Grok snapshots, health) after a server reload. */
   onRefreshAll?: () => Promise<void>;
   resetSession: ResetSession;
+  /** Set while polls fail after the first success: `data` is the last good poll. */
+  connectError?: ConnectError | null;
+  /** Failed polls in a row. */
+  retries?: number;
 }) {
   // Private identity comes only from the authenticated account endpoint, never health.
   const [accountInfo, setAccountInfo] = useState<Record<string, AccountInfo | undefined>>({});
@@ -1007,6 +1069,13 @@ function LiveDashboard({
     const timer = setInterval(refreshCliRouting, POLL_INTERVAL_MS);
     return () => clearInterval(timer);
   }, [refreshCliRouting]);
+  // Read on this computer, also in client mode: the router never sees them.
+  const [readRemoteSessions] = useState(() => createRemoteSessionReader());
+  const [remoteSessions, setRemoteSessions] = useState(readRemoteSessions);
+  useEffect(() => {
+    const timer = setInterval(() => setRemoteSessions(readRemoteSessions()), POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  }, [readRemoteSessions]);
   const { exit } = useApp();
   const orderedAccounts = orderAccountsForDashboard(data.accounts);
   const healthyCount = orderedAccounts.filter(a => a.healthy).length;
@@ -1020,14 +1089,28 @@ function LiveDashboard({
   const [focus, setFocus] = useState<Focus>("logs");
   const [mode, setMode] = useState<Mode>("view");
   const [resetTarget, setResetTarget] = useState<string | null>(null);
+  // The account a delete confirmation or cap edit was opened for. Rows
+  // re-sort under an open prompt (an account reaching its limit moves last),
+  // so `y` / Enter must act on this id, never on whatever row is selected then.
+  const [actionTarget, setActionTarget] = useState<string | null>(null);
+  // The provider-wide disable awaiting y/n, fixed when the prompt opened.
+  const [providerTarget, setProviderTarget] = useState<{ provider: ProviderId; label: string; count: number } | null>(null);
   // The Claude offer as it stood when the confirmation opened: what is shown
   // and what is sent, however polls move the live grant meanwhile.
   const [resetOffer, setResetOffer] = useState<LimitResetsView | null>(null);
   // Compact ("zen") view: hides TOTALS + RECENT ACTIVITY so the account list
-  // gets the whole vertical budget — the fix for a short terminal starving a
+  // gets the whole vertical budget: the fix for a short terminal starving a
   // long fleet (e.g. showing 1 of 11 accounts). Toggled with [z], view-only,
   // never touches the default layout's carefully-tuned fit.
   const [compact, setCompact] = useState(false);
+
+  const [selectedSessionPid, setSelectedSessionPid] = useState<number | null>(null);
+  const selectedSessionIndex = Math.max(0, remoteSessions.findIndex(s => s.pid === selectedSessionPid));
+  const selectedSession = remoteSessions[selectedSessionIndex] ?? null;
+  // The panel disappears with its last session, so the focus must not stay on it.
+  useEffect(() => {
+    if (focus === "remote" && remoteSessions.length === 0) setFocus(compact ? "accounts" : "logs");
+  }, [focus, remoteSessions.length, compact]);
 
   // Selected log by timestamp (existing)
   const [selectedTs, setSelectedTs] = useState<number | null>(null);
@@ -1040,7 +1123,7 @@ function LiveDashboard({
   // LOG_VISIBLE above). Two mechanisms cooperate:
   //
   // 1. A HARD bound applied synchronously from the terminal height on the
-  //    outer box — every commit is clipped at the bottom, so no settling
+  //    outer box: every commit is clipped at the bottom, so no settling
   //    step, resize, or content growth can ever emit an oversized frame.
   //    (One row of slack: a frame of exactly `rows` lines still scrolls by
   //    one when the cursor advances past the last line.)
@@ -1062,7 +1145,7 @@ function LiveDashboard({
   const modelRowsRef = useRef<DOMElement>(null);
   // Growing the accounts window estimates the NEXT (hidden, unmeasurable)
   // row's height from the average of the visible ones. When that account is
-  // much taller than average, the growth overflows and is removed again —
+  // much taller than average, the growth overflows and is removed again,
   // and without memory the same growth is retried every commit, forever
   // (hundreds of repaints per second). A denied growth is remembered with
   // the slack it would actually need (the slack it had plus the overflow it
@@ -1076,12 +1159,18 @@ function LiveDashboard({
     // count, or the newest activity entry (new rows wrap differently).
     // Deliberately NOT part of the key: the window offsets. They derive from
     // the visible counts, so with a selection at the end of a list a
-    // controller-driven grow/shrink shifts them — keying on them wiped the
+    // controller-driven grow/shrink shifts them. Keying on them wiped the
     // pending attempt on the very commit that should have recorded the
     // denial, re-enabling the grow/shrink oscillation. Geometry drift from
     // scrolling (like every other content mutation the key cannot see) is
-    // covered by the denial TTL instead.
-    const fitKey = `${terminalRows}:${terminalColumns}:${orderedAccounts.length}:${modelsStatus?.models.length ?? 0}:${logs[0]?.ts ?? 0}:${compact}`;
+    // covered by the denial TTL instead. The selected account IS part of it
+    // while ACCOUNTS has focus: it lists its capacity rows, so moving the
+    // selection (a keypress, never the controller) changes row heights. The
+    // same goes for the details of the selected Remote Control session.
+    const selectedRowsKey = focus === "accounts" && selectedAccount
+      ? `${selectedAccount.id}+${selectedCapacityRows(selectedAccount).length}`
+      : focus === "remote" ? `remote+${selectedSession?.pid}` : "";
+    const fitKey = `${terminalRows}:${terminalColumns}:${orderedAccounts.length}:${modelsStatus?.models.length ?? 0}:${logs[0]?.ts ?? 0}:${compact}:${remoteSessions.length}:${selectedRowsKey}`;
     if (fitKeyRef.current !== fitKey) {
       fitKeyRef.current = fitKey;
       fitMemoryRef.current = { attempts: {}, denials: {} };
@@ -1103,11 +1192,11 @@ function LiveDashboard({
     // Shrink priority order; growth walks it in reverse, so the models panel
     // (the active surface while open) regrows first and the activity list
     // last. Every list goes through the same measured-average + denial
-    // mechanics — each list got its own oscillation bug while the paths were
+    // mechanics: each list got its own oscillation bug while the paths were
     // separate (tall accounts, wrapped activity details, wrapped model ids).
     const lists: FitList[] = [
       // In compact view the activity list is not rendered, so it must not
-      // compete for rows — dropping it here hands the whole budget to accounts.
+      // compete for rows. Dropping it here hands the whole budget to accounts.
       ...(compact ? [] : [{
         key: "logs", current: logVisible, min: MIN_LOG_VISIBLE, max: LOG_VISIBLE,
         avgRow: shownLogs > 0 ? Math.max(1, logsH / shownLogs) : 1,
@@ -1129,7 +1218,7 @@ function LiveDashboard({
 
   // First visible activity row. The stored position only moves on navigation;
   // the derived value re-clamps every render because the selection is
-  // timestamp-anchored — new entries arriving between keypresses can push the
+  // timestamp-anchored: new entries arriving between keypresses can push the
   // selected row out of the stored window, and it must stay visible anyway.
   const [logScrollTop, setLogScrollTop] = useState(0);
   const logWindowTop = followScrollWindow(logScrollTop, selectedLogIndex, logs.length, logVisible);
@@ -1149,10 +1238,21 @@ function LiveDashboard({
   const selectedAccountInfo = selectedAccount
     ? accountInfo[`${selectedAccount.provider ?? "anthropic_subscription"}:${selectedAccount.id}`]
     : undefined;
+  // Pin the highlighted row by id while ACCOUNTS has focus. Until an arrow
+  // key moves it, the selection is "row 0", and rows re-sort whenever an
+  // account enters or leaves its limit or the fleet changes: unpinned, the
+  // selection could slide to another account between seeing a row and
+  // pressing a key on it.
+  const selectedAccountShownId = selectedAccount?.id ?? null;
+  useEffect(() => {
+    if (focus === "accounts" && selectedAccountShownId !== null && selectedAccountShownId !== selectedAccountId) {
+      setSelectedAccountId(selectedAccountShownId);
+    }
+  }, [focus, selectedAccountShownId, selectedAccountId]);
 
   // Same follow-scroll for the accounts window: when the fitting controller
   // shrinks the list below the fleet size, the selected account must stay on
-  // screen — account actions (caps, toggle, delete confirmation) target the
+  // screen: account actions (caps, toggle, delete confirmation) target the
   // selection, and acting on an invisible account is how a wrong one dies.
   const [accountScrollTop, setAccountScrollTop] = useState(0);
   const accountWindowTop = followScrollWindow(accountScrollTop, selectedAccountIndex, orderedAccounts.length, shownAccounts);
@@ -1170,7 +1270,7 @@ function LiveDashboard({
 
   // Transient banner (error or success, cleared after 4s).
   // The timer handle is stored in a ref so new banners cancel the previous
-  // timeout and component unmount also clears it — otherwise a deferred
+  // timeout and component unmount also clears it. Otherwise a deferred
   // setBanner can fire on an unmounted component after `n` exits Ink.
   const [banner, setBanner] = useState<{ text: string; color: string } | null>(null);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1186,7 +1286,7 @@ function LiveDashboard({
     if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
   }, []);
 
-  // Normalize any thrown value to a displayable string — rejections from
+  // Normalize any thrown value to a displayable string: rejections from
   // fetch/AbortSignal can be DOMException without .message, strings, or
   // even undefined.
   const errMsg = (err: unknown): string => {
@@ -1201,24 +1301,36 @@ function LiveDashboard({
   // drops their sticky bindings on disable. The cap keys below never had a
   // provider check; this one was left behind after the endpoint gained OpenAI
   // support, so the dashboard was refusing an operation the server had.
-  const doToggleEnabled = useCallback(async () => {
-    if (!selectedAccount) return;
-    if (isXaiAccount(selectedAccount)) {
-      showBanner("Grok is read-only here — use grok login / grok logout", "yellow");
+  // Every account action takes the account or id it was started for: the
+  // selection can move between the keypress and the request settling.
+  const doToggleEnabled = useCallback(async (account: AccountStat) => {
+    if (isXaiAccount(account)) {
+      showBanner("Grok is read-only here. Use grok login / grok logout", "yellow");
       return;
     }
-    const newValue = !(selectedAccount.enabled !== false);
+    const id = account.id;
+    const newValue = !(account.enabled !== false);
     try {
-      await api.patch(selectedAccount.id, { enabled: newValue });
-      showBanner(`${selectedAccount.id} → ${newValue ? "enabled" : "disabled"}`, newValue ? "green" : "yellow");
+      await api.patch(id, { enabled: newValue });
+      showBanner(`${id} → ${newValue ? "enabled" : "disabled"}`, newValue ? "green" : "yellow");
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
-  }, [selectedAccount, api, showBanner]);
+  }, [api, showBanner]);
 
-  const doToggleProvider = useCallback(async (
-    provider: "anthropic_subscription" | "openai_subscription" | "xai_subscription",
-  ) => {
+  const doSetProviderEnabled = useCallback(async (provider: ProviderId, label: string, enabled: boolean) => {
+    try {
+      await api.setProviderEnabled(provider, enabled);
+      showBanner(`${label} accounts → ${enabled ? "enabled" : "disabled"}`, enabled ? "green" : "yellow");
+    } catch (err) {
+      showBanner(`Error: ${errMsg(err)}`, "red");
+    }
+  }, [api, showBanner]);
+
+  // a / o / g: enabling a partly disabled provider acts at once; disabling
+  // every account of a provider is one keystroke away from stopping all its
+  // traffic, so it waits for a y/n confirmation first.
+  const doToggleProvider = useCallback((provider: ProviderId) => {
     const providerStatus = provider === "anthropic_subscription"
       ? data.operational?.providers.anthropic
       : provider === "openai_subscription"
@@ -1233,35 +1345,34 @@ function LiveDashboard({
     }
 
     const enabled = providerStatus.enabled < providerStatus.accounts;
-    try {
-      await api.setProviderEnabled(provider, enabled);
-      showBanner(`${label} accounts → ${enabled ? "enabled" : "disabled"}`, enabled ? "green" : "yellow");
-    } catch (err) {
-      showBanner(`Error: ${errMsg(err)}`, "red");
+    if (enabled) {
+      void doSetProviderEnabled(provider, label, true);
+      return;
     }
-  }, [api, data.operational, showBanner]);
+    setProviderTarget({ provider, label, count: providerStatus.accounts });
+    setMode("confirmProvider");
+  }, [data.operational, doSetProviderEnabled, showBanner]);
 
-  const doSetLimit = useCallback(async (field: "sessionLimitPercent" | "weeklyLimitPercent", value: number) => {
-    if (!selectedAccount) return;
+  const doSetLimit = useCallback(async (id: string, field: "sessionLimitPercent" | "weeklyLimitPercent", value: number) => {
     try {
-      await api.patch(selectedAccount.id, { [field]: value });
+      await api.patch(id, { [field]: value });
       const label = field === "sessionLimitPercent" ? "5h cap" : "7d cap";
-      showBanner(`${selectedAccount.id} → ${label} = ${value}%`, "green");
+      showBanner(`${id} → ${label} = ${value}%`, "green");
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
-  }, [selectedAccount, api, showBanner]);
+  }, [api, showBanner]);
 
-  const doDelete = useCallback(async () => {
-    if (!selectedAccount) return;
+  /** `neighbourId`: the row to select once the account is gone. */
+  const doDelete = useCallback(async (id: string, neighbourId: string | null) => {
     try {
-      await api.remove(selectedAccount.id);
-      showBanner(`Removed ${selectedAccount.id}`, "yellow");
-      setSelectedAccountId(null);
+      await api.remove(id);
+      showBanner(`Removed ${id}`, "yellow");
+      setSelectedAccountId(neighbourId);
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
-  }, [selectedAccount, api, showBanner]);
+  }, [api, showBanner]);
 
   const doLoadModels = useCallback(async () => {
     try {
@@ -1307,7 +1418,7 @@ function LiveDashboard({
         result.tokenRefreshFailed > 0 ? `${result.tokenRefreshFailed} token refresh failed` : "",
       ].filter(Boolean);
       showBanner(
-        `Reloaded ${result.accounts} accounts — usage fresh for ${result.usageRefreshed}${problems.length ? `, ${problems.join(", ")}` : ""}`,
+        `Reloaded ${result.accounts} accounts: usage fresh for ${result.usageRefreshed}${problems.length ? `, ${problems.join(", ")}` : ""}`,
         problems.length ? "yellow" : "green",
       );
     } catch (err) {
@@ -1328,7 +1439,7 @@ function LiveDashboard({
     refreshOneInFlightRef.current = true;
     showBanner(`Refreshing ${selectedAccount.id}…`, "cyan", REFRESH_ALL_BANNER_MS);
     try {
-      // Grok has no server-side account record to refresh — its snapshot is
+      // Grok has no server-side account record to refresh: its snapshot is
       // read locally from ~/.grok, so re-read that instead of POSTing.
       if (isXaiAccount(selectedAccount)) {
         await onRefreshAll?.();
@@ -1341,7 +1452,7 @@ function LiveDashboard({
         result.tokenRefreshed === false ? "token refresh failed" : "",
       ].filter(Boolean);
       showBanner(
-        `Refreshed ${result.id} — ${problems.length ? problems.join(", ") : "usage fresh"}`,
+        `Refreshed ${result.id}: ${problems.length ? problems.join(", ") : "usage fresh"}`,
         problems.length ? "yellow" : "green",
       );
     } catch (err) {
@@ -1418,13 +1529,13 @@ function LiveDashboard({
               ? `Reset already used for ${id} · nothing more spent`
               : `Reset already used elsewhere for ${id} · nothing spent now`,
             not_limited: result.replay
-              ? `${id} is not at a limit · an earlier attempt may have used a reset — check rst`
+              ? `${id} is not at a limit · an earlier attempt may have used a reset. Check rst`
               : `${id} is not at a limit · nothing used`,
             cooldown: result.replay
-              ? `Resets are cooling down for ${id} · an earlier attempt may have used a reset — check rst`
+              ? `Resets are cooling down for ${id} · an earlier attempt may have used a reset. Check rst`
               : `Resets are cooling down for ${id} · try later`,
             ineligible: result.replay
-              ? `Reset unavailable for ${id} · an earlier attempt may have used a reset — check rst`
+              ? `Reset unavailable for ${id} · an earlier attempt may have used a reset. Check rst`
               : `Reset unavailable for ${id} · nothing used`,
           })[result.code]
         : ({
@@ -1435,7 +1546,7 @@ function LiveDashboard({
           })[result.code];
       const confirmed = result.code === "reset" || result.code === "already_redeemed"
         || (result.code === "already_used" && result.replay);
-      showBanner(text + (result.usageRefreshed ? "" : " — usage refresh failed; reload with R"),
+      showBanner(text + (result.usageRefreshed ? "" : " (usage refresh failed; reload with R)"),
         result.usageRefreshed && confirmed ? "green" : "yellow");
       // Failure to poll the dashboard must not turn a confirmed spend into an
       // unknown outcome or encourage another redemption.
@@ -1470,18 +1581,22 @@ function LiveDashboard({
       if (key.escape) {
         setMode("view");
         setEditBuffer("");
+        setActionTarget(null);
         return;
       }
       if (key.return) {
         const parsed = parseInt(editBuffer, 10);
-        if (!Number.isNaN(parsed) && parsed >= 0 && parsed <= 100) {
-          const field = mode === "editSession" ? "sessionLimitPercent" as const : "weeklyLimitPercent" as const;
-          void doSetLimit(field, parsed);
-        } else {
+        if (Number.isNaN(parsed) || parsed < 0 || parsed > 100) {
           showBanner("Invalid: enter a number 0–100", "red");
+        } else if (actionTarget === null || !orderedAccounts.some(a => a.id === actionTarget)) {
+          showBanner(`${actionTarget ?? "The account"} is no longer listed; nothing changed`, "yellow");
+        } else {
+          const field = mode === "editSession" ? "sessionLimitPercent" as const : "weeklyLimitPercent" as const;
+          void doSetLimit(actionTarget, field, parsed);
         }
         setMode("view");
         setEditBuffer("");
+        setActionTarget(null);
         return;
       }
       if (key.backspace || key.delete) {
@@ -1500,7 +1615,7 @@ function LiveDashboard({
         // earlier spend may well have moved the next grant.
         const retrying = resetSession.pendingIds.get(resetTarget)?.maybeSubmitted === true;
         if (resetOffer && !retrying && (!resetTargetClaudeResets || !sameResetOffer(resetOffer, resetTargetClaudeResets))) {
-          showBanner("Reset offer changed while you were confirming — press Ctrl+R to review it; nothing sent", "yellow");
+          showBanner("Reset offer changed while you were confirming. Press Ctrl+R to review it; nothing sent", "yellow");
         } else {
           void doResetUsage(resetTarget, resetOffer ?? undefined);
         }
@@ -1513,13 +1628,30 @@ function LiveDashboard({
 
     // ── Confirm delete (y/n) ────────────────────────────────────────────
     if (mode === "confirmDelete") {
+      setMode("view");
+      setActionTarget(null);
       if (input === "y" || input === "Y") {
-        void doDelete();
-        setMode("view");
+        const index = actionTarget === null ? -1 : orderedAccounts.findIndex(a => a.id === actionTarget);
+        if (actionTarget === null || index < 0) {
+          showBanner(`${actionTarget ?? "The account"} is no longer listed; nothing deleted`, "yellow");
+          return;
+        }
+        const neighbour = orderedAccounts[index + 1] ?? orderedAccounts[index - 1];
+        void doDelete(actionTarget, neighbour?.id ?? null);
       } else {
-        setMode("view");
         showBanner("Delete cancelled", "gray");
       }
+      return;
+    }
+
+    if (mode === "confirmProvider") {
+      if ((input === "y" || input === "Y") && providerTarget) {
+        void doSetProviderEnabled(providerTarget.provider, providerTarget.label, false);
+      } else {
+        showBanner("Cancelled, nothing disabled", "gray");
+      }
+      setProviderTarget(null);
+      setMode("view");
       return;
     }
 
@@ -1528,7 +1660,7 @@ function LiveDashboard({
     // The outer dashboardLoop reads `pendingIntent` after waitUntilExit().
     if (input === "q") { onIntent?.({ kind: "quit" }); exit(); return; }
     if (key.escape) {
-      if (focus === "accounts" || focus === "models") { setFocus("logs"); return; }
+      if (focus !== "logs") { setFocus("logs"); return; }
       onIntent?.({ kind: "quit" }); exit();
       return;
     }
@@ -1562,9 +1694,14 @@ function LiveDashboard({
     }
 
     if (key.tab) {
-      // Compact view hides the activity list, so skip "logs" in the cycle.
-      if (compact) { setFocus(f => f === "models" ? "accounts" : "models"); return; }
-      setFocus(f => f === "logs" ? "accounts" : f === "accounts" ? "models" : "logs");
+      // From top to bottom, skipping what is not on screen: compact view hides
+      // the activity list, and REMOTE CONTROL needs a session.
+      const cycle: Focus[] = [
+        ...(compact ? [] : ["logs" as const]),
+        ...(remoteSessions.length > 0 ? ["remote" as const] : []),
+        "accounts", "models",
+      ];
+      setFocus(f => cycle[(cycle.indexOf(f) + 1) % cycle.length]!);
       return;
     }
 
@@ -1582,6 +1719,12 @@ function LiveDashboard({
       }
     }
 
+    if (focus === "remote" && (key.upArrow || key.downArrow)) {
+      const next = remoteSessions[selectedSessionIndex + (key.upArrow ? -1 : 1)];
+      if (next) setSelectedSessionPid(next.pid);
+      return;
+    }
+
     if (focus === "accounts") {
       if (key.upArrow) {
         const next = Math.max(0, selectedAccountIndex - 1);
@@ -1595,23 +1738,25 @@ function LiveDashboard({
       }
 
       // Account actions (only when focus = accounts)
-      if (input === "e") { void doToggleEnabled(); return; }
-      if (input === "a") { void doToggleProvider("anthropic_subscription"); return; }
-      if (input === "o") { void doToggleProvider("openai_subscription"); return; }
-      if (input === "g") { void doToggleProvider("xai_subscription"); return; }
+      if (input === "e") { if (selectedAccount) void doToggleEnabled(selectedAccount); return; }
+      if (input === "a") { doToggleProvider("anthropic_subscription"); return; }
+      if (input === "o") { doToggleProvider("openai_subscription"); return; }
+      if (input === "g") { doToggleProvider("xai_subscription"); return; }
       if (input === "w") {
-        if (selectedAccount && isXaiAccount(selectedAccount)) {
+        if (!selectedAccount) return;
+        if (isXaiAccount(selectedAccount)) {
           showBanner("Grok has no 7d cap in cc-router", "yellow");
           return;
         }
-        setMode("editWeekly"); setEditBuffer(""); return;
+        setActionTarget(selectedAccount.id); setMode("editWeekly"); setEditBuffer(""); return;
       }
       if (input === "s") {
-        if (selectedAccount && isXaiAccount(selectedAccount)) {
+        if (!selectedAccount) return;
+        if (isXaiAccount(selectedAccount)) {
           showBanner("Grok has no 5h cap in cc-router", "yellow");
           return;
         }
-        setMode("editSession"); setEditBuffer(""); return;
+        setActionTarget(selectedAccount.id); setMode("editSession"); setEditBuffer(""); return;
       }
       // Also provider-agnostic: `DELETE /cc-router/accounts/:id` removes an
       // OpenAI account through `deleteOpenAIAccountTransaction`, which is the
@@ -1619,18 +1764,19 @@ function LiveDashboard({
       // the CLI for something the dashboard can do was left over from before
       // that existed.
       if (input === "d") {
-        if (selectedAccount && isXaiAccount(selectedAccount)) {
-          showBanner("Grok accounts live in ~/.grok — run grok logout", "yellow");
+        if (!selectedAccount) return;
+        if (isXaiAccount(selectedAccount)) {
+          showBanner("Grok accounts live in ~/.grok. Run grok logout", "yellow");
           return;
         }
-        setMode("confirmDelete"); return;
+        setActionTarget(selectedAccount.id); setMode("confirmDelete"); return;
       }
       // l = re-authenticate the selection. Like `n`, the sign-in flow runs in
       // the outer loop after Ink unmounts, so without a handler this is a no-op.
       if (input === "l") {
         if (!selectedAccount) return;
         if (isXaiAccount(selectedAccount)) {
-          showBanner("Grok credentials live in ~/.grok — run grok login, then cc-router accounts add grok", "yellow");
+          showBanner("Grok credentials live in ~/.grok. Run grok login, then cc-router accounts add grok", "yellow");
           return;
         }
         if (!onIntent) return;
@@ -1660,7 +1806,7 @@ function LiveDashboard({
       if (input === "o") { void doSetSelectedModel("openai"); return; }
     }
 
-    // CLI routing toggles — [c] is model-default only while MODELS is focused.
+    // CLI routing toggles: [c] is model-default only while MODELS is focused.
     if (input === "c" && focus !== "models") { doToggleCli("claude"); return; }
     if (input === "x") { doToggleCli("codex"); return; }
 
@@ -1669,18 +1815,18 @@ function LiveDashboard({
       return;
     }
 
-    // z = compact view — hide TOTALS + RECENT ACTIVITY so the account list
+    // z = compact view: hide TOTALS + RECENT ACTIVITY so the account list
     // gets the freed rows. On small terminals this is the difference between
     // "showing 1–1" and the full fleet. Move focus off the (now hidden) logs.
     if (input === "z") {
       const next = !compact;
       setCompact(next);
       if (next && focus === "logs") setFocus("accounts");
-      showBanner(next ? "Compact on — activity & totals hidden" : "Compact off", "cyan");
+      showBanner(next ? "Compact on: activity & totals hidden" : "Compact off", "cyan");
       return;
     }
 
-    // n = add account — works regardless of focus.
+    // n = add account (works regardless of focus).
     // Requires an onIntent handler because the outer loop runs the OAuth
     // flow after Ink unmounts; if none is wired, this key is a no-op.
     if (input === "n") {
@@ -1720,22 +1866,22 @@ function LiveDashboard({
       {/* ── Inline prompt (edit / confirm) ──
           Directly under the header bar, above EVERYTHING else: these prompts
           arm keyboard input (`y` deletes), and any placement further down
-          can end up below the viewport clip in a short pane — an armed,
+          can end up below the viewport clip in a short pane: an armed,
           invisible destructive confirmation. Here they are visible in any
           pane of three rows or more. */}
-      {mode === "editWeekly" && selectedAccount && (
+      {mode === "editWeekly" && actionTarget && (
         <Box paddingLeft={2}>
           <Text color="cyan">Set 7d cap for </Text>
-          <Text color="white" bold>{selectedAccount.id}</Text>
+          <Text color="white" bold>{actionTarget}</Text>
           <Text color="cyan"> (0–100%): </Text>
           <Text color="white" bold>{editBuffer}</Text>
           <Text color="gray">█  [Enter] save  [Esc] cancel</Text>
         </Box>
       )}
-      {mode === "editSession" && selectedAccount && (
+      {mode === "editSession" && actionTarget && (
         <Box paddingLeft={2}>
           <Text color="cyan">Set 5h cap for </Text>
-          <Text color="white" bold>{selectedAccount.id}</Text>
+          <Text color="white" bold>{actionTarget}</Text>
           <Text color="cyan"> (0–100%): </Text>
           <Text color="white" bold>{editBuffer}</Text>
           <Text color="gray">█  [Enter] save  [Esc] cancel</Text>
@@ -1748,14 +1894,29 @@ function LiveDashboard({
             : `Redeem 1 reset for "${resetTarget}"?  [y] yes  [n/Esc] cancel`}</Text>
         </Box>
       )}
-      {mode === "confirmDelete" && selectedAccount && (
+      {mode === "confirmDelete" && actionTarget && (
         <Box paddingLeft={2}>
-          <Text color="red" bold>Delete "{selectedAccount.id}"?  [y] yes  [n/Esc] cancel</Text>
+          <Text color="red" bold>Delete "{actionTarget}"?  [y] yes  [n/Esc] cancel</Text>
+        </Box>
+      )}
+      {mode === "confirmProvider" && providerTarget && (
+        <Box paddingLeft={2}>
+          <Text color="red" bold>{`Disable all ${providerTarget.count} ${providerTarget.label} accounts?  [y] yes  [n/Esc] cancel`}</Text>
         </Box>
       )}
 
+      {/* The live view outlives a failed poll; this line says that what is
+          shown is the last good data, and why the next poll may fail too. */}
+      {connectError && (
+        <Text color="red" wrap="truncate-end">
+          {` ✗ disconnected, retrying (${retries}): ${connectError.message}`}
+          {connectError.secretRejected ? " · if the password changed, quit and reopen cc-router status" : ""}
+          {` · data from ${Math.max(0, Math.round((Date.now() - lastUpdate) / 1000))}s ago`}
+        </Text>
+      )}
+
       {/* A daemon left running by a service manager can be a different build
-          than the CLI rendering this dashboard — launchd keeps the old
+          than the CLI rendering this dashboard: launchd keeps the old
           versioned install path alive across package upgrades. Every log row
           and account view below comes from THAT build, so any "still broken"
           reading of this screen is wrong until the daemon is restarted.
@@ -1773,13 +1934,13 @@ function LiveDashboard({
           </Text>
           {LOCAL_TARGET_RE.test(baseUrl) ? (
             <>
-              <Text color="gray">  —  restart: </Text>
+              <Text color="gray">  |  restart: </Text>
               <Text color="cyan">cc-router stop --keep-config && cc-router start</Text>
             </>
           ) : (
             // A remote router can only be restarted where it runs; printing a
             // local restart command here would never clear the banner.
-            <Text color="gray">  —  update and restart the daemon on {baseUrl}</Text>
+            <Text color="gray">  |  update and restart the daemon on {baseUrl}</Text>
           )}
         </Box>
       )}
@@ -1789,6 +1950,18 @@ function LiveDashboard({
       {data.operational && (
         <>
           <OperationsPanel operational={data.operational} baseUrl={baseUrl} focus={focus} cliRouting={cliRouting} />
+          <Box marginTop={1} />
+        </>
+      )}
+
+      {remoteSessions.length > 0 && (
+        <>
+          <RemoteControlPanel
+            sessions={remoteSessions}
+            selectedIndex={selectedSessionIndex}
+            focused={focus === "remote"}
+            narrow={terminalColumns > 0 && terminalColumns < NARROW_COLUMNS}
+          />
           <Box marginTop={1} />
         </>
       )}
@@ -1831,6 +2004,7 @@ function LiveDashboard({
             windowTop={accountWindowTop}
             selectedIndex={selectedAccountIndex}
             focused={focus === "accounts"}
+            narrow={terminalColumns > 0 && terminalColumns < NARROW_COLUMNS}
           />
         </Box>
         {focus === "accounts" && selectedAccount && (
@@ -1907,18 +2081,38 @@ function LiveDashboard({
       )}
 
       <Box marginTop={1}>
-        <Text color="gray">
-          {focus === "accounts"
-            ? " [Tab]  [e] toggle  [a]/[o]/[g] provider  [n] add  [l] re-auth  [d] delete  [w] 7d  [s] 5h  [Ctrl+R] reset  [R] reload  [z] compact  [q]"
-            : focus === "models"
-              ? " [Tab]  [m/r] refresh  [c]/[o] default  [R] reload all  [Esc] logs  [z] compact  [q]"
-              : " [Tab]  [m] models  [R] reload  [z] compact  [q] quit"}
-        </Text>
+        <Text color="gray">{footerHint(focus, terminalColumns)}</Text>
       </Box>
 
     </Box>
     </Box>
   );
+}
+
+/** Key hints per focus. The full line where it fits; otherwise a short one
+ *  that still fits 80 columns, rather than a hint wrapped over two lines. */
+const FOOTER_HINTS: Record<Focus, { full: string; short: string }> = {
+  remote: {
+    full: " [Tab]  [↑/↓] session  [Esc] logs  [R] reload  [z] compact  [q] quit",
+    short: " [Tab] [↑/↓] session [Esc] logs [R] [z] [q]",
+  },
+  accounts: {
+    full: " [Tab]  [e] toggle  [a]/[o]/[g] provider  [n] add  [l] re-auth  [d] delete  [w] 7d  [s] 5h  [Ctrl+R] reset  [R] reload  [z] compact  [q]",
+    short: " [Tab] [e]/[a/o/g] on/off [n] add [l] auth [d] del [w/s] cap [^R] [R] [z] [q]",
+  },
+  models: {
+    full: " [Tab]  [m/r] refresh  [c]/[o] default  [R] reload all  [Esc] logs  [z] compact  [q]",
+    short: " [Tab] [m/r] refresh [c]/[o] default [R] all [Esc] logs [z] [q]",
+  },
+  logs: {
+    full: " [Tab]  [m] models  [R] reload  [z] compact  [q] quit",
+    short: " [Tab]  [m] models  [R] reload  [z] compact  [q] quit",
+  },
+};
+
+export function footerHint(focus: Focus, columns: number): string {
+  const hints = FOOTER_HINTS[focus];
+  return columns > 0 && columns <= hints.full.length ? hints.short : hints.full;
 }
 
 function OperationsPanel({ operational, baseUrl, focus, cliRouting }: {
@@ -1961,6 +2155,96 @@ function OperationsPanel({ operational, baseUrl, focus, cliRouting }: {
   );
 }
 
+/** Sessions that bypass the router, one per row, and the details of the selected one. */
+function RemoteControlPanel({ sessions, selectedIndex, focused, narrow }: {
+  sessions: RemoteControlSession[];
+  selectedIndex: number;
+  focused: boolean;
+  narrow: boolean;
+}) {
+  const top = followScrollWindow(0, selectedIndex, sessions.length, REMOTE_VISIBLE_ROWS);
+  const visible = sessions.slice(top, top + REMOTE_VISIBLE_ROWS);
+  const rows = visible.map(session => ({
+    session,
+    label: session.name ?? session.folder ?? `PID ${session.pid}`,
+    // Without a name the folder is the label already.
+    folder: session.name ? session.folder ?? "" : "",
+    status: session.status ?? "-",
+    message: describeLastMessage(session.lastMessage),
+  }));
+  const width = (values: string[], max: number) => Math.min(max, Math.max(...values.map(value => [...value].length)));
+  const labelWidth = width(rows.map(row => row.label), narrow ? 16 : 28);
+  const folderWidth = width(rows.map(row => row.folder), narrow ? 12 : 24);
+  const statusWidth = width(rows.map(row => row.status), 10);
+  const messageWidth = width(rows.map(row => row.message), 28);
+
+  return (
+    <Box flexDirection="column">
+      <Text bold>
+        {" REMOTE CONTROL  "}
+        <Text color="green">{sessions.length} connected</Text>
+        {visible.length < sessions.length && (
+          <Text color="gray">{`  ·  showing ${top + 1}–${top + visible.length}`}</Text>
+        )}
+      </Text>
+      {rows.map(({ session, label, folder, status, message }, i) => {
+        const selected = focused && top + i === selectedIndex;
+        const fg = (color: string | undefined) => selected ? "black" : color;
+        return (
+          <Text key={session.pid} wrap="truncate-end" backgroundColor={selected ? "white" : undefined} color={fg(undefined)}>
+            {selected ? "▶ " : "  "}
+            <Text color={fg("green")}>● </Text>
+            {fitColumn(label, labelWidth)}
+            {folderWidth > 0 && <Text color={fg("gray")}>{`  ${fitColumn(folder, folderWidth)}`}</Text>}
+            <Text color={fg(status === "busy" ? "cyan" : "gray")}>{`  ${fitColumn(status, statusWidth)}`}</Text>
+            <Text color={fg(session.lastMessage ? "magenta" : "gray")}>{`  ${fitColumn(message, messageWidth)}`}</Text>
+            {session.startedAt !== undefined && (
+              <Text color={fg("gray")}>{`  up ${formatUptime(secondsSince(session.startedAt))}`}</Text>
+            )}
+          </Text>
+        );
+      })}
+      {focused && sessions[selectedIndex] && <SessionDetailPanel session={sessions[selectedIndex]} />}
+    </Box>
+  );
+}
+
+function SessionDetailPanel({ session }: { session: RemoteControlSession }) {
+  const { lastMessage, account, model, contextTokens, permissionMode, cwd, branch, url } = session;
+  const join = (...parts: (string | undefined | false)[]) => parts.filter(Boolean).join(" · ");
+  const details: [label: string, value: string, color?: string][] = [
+    ["Last message", lastMessage
+      ? `${formatMoment(lastMessage.at)}${lastMessage.from ? ` from ${lastMessage.from}` : ""}`
+      : "none yet", lastMessage ? "magenta" : "gray"],
+    ["Account", account ?? ""],
+    ["Model", join(model, contextTokens !== undefined && `${fmtTok(contextTokens)} context`)],
+    ["Permissions", permissionMode ?? ""],
+    ["Folder", join(cwd, branch && `branch ${branch}`)],
+    ["Open", url ?? "", "cyan"],
+  ];
+  return (
+    <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1}>
+      <Text bold color="cyan"> SESSION DETAILS </Text>
+      {details.filter(([, value]) => value !== "").map(([label, value, color]) => (
+        <Box key={label}>
+          <Box width={14} flexShrink={0}><Text color="gray">{label}</Text></Box>
+          <Text color={color}>{value}</Text>
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
+function describeLastMessage(message: RemoteControlSession["lastMessage"]): string {
+  if (!message) return "no message yet";
+  const minutes = Math.floor(secondsSince(message.at) / 60);
+  const age = minutes < 1 ? "just now"
+    : minutes < 60 ? `${minutes}m ago`
+    : minutes < 24 * 60 ? `${Math.floor(minutes / 60)}h ago`
+    : `${Math.floor(minutes / (24 * 60))}d ago`;
+  return `${message.from ?? "message"} ${age}`;
+}
+
 function ModelsPanel({
   status,
   selectedIndex,
@@ -1971,7 +2255,7 @@ function ModelsPanel({
   status: ModelsStatus | null;
   selectedIndex: number;
   focused: boolean;
-  /** Height-aware row budget from the fitting controller — the fixed
+  /** Height-aware row budget from the fitting controller. The fixed
    *  MODEL_VISIBLE_ROWS window could extend below the viewport clip while
    *  [c]/[o] still applied the invisible selection. */
   visibleRows?: number;
@@ -2089,12 +2373,15 @@ function AccountGroups({
   windowTop,
   selectedIndex,
   focused,
+  narrow = false,
 }: {
   visible: AccountStat[];
   fleet: AccountStat[];
   windowTop: number;
   selectedIndex: number;
   focused: boolean;
+  /** Terminal narrower than NARROW_COLUMNS. */
+  narrow?: boolean;
 }) {
   const claudeVisible = visible.filter(isClaudeAccount);
   const chatgptVisible = visible.filter(isOpenAIAccount);
@@ -2113,10 +2400,11 @@ function AccountGroups({
         key={account.id}
         account={account}
         selected={focused && windowTop + offsetInVisible + i === selectedIndex}
+        narrow={narrow}
       />
     ));
 
-  // Render a group whenever its provider has ANY account — even when the scroll
+  // Render a group whenever its provider has ANY account, even when the scroll
   // window currently shows none of its rows. A fully-clipped group still emits
   // its header + count so a tail provider (e.g. a single Grok account behind
   // many Claude/ChatGPT ones on a short terminal) never vanishes without a
@@ -2141,7 +2429,7 @@ function AccountGroups({
       {groups.map((group, index) => (
         <Box key={group.key} flexDirection="column" marginTop={index === 0 ? 0 : 1}>
           <GroupHeader label={group.key} accounts={group.fleet} />
-          {group.visible.length > 0 && <ColumnLegend />}
+          {group.visible.length > 0 && <ColumnLegend narrow={narrow} />}
           {renderRows(group.visible, group.offset)}
         </Box>
       ))}
@@ -2152,9 +2440,11 @@ function AccountGroups({
 function GroupHeader({ label, accounts }: { label: string; accounts: AccountStat[] }) {
   const healthy = accounts.filter(account => account.healthy).length;
   const weeklyFull = accounts.filter(isWeeklyLimited);
+  // When the first of them gets its weekly allowance back.
+  const nextWeeklyReset = earliestWeeklyReset(weeklyFull);
   const color = healthy === accounts.length && weeklyFull.length === 0 ? "green" : "yellow";
   const fableHint = label === "CLAUDE" ? exhaustedModelHint(accounts) : undefined;
-  // Grok has no usage windows, so surface its plan ("GrokPro") in the header —
+  // Grok has no usage windows, so surface its plan ("GrokPro") in the header:
   // this is the one signal a clipped-out Grok row would otherwise hide.
   const grokPlan = label === "GROK" && accounts[0] ? grokQuotaNote(accounts[0]) : undefined;
 
@@ -2162,15 +2452,22 @@ function GroupHeader({ label, accounts }: { label: string; accounts: AccountStat
     <Box>
       <Text bold color="gray"> {label}  </Text>
       <Text color={color}>{healthy}/{accounts.length} ok</Text>
-      {weeklyFull.length > 0 && <Text color="red">{`  ·  ${weeklyFull.length} 7d full`}</Text>}
+      {weeklyFull.length > 0 && (
+        <Text color="red">{`  ·  ${weeklyFull.length} 7d full${nextWeeklyReset ? ` · next ↻${formatResetIn(nextWeeklyReset)}` : ""}`}</Text>
+      )}
       {fableHint && <Text color="red">{`  ·  ${fableHint}`}</Text>}
       {grokPlan && <Text color="gray">{`  ·  ${grokPlan}`}</Text>}
     </Box>
   );
 }
 
+/** Below this width the account table (95 columns) drops its s·n, ↻7d and
+ *  rst columns and shortens the name column, so each row stays one line. */
+const NARROW_COLUMNS = 96;
+
 const COL = {
   name: 22,
+  nameNarrow: 18,
   req: 5,
   sess: 6,
   pct: 4,
@@ -2179,10 +2476,12 @@ const COL = {
   rst: 5,
 } as const;
 
-function ColumnLegend() {
+function ColumnLegend({ narrow = false }: { narrow?: boolean }) {
   return (
-    <Text color="gray">
-      {`  ${"".padEnd(COL.name)} ${"req".padStart(COL.req)}${"s·n".padStart(COL.sess)}  ${"5h".padStart(COL.pct)} ${"7d".padStart(COL.pct)}  ${"note".padEnd(COL.note)} ${"↻5h".padEnd(COL.reset)} ${"↻7d".padEnd(COL.reset)} ${"rst".padStart(COL.rst)}`}
+    <Text color="gray" wrap="truncate-end">
+      {narrow
+        ? `  ${"".padEnd(COL.nameNarrow)} ${"req".padStart(COL.req)}  ${"5h".padStart(COL.pct)} ${"7d".padStart(COL.pct)}  ${"note".padEnd(COL.note)} ${"↻5h".padEnd(COL.reset)}`
+        : `  ${"".padEnd(COL.name)} ${"req".padStart(COL.req)}${"s·n".padStart(COL.sess)}  ${"5h".padStart(COL.pct)} ${"7d".padStart(COL.pct)}  ${"note".padEnd(COL.note)} ${"↻5h".padEnd(COL.reset)} ${"↻7d".padEnd(COL.reset)} ${"rst".padStart(COL.rst)}`}
     </Text>
   );
 }
@@ -2198,9 +2497,16 @@ function exhaustedModelHint(accounts: AccountStat[]): string | undefined {
   return hits[0];
 }
 
+/** The model/bucket allowance and cooldown rows listed under a selected account. */
+function selectedCapacityRows(account: AccountStat): AccountCapacityRow[] {
+  return visibleCapacityRows(isOpenAIAccount(account)
+    ? getCodexCapacityRows(account.codexRateLimits, account.globalCooldownUntilMs)
+    : getAccountCapacityRows(account), true);
+}
+
 // ─── Account row (one aligned line, no bars) ─────────────────────────────────
 
-function AccountRow({ account: a, selected }: { account: AccountStat; selected: boolean }) {
+function AccountRow({ account: a, selected, narrow = false }: { account: AccountStat; selected: boolean; narrow?: boolean }) {
   const rl = a.rateLimits ?? EMPTY_RL;
   const usage = rl.usage;
   const globalCapacity = getGlobalCapacityView(rl);
@@ -2234,9 +2540,16 @@ function AccountRow({ account: a, selected }: { account: AccountStat; selected: 
     ? weeklyWindow
     : hasClaudeQuota ? globalCapacity.sevenDay : undefined;
   const creditsLabel = resetCreditsColumnLabel(a);
+  // The router skips an account in a global cooldown for every model: the dot
+  // turns yellow and the ↻5h cell counts down to when routing resumes. A model
+  // or bucket cooldown only shows in the selected account's rows below.
+  const cooldownUntilMs = accountCooldownUntilMs(a);
+  const cooling = cooldownUntilMs !== undefined;
+  // The selected row lists its dynamic model/bucket allowances and cooldowns.
+  const capacityRows = selected ? selectedCapacityRows(a) : [];
 
-  const dot = isDisabled ? "⊘" : isLimited ? "⊘" : a.busy ? "◌" : a.healthy ? "●" : "●";
-  const dotColor = isDisabled ? "gray" : isLimited ? "red" : a.busy ? "yellow" : a.healthy ? "green" : "red";
+  const dot = isDisabled ? "⊘" : isLimited ? "⊘" : a.busy || cooling ? "◌" : a.healthy ? "●" : "●";
+  const dotColor = isDisabled ? "gray" : isLimited ? "red" : a.busy || cooling ? "yellow" : a.healthy ? "green" : "red";
   const sessions = a.activeSessions ?? 0;
   const inflight = a.inFlightRequests ?? 0;
   const load = sessions <= 0 && inflight <= 0
@@ -2244,48 +2557,70 @@ function AccountRow({ account: a, selected }: { account: AccountStat; selected: 
     : inflight > 0
       ? `${sessions}·${inflight}`
       : String(sessions);
+  const nameWidth = narrow ? COL.nameNarrow : COL.name;
 
+  // One Text for the whole row, cut at the terminal edge: as separate cells,
+  // Ink wrapped each one on its own once the row was wider than the terminal,
+  // doubling the row and breaking the columns.
   return (
-    <Box>
-      <Text color={selected ? "cyan" : undefined}>{selected ? "▶" : " "}</Text>
-      <Text color={dotColor}>{dot}</Text>
-      <Text color={selected ? "white" : isDisabled ? "gray" : undefined} dimColor={isDisabled}>
-        {` ${a.id.slice(0, COL.name).padEnd(COL.name)}`}
+    <Box flexDirection="column">
+      <Text wrap="truncate-end">
+        <Text color={selected ? "cyan" : undefined}>{selected ? "▶" : " "}</Text>
+        <Text color={dotColor}>{dot}</Text>
+        <Text color={selected ? "white" : isDisabled ? "gray" : undefined} dimColor={isDisabled}>
+          {` ${a.id.slice(0, nameWidth).padEnd(nameWidth)}`}
+        </Text>
+        <Text color="white">{String(a.requestCount).padStart(COL.req)}</Text>
+        {!narrow && <Text color="gray">{load.padStart(COL.sess)}</Text>}
+        <Text>  </Text>
+        <QuotaCell util={fiveHour?.utilization} />
+        <Text> </Text>
+        <QuotaCell util={sevenDay?.utilization} />
+        <Text color={extraOff || gapNote ? "yellow" : modelNote?.color ?? "gray"}>
+          {`  ${note.padEnd(COL.note)}`}
+        </Text>
+        <Text> </Text>
+        {cooldownUntilMs !== undefined
+          ? <ResetCell resetTs={Math.floor(cooldownUntilMs / 1000)} color="yellow" />
+          : <ResetCell resetTs={fiveHour?.resetAt} />}
+        {!narrow && (
+          <>
+            <Text> </Text>
+            <ResetCell resetTs={sevenDay?.resetAt} />
+            <Text> </Text>
+            <Text color="gray">{creditsLabel.padStart(COL.rst)}</Text>
+          </>
+        )}
+        {a.credentialsPendingWrite && <Text color="yellow">  unsaved</Text>}
       </Text>
-      <Text color="white">{String(a.requestCount).padStart(COL.req)}</Text>
-      <Text color="gray">{load.padStart(COL.sess)}</Text>
-      <Text>  </Text>
-      <QuotaCell util={fiveHour?.utilization} />
-      <Text> </Text>
-      <QuotaCell util={sevenDay?.utilization} />
-      <Text color={extraOff || gapNote ? "yellow" : modelNote?.color ?? "gray"}>
-        {`  ${note.padEnd(COL.note)}`}
-      </Text>
-      <Text> </Text>
-      <ResetCell resetTs={fiveHour?.resetAt} />
-      <Text> </Text>
-      <ResetCell resetTs={sevenDay?.resetAt} />
-      <Text> </Text>
-      <Text color="gray">{creditsLabel.padStart(COL.rst)}</Text>
-      {a.credentialsPendingWrite && <Text color="yellow">  unsaved</Text>}
+      {capacityRows.map((row, index) => (
+        <Box key={`${row.label}-${index}`} paddingLeft={4}>
+          <Text wrap="truncate-end">
+            <Text color={row.color}>{` ${row.label}`}</Text>
+            <Text color="gray">{` · ${row.state}`}</Text>
+            {row.utilization !== undefined && <Text color={row.color}>{` ${Math.round(row.utilization * 100)}%`}</Text>}
+            {row.resetAt !== undefined && row.resetAt > 0 && <Text color="gray">{` ↻${formatResetIn(row.resetAt)}`}</Text>}
+          </Text>
+        </Box>
+      ))}
     </Box>
   );
 }
 
 function QuotaCell({ util }: { util?: number }) {
   if (util === undefined) {
-    return <Text color="gray">{"—".padStart(COL.pct)}</Text>;
+    return <Text color="gray">{"-".padStart(COL.pct)}</Text>;
   }
   const pct = Math.round(util * 100);
   const color = pct >= 90 ? "red" : pct >= 70 ? "yellow" : "green";
   return <Text color={color}>{`${pct}%`.padStart(COL.pct)}</Text>;
 }
 
-function ResetCell({ resetTs }: { resetTs?: number }) {
+function ResetCell({ resetTs, color = "gray" }: { resetTs?: number; color?: "gray" | "yellow" }) {
   if (!resetTs || resetTs <= 0) {
-    return <Text color="gray">{"—".padEnd(COL.reset)}</Text>;
+    return <Text color="gray">{"-".padEnd(COL.reset)}</Text>;
   }
-  return <Text color="gray">{`↻${formatResetIn(resetTs)}`.padEnd(COL.reset)}</Text>;
+  return <Text color={color}>{`↻${formatResetIn(resetTs)}`.padEnd(COL.reset)}</Text>;
 }
 
 function formatResetIn(unixSeconds: number): string {
@@ -2472,10 +2807,29 @@ function sourceFullLabel(source: LogEntry["source"]): string {
   if (source === "desktop") return "Claude Desktop";
   if (source === "codex") return "Codex CLI";
   if (source === "api") return "API";
-  return "—";
+  return "-";
 }
 
 // ─── Formatters ───────────────────────────────────────────────────────────────
+
+function secondsSince(timestamp: number): number {
+  return Math.max(0, Math.floor((Date.now() - timestamp) / 1_000));
+}
+
+/** Time of day, with the date in front unless it is today. */
+function formatMoment(timestamp: number): string {
+  const date = new Date(timestamp);
+  const time = date.toLocaleTimeString("en-GB", { hour12: false });
+  return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString("en-GB")} ${time}`;
+}
+
+/** Exactly `width` characters, cut with an ellipsis or filled up with spaces. */
+function fitColumn(value: string, width: number): string {
+  const characters = [...value];
+  return characters.length > width
+    ? `${characters.slice(0, width - 1).join("")}…`
+    : value + " ".repeat(width - characters.length);
+}
 
 function formatUptime(seconds: number): string {
   const h = Math.floor(seconds / 3_600);

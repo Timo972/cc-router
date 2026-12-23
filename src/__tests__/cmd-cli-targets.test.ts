@@ -1,14 +1,15 @@
 import { Command } from "commander";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CodexRouterConfigView } from "../utils/codex-config.js";
 
 const mocks = vi.hoisted(() => ({
   writeClaudeSettings: vi.fn(),
   removeClaudeSettings: vi.fn(),
   readClaudeProxySettings: vi.fn(() => ({})),
-  writeCodexRouterConfig: vi.fn(() => ({ path: "/tmp/codex/config.toml" })),
-  writeCodexRouterConfigFromClient: vi.fn(() => ({ path: "/tmp/codex/config.toml", hasSecret: false })),
+  writeCodexRouterConfig: vi.fn((opts: { tokenEnvKey?: string }) => ({ path: "/tmp/codex/config.toml", tokenEnvKey: opts.tokenEnvKey })),
+  writeCodexRouterConfigFromClient: vi.fn((): { path: string; hasSecret: boolean; tokenEnvKey?: string } => ({ path: "/tmp/codex/config.toml", hasSecret: false })),
   removeCodexRouterConfig: vi.fn(() => ({ path: "/tmp/codex/config.toml", removed: true })),
-  readCodexRouterConfig: vi.fn(() => ({ path: "/tmp/codex/config.toml", configured: false })),
+  readCodexRouterConfig: vi.fn((): CodexRouterConfigView => ({ path: "/tmp/codex/config.toml", configured: false })),
   readConfig: vi.fn(() => ({ runPreferences: { mode: "background" as const, serverMode: false, port: 3456 } })),
   isProxyRunning: vi.fn(async () => true),
 }));
@@ -25,6 +26,7 @@ vi.mock("../utils/codex-config.js", () => ({
   removeCodexRouterConfig: mocks.removeCodexRouterConfig,
   readCodexRouterConfig: mocks.readCodexRouterConfig,
   codexBaseUrlFromRouterUrl: (url: string) => `${url.replace(/\/+$/, "")}/v1`,
+  CODEX_TOKEN_ENV_KEY: "CC_ROUTER_TOKEN",
 }));
 
 vi.mock("../config/manager.js", () => ({
@@ -80,12 +82,14 @@ describe("cc-router cli claude/codex", () => {
 
   it("enables and then disables Codex routing", async () => {
     await parse(["cli", "codex", "start"]);
-    // Local routing has no auth in front of the proxy, so no env_key is
-    // passed — Codex would otherwise hard-abort on startup if unset.
+    // Without a proxy secret there is no auth in front of the proxy, so no
+    // env_key is passed: Codex would otherwise hard-abort on startup if unset.
     expect(mocks.writeCodexRouterConfig).toHaveBeenCalledWith({
       baseUrl: "http://localhost:3456/v1",
       defaultModel: undefined,
     });
+    expect(mocks.writeCodexRouterConfig.mock.calls[0]![0].tokenEnvKey).toBeUndefined();
+    expect(log.mock.calls.flat().join("\n")).not.toContain("CC_ROUTER_TOKEN");
 
     mocks.readCodexRouterConfig.mockReturnValue({
       path: "/tmp/codex/config.toml",
@@ -94,6 +98,38 @@ describe("cc-router cli claude/codex", () => {
     });
     await parse(["cli", "codex", "stop"]);
     expect(mocks.removeCodexRouterConfig).toHaveBeenCalledOnce();
+  });
+
+  it("sends the proxy secret from Codex when the local router has one", async () => {
+    mocks.readConfig.mockReturnValue({
+      proxySecret: "cc-rtr-local-secret",
+      runPreferences: { mode: "background", serverMode: true, port: 3456 },
+    } as never);
+    await parse(["cli", "codex", "start"]);
+    expect(mocks.writeCodexRouterConfig).toHaveBeenCalledWith({
+      baseUrl: "http://localhost:3456/v1",
+      defaultModel: undefined,
+      tokenEnvKey: "CC_ROUTER_TOKEN",
+    });
+    const out = log.mock.calls.flat().join("\n");
+    expect(out).toContain("set CC_ROUTER_TOKEN to your cc-router proxy secret");
+    expect(out).toContain("export CC_ROUTER_TOKEN=");
+    expect(out).toContain("$env:CC_ROUTER_TOKEN = ");
+    expect(out).toContain("set \"CC_ROUTER_TOKEN=");
+    expect(out).not.toContain("cc-rtr-local-secret");
+  });
+
+  it("prints the Codex token reminder in client mode with a remote secret", async () => {
+    mocks.readConfig.mockReturnValue({
+      client: { remoteUrl: "https://router.example.com", remoteSecret: "remote-secret" },
+    } as never);
+    mocks.writeCodexRouterConfigFromClient.mockReturnValueOnce({
+      path: "/tmp/codex/config.toml",
+      hasSecret: true,
+      tokenEnvKey: "CC_ROUTER_TOKEN",
+    });
+    await parse(["cli", "codex", "start"]);
+    expect(log.mock.calls.flat().join("\n")).toContain("export CC_ROUTER_TOKEN=");
   });
 
   it("prints both CLIs from cc-router cli", async () => {

@@ -9,8 +9,8 @@ export type AnthropicResponseContentBlock =
 
 /**
  * Anthropic stop reason for a terminal Responses payload. Shared by both
- * translation paths — this module for a collected response, and the streaming
- * normalizer for a terminal SSE event — so a turn that ends the same way is
+ * translation paths (this module for a collected response, and the streaming
+ * normalizer for a terminal SSE event), so a turn that ends the same way is
  * reported the same way whether or not the client asked for a stream.
  *
  * Keys off `incomplete_details` rather than the event type or `status`: a

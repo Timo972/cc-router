@@ -19,35 +19,112 @@ concurrency:
   group: npm-release
   cancel-in-progress: false
 
+# Actions are pinned to full commit SHAs because the publish job holds an OIDC
+# publish credential; Dependabot keeps the pins current.
 jobs:
+  # Cheap gate first: only a v-prefixed tag on a commit that reached main may
+  # publish, so a tag pushed on another branch fails here in seconds instead
+  # of after the three-OS test run.
+  verify-tag:
+    name: Verify the tag is on main
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      # RELEASE_REF is passed through the environment rather than interpolated
+      # into the shell script.
+      - name: Check the tag
+        env:
+          RELEASE_REF: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          case "$RELEASE_REF" in
+            v*) ;;
+            *)
+              echo "Release ref must be a v-prefixed version tag, got: $RELEASE_REF" >&2
+              exit 1
+              ;;
+          esac
+
+          TAG_COMMIT="$(git rev-list -n 1 "$RELEASE_REF")"
+          # Without this, a v* tag pushed on any branch would release code that
+          # was never merged.
+          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$TAG_COMMIT" origin/main; then
+            echo "Tag $RELEASE_REF ($TAG_COMMIT) is not on main. Merge the release commit to main, then tag it there." >&2
+            exit 1
+          fi
+
+  # The suite runs on every supported OS against the exact tagged tree before
+  # anything is published. This job holds no publish credential.
+  test:
+    name: Test (${{ matrix.os }}, Node 24)
+    needs: verify-tag
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # No dependency cache here either, for the reason given in the publish job.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check
+        run: pnpm lint
+
+      - name: Build
+        run: pnpm build
+
+      - name: Test
+        run: pnpm test
+
   release:
     name: Publish to npm
+    needs: test
     runs-on: ubuntu-latest
     permissions:
       # Least privilege: the job only publishes to npm.
       contents: read
       # Required for OIDC Trusted Publishing. This is now the ONLY publish
-      # credential — there is no NPM_TOKEN fallback (see the Publish step).
+      # credential: there is no NPM_TOKEN fallback (see the Publish step).
       id-token: write
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # A manual recovery must build the exact historical tag, not the
           # default branch that contains this workflow definition.
           ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
           fetch-depth: 0
 
-      - uses: pnpm/action-setup@v6
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       # No dependency cache in release builds: a poisoned cache entry would be
       # baked into a published artifact.
       #
-      # OIDC needs Node >= 22.14.0, and pnpm >= 11.1.3 — pnpm 11.0.x forwarded
+      # OIDC needs Node >= 22.14.0, and pnpm >= 11.1.3. pnpm 11.0.x forwarded
       # setup-node's unresolved ${NODE_AUTH_TOKEN} placeholder as a literal
       # bearer token and got a 404 back (pnpm/pnpm#11513). packageManager pins
       # a compliant pnpm.
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
           registry-url: https://registry.npmjs.org
@@ -75,6 +152,7 @@ jobs:
             echo "Checked-out commit $HEAD_COMMIT does not match tag $RELEASE_REF ($TAG_COMMIT)" >&2
             exit 1
           fi
+          # That the tag is on main was checked by the verify-tag job.
 
           # npm validates the semver and rewrites package.json without creating
           # a commit or tag. --ignore-scripts keeps this metadata-only.
@@ -88,7 +166,7 @@ jobs:
             echo "Failed to normalize package.json to tag version ${TAG}; got ${PKG}" >&2
             exit 1
           fi
-          # npm applies the "latest" dist-tag unless told otherwise — it does not
+          # npm applies the "latest" dist-tag unless told otherwise; it does not
           # infer anything from a -rc/-beta suffix. Without this, publishing a
           # prerelease would make it the default `npm install` target. Derive the
           # tag from the prerelease identifier: 0.9.0-rc.1 -> rc, 0.9.0 -> latest.
@@ -103,16 +181,12 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      # Type-check and tests already passed on all three OS in the test job,
+      # against the same tag, before this job could start.
       - name: Build
         run: pnpm build
 
-      - name: Type-check
-        run: pnpm lint
-
-      - name: Test
-        run: pnpm test
-
-      # Authenticated purely by OIDC Trusted Publishing — no NODE_AUTH_TOKEN, so
+      # Authenticated purely by OIDC Trusted Publishing, with no NODE_AUTH_TOKEN, so
       # a misconfiguration fails loudly instead of silently falling back to a
       # long-lived token.
       #

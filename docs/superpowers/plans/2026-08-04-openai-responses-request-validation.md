@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Make `/v1/responses` validate incoming requests against the ChatGPT Codex backend's real contract — reconcile non-streaming requests into a single JSON object, reject the one thing we cannot honor (`store: true`) with a `400`, and surface the silently-dropped `max_output_tokens` as an observable warning.
+**Goal:** Make `/v1/responses` validate incoming requests against the ChatGPT Codex backend's real contract: reconcile non-streaming requests into a single JSON object, reject the one thing we cannot honor (`store: true`) with a `400`, and surface the silently-dropped `max_output_tokens` as an observable warning.
 
 **Architecture:** All changes are additive at the `/v1/responses` ingress (`src/proxy/responses-server.ts`). A new pure module collapses the backend's forced SSE stream into a single Responses JSON object for non-streaming callers; the streaming passthrough path is untouched. Two request-contract advisories (`store: true` rejection, `max_output_tokens` drop) are recorded through a new `"warn"` activity type that is visually distinct on the status dashboard and never inflates error counters. The `toCodexBackendRequest` normalization and the cross-route `/v1/messages` path are not modified.
 
@@ -28,7 +28,7 @@
 - Test: `src/__tests__/logger.test.ts` (create)
 
 **Interfaces:**
-- Produces: `LogEntry.type` now accepts `"warn"`. `logWarn(context: string, message: string): void` — a chalk-yellow console line prefixed `[<HH:MM:SS>] [WARN] <context>: <message>`.
+- Produces: `LogEntry.type` now accepts `"warn"`. `logWarn(context: string, message: string): void` (a chalk-yellow console line prefixed `[<HH:MM:SS>] [WARN] <context>: <message>`).
 - Consumes: nothing.
 
 - [ ] **Step 1: Write the failing test**
@@ -59,7 +59,7 @@ describe("logWarn", () => {
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `npx vitest run src/__tests__/logger.test.ts`
-Expected: FAIL — `logWarn` is not exported from `../proxy/logger.js`.
+Expected: FAIL (`logWarn` is not exported from `../proxy/logger.js`).
 
 - [ ] **Step 3: Add `logWarn` to the logger**
 
@@ -104,14 +104,14 @@ git commit -m "feat: add warn activity type and logWarn console channel"
 
 ---
 
-### Task 2: `collectCodexResponseStream` — collapse SSE into one Responses object
+### Task 2: `collectCodexResponseStream` · collapse SSE into one Responses object
 
 **Files:**
 - Create: `src/protocol/openai-responses-collect.ts`
 - Test: `src/__tests__/openai-responses-collect.test.ts` (create)
 
 **Interfaces:**
-- Consumes: `parseSseLines(input: string): { events: unknown[]; remainder: string }` from `../protocol/sse.js` (existing — keeps only `data: ` lines, skips `[DONE]`, `JSON.parse`s each).
+- Consumes: `parseSseLines(input: string): { events: unknown[]; remainder: string }` from `../protocol/sse.js` (existing, keeps only `data: ` lines, skips `[DONE]`, `JSON.parse`s each).
 - Produces:
   ```ts
   export type CollectedCodexResponse =
@@ -221,7 +221,7 @@ describe("collectCodexResponseStream", () => {
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `npx vitest run src/__tests__/openai-responses-collect.test.ts`
-Expected: FAIL — module `../protocol/openai-responses-collect.js` does not exist.
+Expected: FAIL (module `../protocol/openai-responses-collect.js` does not exist).
 
 - [ ] **Step 3: Implement the collector**
 
@@ -328,7 +328,7 @@ git commit -m "feat: add collectCodexResponseStream to reconcile Codex SSE into 
 
 **Interfaces:**
 - Consumes: `LogEntry` and `stats` from `./stats.js` (Task 1's widened union); `logWarn` from `./logger.js` (Task 1).
-- Produces: `ResponsesRoutesOptions.recordActivity?: (entry: LogEntry) => void` — defaults to `(entry) => stats.addLog(entry)`; injectable so tests can spy on activity writes. A local test helper `withServer(app, fn)` (defined in this task's test) that binds an ephemeral port, hands `fn` the base URL, and always closes the server — reused by Tasks 4 and 5.
+- Produces: `ResponsesRoutesOptions.recordActivity?: (entry: LogEntry) => void`. Defaults to `(entry) => stats.addLog(entry)`; injectable so tests can spy on activity writes. A local test helper `withServer(app, fn)` (defined in this task's test) that binds an ephemeral port, hands `fn` the base URL, and always closes the server (reused by Tasks 4 and 5).
 
 - [ ] **Step 1: Write the failing test**
 
@@ -400,7 +400,7 @@ it("rejects an explicit store:true with 400 and records exactly one warn entry",
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `npx vitest run src/__tests__/responses-server.test.ts -t "store:true"`
-Expected: FAIL — `recordActivity` is not a known option and `store:true` is currently forwarded (no 400).
+Expected: FAIL. `recordActivity` is not a known option and `store:true` is currently forwarded (no 400).
 
 - [ ] **Step 3: Add imports to the handler**
 
@@ -438,7 +438,7 @@ Then, inside the handler, immediately after the `isResponsesRequest` guard block
         model: req.body.model,
         type: "warn",
         statusCode: 400,
-        details: "store:true rejected — Codex backend is stateless (store:false only)",
+        details: "store:true rejected: Codex backend is stateless (store:false only)",
       });
       logWarn("responses", "store:true is not supported by the Codex backend; rejecting request");
       res.status(400).json({
@@ -459,7 +459,7 @@ Expected: PASS.
 - [ ] **Step 7: Run the whole responses-server file to confirm no regressions**
 
 Run: `npx vitest run src/__tests__/responses-server.test.ts`
-Expected: PASS (the four pre-existing tests still pass — they send `store` unset).
+Expected: PASS (the four pre-existing tests still pass: they send `store` unset).
 
 - [ ] **Step 8: Typecheck**
 
@@ -483,7 +483,7 @@ git commit -m "feat: reject store:true on /v1/responses with an activity warning
 
 **Interfaces:**
 - Consumes: `recordActivity` option and `logWarn` (Task 3); `withServer` helper (Task 3).
-- Produces: nothing new. Note: the transport-level strip is already asserted by the existing `describe("toCodexBackendRequest")` test at `src/__tests__/responses-server.test.ts:67` — do NOT re-assert it here. An injected `forwardOpenAI` bypasses `toCodexBackendRequest`, so the handler receives the body with `max_output_tokens` still present; the handler only warns and forwards, it does not strip.
+- Produces: nothing new. Note: the transport-level strip is already asserted by the existing `describe("toCodexBackendRequest")` test at `src/__tests__/responses-server.test.ts:67`. Do NOT re-assert it here. An injected `forwardOpenAI` bypasses `toCodexBackendRequest`, so the handler receives the body with `max_output_tokens` still present; the handler only warns and forwards, it does not strip.
 
 - [ ] **Step 1: Write the failing test**
 
@@ -537,7 +537,7 @@ it("warns on an explicit max_output_tokens, then forwards and reconciles", async
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `npx vitest run src/__tests__/responses-server.test.ts -t "max_output_tokens"`
-Expected: FAIL — no `warn` entry is recorded (`record` called 0 times).
+Expected: FAIL. No `warn` entry is recorded (`record` called 0 times).
 
 - [ ] **Step 3: Add the `max_output_tokens` warn**
 
@@ -550,7 +550,7 @@ In `src/proxy/responses-server.ts`, immediately after the `store:true` rejection
         accountId: "-",
         model: req.body.model,
         type: "warn",
-        details: "max_output_tokens ignored — unsupported by the Codex backend",
+        details: "max_output_tokens ignored: unsupported by the Codex backend",
       });
       logWarn("responses", "max_output_tokens is unsupported by the Codex backend and was dropped");
     }
@@ -663,7 +663,7 @@ it("passes a non-2xx upstream through as text on the non-streaming path", async 
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `npx vitest run src/__tests__/responses-server.test.ts -t "non-streaming"`
-Expected: FAIL — the current handler pipes raw SSE bytes back, so the reconcile test gets `text/event-stream` (not JSON) and `res.json()` throws; the non-2xx test gets `text/event-stream` instead of `text/plain`.
+Expected: FAIL. The current handler pipes raw SSE bytes back, so the reconcile test gets `text/event-stream` (not JSON) and `res.json()` throws; the non-2xx test gets `text/event-stream` instead of `text/plain`.
 
 - [ ] **Step 3: Import the collector**
 
@@ -716,7 +716,7 @@ Expected: PASS.
 - [ ] **Step 6: Run the whole file to confirm the streaming passthrough still works**
 
 Run: `npx vitest run src/__tests__/responses-server.test.ts`
-Expected: PASS — including the existing `"streams upstream Responses SSE chunks without waiting for the full body"` test (`stream: true` still hits `sendUpstreamResponse`) and the three existing JSON-upstream tests (now reconciled through the collector's `application/json` fast-path, unchanged results).
+Expected: PASS, including the existing `"streams upstream Responses SSE chunks without waiting for the full body"` test (`stream: true` still hits `sendUpstreamResponse`) and the three existing JSON-upstream tests (now reconciled through the collector's `application/json` fast-path, unchanged results).
 
 - [ ] **Step 7: Typecheck**
 
@@ -790,7 +790,7 @@ it("renders a warn activity row with the warn glyph and details", async () => {
       accountId: "-",
       model: "gpt-5.5",
       type: "warn",
-      details: "max_output_tokens ignored — unsupported by the Codex backend",
+      details: "max_output_tokens ignored: unsupported by the Codex backend",
     }],
   };
 
@@ -844,7 +844,7 @@ it("renders a warn activity row with the warn glyph and details", async () => {
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `npx vitest run src/__tests__/dashboard-rendering.test.ts -t "warn activity row"`
-Expected: FAIL — the `⚠` glyph is not emitted; a `warn` row currently falls through to the `→` gray default in `LogRow`.
+Expected: FAIL. The `⚠` glyph is not emitted; a `warn` row currently falls through to the `→` gray default in `LogRow`.
 
 - [ ] **Step 3: Extend the LogRow color/glyph**
 
@@ -915,6 +915,6 @@ git commit -m "feat: render warn activity rows on the status dashboard"
 
 ## Final Verification
 
-- [ ] Run the full suite: `npm test` — all tests pass.
-- [ ] Typecheck: `npm run lint` — no errors.
+- [ ] Run the full suite: `npm test` (all tests pass).
+- [ ] Typecheck: `npm run lint` (no errors).
 - [ ] Confirm no regression in the cross-route `/v1/messages` tests (they emit no `warn` entries and are untouched).

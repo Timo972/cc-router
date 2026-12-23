@@ -4,6 +4,7 @@ import { readConfig } from "../config/manager.js";
 import { PROXY_PORT } from "../config/paths.js";
 import { isProxyRunning } from "../daemon/pid.js";
 import {
+  printCodexTokenReminder,
   readClaudeRouting,
   readCodexRouting,
   setClaudeRouting,
@@ -106,6 +107,7 @@ async function enableCodex(opts: TargetActionOpts): Promise<void> {
   console.log(chalk.green(`✓ Codex CLI → ${result.baseUrl ?? "proxy"}`));
   if (result.path) console.log(chalk.gray(`  config = ${result.path}`));
   if (opts.model) console.log(chalk.gray(`  model  = ${opts.model}`));
+  if (result.tokenEnvKey) printCodexTokenReminder(result.tokenEnvKey);
   printRestartHint("Codex");
   await warnIfProxyDown(port);
 }

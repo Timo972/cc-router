@@ -4,12 +4,12 @@
 
 **One local proxy. All of your Claude and ChatGPT subscriptions.**
 
-Route Claude Code, Codex CLI and Claude Desktop across every subscription you own —
+Route Claude Code, Codex CLI and Claude Desktop across every subscription you own,
 cache-aware, with automatic failover, and without changing how you work.
 
 [![npm](https://img.shields.io/npm/v/@timo972/cc-router)](https://www.npmjs.com/package/@timo972/cc-router)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Node](https://img.shields.io/badge/node-%E2%89%A520-brightgreen)](https://nodejs.org)
+[![Node](https://img.shields.io/badge/node-%E2%89%A522-brightgreen)](https://nodejs.org)
 
 [Quickstart](#quickstart) · [Documentation](docs/) · [Changelog](CHANGELOG.md) · [Disclaimer](#disclaimer)
 
@@ -37,29 +37,29 @@ another account *before a single response byte reaches the client*.
 
 The part that makes it usable day to day: each conversation stays **pinned to one
 account**. A Claude Code turn resends its whole prior context, and Anthropic caches that
-prefix *per account* — scatter the turns and you re-pay for the cache every time. CC-Router
+prefix *per account*. Scatter the turns and you re-pay for the cache every time. CC-Router
 distributes *new* sessions instead of individual requests, so your cache stays warm.
 
 Everything else is unchanged. Same `claude`, same `codex`, same streaming, extended
-thinking, tool use and prompt caching — passed through byte for byte.
+thinking, tool use and prompt caching, passed through byte for byte.
 
 ## Features
 
-- **Cache-aware session routing** — pins each session to one account, spreads new sessions across 2–20 accounts ([details](docs/session-routing.md))
-- **Automatic failover & retry** — a `429` moves to another account, a `5xx` is retried in-router, always before the first response byte
-- **Multi-provider routing** — model prefixes send `claude/*` to Claude subscriptions and `openai/*` / `gpt-*` to ChatGPT/Codex ([details](docs/codex.md))
-- **Model-aware rate limits** — skips accounts whose global or per-model allowance is spent, and respects scoped cooldowns
-- **Automatic token refresh** — OAuth tokens refresh before expiry and are written atomically ([details](docs/oauth-tokens.md))
-- **Live dashboard** — terminal UI for account health, usage windows, live activity, and routing toggles ([details](docs/dashboard.md))
-- **Grok CLI overview** — your Grok/xAI subscription's plan and session state in the same dashboard, alongside the accounts that are routed ([details](docs/grok.md))
-- **Guided setup** — `cc-router setup` pulls tokens from the Keychain or credentials file and wires up your clients
-- **Client mode** — point another device you own at your private router ([details](docs/client-mode.md))
-- **Flexible deployment** — background daemon, native auto-start (launchd/systemd), foreground, or Docker Compose ([details](docs/installation.md))
-- **Locked down by default** — tokens stay on your machine, proxy auth is required on non-loopback binds ([details](docs/security.md))
+- **Cache-aware session routing**: pins each session to one account, spreads new sessions across 2–20 accounts ([details](docs/session-routing.md))
+- **Automatic failover & retry**: a `429` moves to another account, a `5xx` is retried in-router, always before the first response byte
+- **Multi-provider routing**: model prefixes send `claude/*` to Claude subscriptions and `openai/*` / `gpt-*` to ChatGPT/Codex ([details](docs/codex.md))
+- **Model-aware rate limits**: skips accounts whose global or per-model allowance is spent, and respects scoped cooldowns
+- **Automatic token refresh**: OAuth tokens refresh before expiry and are written atomically ([details](docs/oauth-tokens.md))
+- **Live dashboard**: terminal UI for account health, usage windows, live activity, and routing toggles ([details](docs/dashboard.md))
+- **Grok CLI overview**: your Grok/xAI subscription's plan and session state in the same dashboard, alongside the accounts that are routed ([details](docs/grok.md))
+- **Guided setup**: `cc-router setup` pulls tokens from the Keychain or credentials file and wires up your clients
+- **Client mode**: point another device you own at your private router ([details](docs/client-mode.md))
+- **Flexible deployment**: background daemon, native auto-start (launchd on macOS, systemd on Linux, a login entry on Windows), foreground, or Docker Compose ([details](docs/installation.md))
+- **Locked down by default**: tokens stay on your machine, proxy auth is required on non-loopback binds ([details](docs/security.md))
 
 ## Supported platforms and harnesses
 
-**Routed** — requests are proxied to these:
+**Routed**: requests are proxied to these:
 
 | Platform | Auth | Route |
 |---|---|---|
@@ -67,7 +67,7 @@ thinking, tool use and prompt caching — passed through byte for byte.
 | OpenAI ChatGPT / Codex subscriptions | OAuth device code | `/v1/responses` |
 | Anything LiteLLM supports (optional) | API keys, via LiteLLM | `/v1/messages` ([setup](docs/litellm-setup.md)) |
 
-**Monitored** — tracked and shown in the dashboard, not proxied:
+**Monitored**: tracked and shown in the dashboard, not proxied:
 
 | Platform | Auth | What you get |
 |---|---|---|
@@ -77,7 +77,7 @@ thinking, tool use and prompt caching — passed through byte for byte.
 
 | Harness | Support | Notes |
 |---|---|---|
-| Claude Code | First class | Configured automatically by `cc-router setup` |
+| Claude Code | First class | Configured automatically by `cc-router setup`. Remote Control through `cc-router rc` ([how](docs/remote-control.md)) |
 | Codex CLI | First class | Configured by `cc-router configure codex` ([setup](docs/codex.md)) |
 | Claude Desktop (chat + Cowork) | Opt-in | Needs a mitmproxy interceptor ([setup](docs/claude-desktop.md)) |
 | Any Anthropic Messages client | Works | Point `ANTHROPIC_BASE_URL` at the router |
@@ -85,7 +85,7 @@ thinking, tool use and prompt caching — passed through byte for byte.
 
 ## Quickstart
 
-Requires **Node.js 20 or 22** on macOS, Linux or Windows.
+Requires **Node.js 22 or newer** on macOS, Linux or Windows.
 
 ```bash
 # 1. Install
@@ -97,7 +97,7 @@ cc-router setup
 # 3. Start the proxy
 cc-router start
 
-# 4. Use Claude Code as usual — the proxy is transparent
+# 4. Use Claude Code as usual (the proxy is transparent)
 claude
 ```
 
@@ -105,6 +105,11 @@ That's it. On first `start` you're asked how to run the router (background, fore
 auto-start on boot) and the choice is remembered; `cc-router start --reconfigure` changes
 it later. Adding more accounts is `cc-router accounts login`, re-signing one in is
 `cc-router accounts reauth <id>`, and `cc-router status` opens the dashboard.
+
+Telemetry is on by default and starts with the first command you run, without a
+prompt. It never includes prompts, tokens, account names or emails. Run
+`cc-router telemetry off` (or set `CC_ROUTER_TELEMETRY=0` before the first
+command) to turn it off; [Telemetry](docs/telemetry.md) lists exactly what is sent.
 
 Per-platform token extraction, Codex CLI, Docker and everything else lives in
 [the docs](docs/).
@@ -142,6 +147,7 @@ configuration, keyboard controls, estimation limits and offline/remote access.
 | [Grok / xAI](docs/grok.md) | Adding Grok accounts, and why they're overview-only |
 | [Claude Desktop](docs/claude-desktop.md) | mitmproxy interception setup |
 | [Client mode](docs/client-mode.md) | Connecting your other devices |
+| [Remote Control](docs/remote-control.md) | Steering a session from your phone with `/rc` |
 | [LiteLLM](docs/litellm-setup.md) | Optional logging and rate-limiting layer |
 | [OAuth tokens](docs/oauth-tokens.md) | How subscription tokens and refresh rotation work |
 | [Security](docs/security.md) | Token storage, proxy auth, threat model |
@@ -173,5 +179,5 @@ For development setup, code conventions and the PR process, see [CONTRIBUTING.md
 
 This project began as a fork of [VictorMinemu/CC-Router](https://github.com/VictorMinemu/CC-Router)
 and is now maintained independently as [`@timo972/cc-router`](https://www.npmjs.com/package/@timo972/cc-router).
-It is not affiliated with the upstream project — please file issues here rather than upstream.
+It is not affiliated with the upstream project. Please file issues here rather than upstream.
 The original MIT copyright notice is retained in [LICENSE](LICENSE).

@@ -40,7 +40,7 @@
 Extend `src/__tests__/token-pool.test.ts` with deterministic tests for synchronous acquisition and idempotent release:
 
 ```ts
-describe("TokenPool — request leases", () => {
+describe("TokenPool: request leases", () => {
   it("tracks a request until its lease is released exactly once", () => {
     const pool = new TokenPool([makeAccount("a")]);
     const lease = pool.acquireBest(new Map());

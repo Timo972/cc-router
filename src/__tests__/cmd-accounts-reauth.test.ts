@@ -69,7 +69,7 @@ afterEach(() => {
   storedOpenAI = [];
 });
 
-describe("accounts list — accounts needing re-authentication", () => {
+describe("accounts list: accounts needing re-authentication", () => {
   it("flags a live Anthropic account whose refresh token was terminally rejected", async () => {
     storedAnthropic = [makeStoredAccount("max-dead", true)];
     vi.spyOn(globalThis, "fetch").mockResolvedValue(Response.json({
@@ -117,7 +117,7 @@ describe("accounts list — accounts needing re-authentication", () => {
     const output = await runList();
 
     // `accounts reauth` looks the provider up from the id, so one hint is
-    // right for every provider — and it cannot re-add the id under the wrong
+    // right for every provider, and it cannot re-add the id under the wrong
     // one, which a bare `accounts add` used to do to an OpenAI operator.
     expect(output).toContain("cc-router accounts reauth team-dead");
     expect(output).not.toMatch(/cc-router accounts (add|login)\b/);

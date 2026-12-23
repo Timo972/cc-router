@@ -17,20 +17,20 @@ export const LITELLM_PORT = 4000;
 // When set, the server forwards to LiteLLM instead of Anthropic directly
 export const LITELLM_URL = process.env["LITELLM_URL"];
 
-// Proxy-level config (password, future settings) — separate from accounts.json
+// Proxy-level config (password, future settings), separate from accounts.json
 export const CONFIG_PATH =
   process.env["CONFIG_PATH"] ??
   path.join(CONFIG_DIR, "config.json");
 
-// Anonymous telemetry state — install id + opt-in flag
+// Anonymous telemetry state: install id + opt-in flag
 export const TELEMETRY_PATH =
   process.env["TELEMETRY_PATH"] ??
   path.join(CONFIG_DIR, "telemetry.json");
 
-// Daemon PID file — written by daemon process, read by stop/status
+// Daemon PID file: written by daemon process, read by stop/status
 export const PID_PATH = path.join(CONFIG_DIR, "cc-router.pid");
 
-// Log file — daemon stdout/stderr redirect here
+// Log file: daemon stdout/stderr redirect here
 export const LOG_PATH = path.join(CONFIG_DIR, "cc-router.log");
 
 /** Durable usage history follows an explicit accounts file unless overridden. */

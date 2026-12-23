@@ -32,7 +32,7 @@ export type LocalRoutingErrorReason = "rate_limited" | "unavailable";
 /**
  * Longest model identifier retained in an activity entry. Model names arrive
  * in request bodies the JSON parsers accept up to megabytes, and every entry
- * stays resident until MAX_LOG_ENTRIES newer ones push it out — and is
+ * stays resident until MAX_LOG_ENTRIES newer ones push it out, and is
  * re-serialized into each health response meanwhile. Retaining one verbatim
  * would let a handful of requests pin hundreds of megabytes. Real model names
  * are far shorter than this; the same 64 that `normalizeModelSlug` and
@@ -42,7 +42,7 @@ const MAX_LOG_MODEL_LENGTH = 64;
 
 /**
  * Clamp a caller-supplied model identifier to a length that is safe to retain.
- * Truncation only — an empty model stays empty so routing lookups behave
+ * Truncation only: an empty model stays empty so routing lookups behave
  * exactly as they did on the untruncated value.
  */
 export function boundModelId(model: string): string {
@@ -92,13 +92,13 @@ class ProxyStats {
   }
 }
 
-// Singleton — shared across server and health endpoint
+// Singleton: shared across server and health endpoint
 export const stats = new ProxyStats();
 
 /**
  * Record Anthropic input-side usage (message_start, or a non-streaming JSON
  * body) on both the request's log entry and the running totals. Mutates an
- * entry that is typically already stored — the dashboard picks the values up
+ * entry that is typically already stored: the dashboard picks the values up
  * on its next poll.
  */
 function applyCumulativeAnthropicCount(

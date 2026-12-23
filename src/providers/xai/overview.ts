@@ -8,7 +8,7 @@ import { fetchGrokSubscription, type GrokSubscriptionFetchResult } from "./subsc
  * Read-only Grok CLI overview for the status dashboard.
  *
  * Grok Build authenticates via OIDC into ~/.grok/auth.json and tracks live
- * sessions in ~/.grok/active_sessions.json. That is the source of truth —
+ * sessions in ~/.grok/active_sessions.json. That is the source of truth:
  * cc-router does not copy those tokens into accounts.json and does not
  * intercept Grok traffic. xAI also has no Claude-style 5h/7d windows; the
  * dashboard shows live sessions plus the subscription tier.
@@ -16,7 +16,7 @@ import { fetchGrokSubscription, type GrokSubscriptionFetchResult } from "./subsc
  * The sync path (`loadGrokHealthSnapshots`) reports the coarse spend-tier from
  * the access-token claims and never touches the network. The async path
  * (`loadGrokHealthSnapshotsWithSubscription`) additionally reads the live plan
- * name ("GrokPro", …) and code-access flag from the Grok backend — see
+ * name ("GrokPro", …) and code-access flag from the Grok backend. See
  * `subscription-fetch.ts` for why that is the only quota-relevant signal xAI
  * exposes to the CLI token.
  */
@@ -227,7 +227,7 @@ export function mergeGrokIntoHealth<T extends {
   // The proxy daemon already emits the Grok row from the sync (network-free)
   // path, so it carries only the coarse `tier`. Rather than skip enrichment,
   // overlay the live plan name / code-access flag from the async snapshots the
-  // caller polled — otherwise the daemon-served row would stay stuck on "tier N".
+  // caller polled. Otherwise the daemon-served row would stay stuck on "tier N".
   if (health.accounts.some(account => account.provider === "xai_subscription")) {
     return enrichExistingGrokAccounts(health, snapshots);
   }
