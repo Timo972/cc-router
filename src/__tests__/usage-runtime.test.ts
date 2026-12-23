@@ -56,6 +56,33 @@ describe("persistent usage runtime", () => {
     expect(snapshot.health.status).toBe("ok");
     r.close(); expect(vi.getTimerCount()).toBe(0);
   });
+  it("claims the store again after another writer took it over during a stall, and records the span as a gap", () => {
+    vi.useFakeTimers(); const dir = directory(); let accounts = [{ id: "work", provider: "openai_subscription" as const }];
+    const r = startUsageRuntime(dir, () => accounts); runtimes.push(r); const e = entry(); r.bind(e, "openai_subscription"); setUsageModel(e, "gpt-5.2");
+    applyCodexUsage(e, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 8 }); const lastBeat = new Date().toISOString();
+    // The computer slept: the clock jumps and no timer runs. A CLI command takes the stale claim and changes the accounts.
+    vi.setSystemTime(Date.now() + 3_600_000); const cli = UsageStore.open(dir); cli.account("openai_subscription", "added"); cli.close();
+    accounts = [...accounts, { id: "added", provider: "openai_subscription" as const }];
+    // Usage that arrives before the next heartbeat finds out, and must not throw into the request.
+    applyCodexUsage(e, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 20 }); expect(() => r.snapshot()).toThrow(/unavailable/i);
+    vi.advanceTimersByTime(0); applyCodexUsage(e, { inputTokens: 100, cachedInputTokens: 60, outputTokens: 30 }); finishUsageAttempt(e, true);
+    const snapshot = r.snapshot(); expect(snapshot.accounts.map(a => [a.alias, a.retired])).toEqual([["work", undefined], ["added", undefined]]);
+    expect(snapshot.observations).toMatchObject([{ complete: true, tokens: { input: 40, cacheRead: 60, output: 30 } }]); expect(snapshot.deltas.reduce((sum, delta) => sum + delta.tokens.output, 0)).toBe(30);
+    expect(snapshot.gaps?.find(gap => /another writer/i.test(gap.reason))).toMatchObject({ start: lastBeat, end: new Date().toISOString() }); expect(snapshot.health.status).toBe("ok");
+    r.close(); expect(vi.getTimerCount()).toBe(0); expect(readdirSync(dir).filter(name => /^(writer|revoked|gap)/.test(name))).toEqual([]);
+  });
+  it("keeps trying while the writer that took over still runs, and says why when it gives up", () => {
+    vi.useFakeTimers(); const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const dir = directory(); const r = runtime(dir);
+      vi.setSystemTime(Date.now() + 60_000); let other = UsageStore.open(dir);
+      vi.advanceTimersByTime(12_000); expect(() => r.snapshot()).toThrow(/unavailable/i);
+      other.close(); vi.advanceTimersByTime(10_000); expect(r.snapshot().health.status).toBe("ok"); expect(warn).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 60_000); other = UsageStore.open(dir);
+      vi.advanceTimersByTime(90_000); expect(() => r.snapshot()).toThrow(/unavailable/i); expect(warn).toHaveBeenCalledOnce(); expect(warn).toHaveBeenCalledWith(expect.stringMatching(/not recorded.*locked by another writer \(PID/));
+      other.close(); r.close(); expect(vi.getTimerCount()).toBe(0);
+    } finally { warn.mockRestore(); }
+  });
   it("stops retrying a held claim when it closes", () => {
     vi.useFakeTimers(); const dir = directory(); const holder = UsageStore.open(dir);
     const r = startUsageRuntime(dir, [{ id: "work", provider: "openai_subscription" }]); runtimes.push(r);

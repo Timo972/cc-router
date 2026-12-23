@@ -79,7 +79,8 @@ export function createUsageClient(options: UsageClientOptions) {
     if (response.status === 404) throw new Error("This router does not support usage history; upgrade the running service");
     if (!response.ok) {
       // Do not print arbitrary remote response bodies into the terminal.
-      throw new Error(`Usage request failed (HTTP ${response.status})${response.status === 409 ? ": conflicting subscription history or writer lock" : ""}`);
+      throw new Error(`Usage request failed (HTTP ${response.status})${response.status === 409 ? ": conflicting subscription history or writer lock"
+        : response.status === 503 ? ": the router cannot use its usage history; its log (cc-router logs) says why" : ""}`);
     }
     return response;
   }

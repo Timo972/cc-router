@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { UsageStore } from "../usage/store.js";
+import { UsageStore, UsageStoreLockedError } from "../usage/store.js";
 
 const dirs: string[] = [];
 const stores: UsageStore[] = [];
@@ -56,15 +56,19 @@ it("recovers demonstrably dead writer claims from this host, not live or foreign
   const live = join(dir, `writer.${Buffer.from(hostname()).toString("hex")}.${process.ppid}.live.lock`); mkdirSync(live);
   expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i); rmSync(live, { recursive: true });
   // Another host's PIDs are not ours to probe, and such a claim has no heartbeat to judge: it blocks.
-  mkdirSync(join(dir, `writer.${Buffer.from("other-host").toString("hex")}.2147483647.foreign.lock`));
-  expect(() => UsageStore.open(dir)).toThrow(/locked|writer/i);
+  // The error names the owner and the manual way out, because no later start can clear it.
+  const foreign = join(dir, `writer.${Buffer.from("other-host").toString("hex")}.2147483647.foreign.lock`); mkdirSync(foreign);
+  const refused = (() => { try { UsageStore.open(dir); } catch (error) { return error as Error; } throw new Error("opened"); })();
+  expect(refused).toBeInstanceOf(UsageStoreLockedError); expect(refused.message).toContain('PID 2147483647 on host "other-host"'); expect(refused.message).toContain(`delete the directory ${foreign}`);
+  rmSync(foreign, { recursive: true }); expect(() => open(dir)).not.toThrow();
 });
 it("offline reads never repair a torn tail; writer recovery is visible after restart", () => {
   const dir = directory(); const store = open(dir); store.observe(observation(store)); store.close();
   const path = journal(dir); appendFileSync(path, '{"version":1,"type":'); const bytes = readFileSync(path);
   const read = UsageStore.read(dir); expect(read.deltas).toHaveLength(1); expect(read.health.status).toBe("degraded");
   expect(readFileSync(path)).toEqual(bytes);
-  const recovered = open(dir); expect(recovered.snapshot().warnings.join(" ")).toMatch(/torn/i); recovered.close();
+  const recovered = open(dir); expect(recovered.snapshot().warnings.join(" ")).toMatch(/torn/i);
+  expect(readdirSync(dir).filter(entry => entry.startsWith("gap-"))).toEqual([]); expect(UsageStore.read(dir).health.status).toBe("ok"); recovered.close();
   expect(UsageStore.read(dir).warnings.join(" ")).toMatch(/torn/i);
 });
 it("refuses interior corruption without overwriting history", () => {
@@ -124,16 +128,31 @@ it("keeps old generation authoritative when manifest publication fails", () => {
   expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe(old);
   expect(UsageStore.read(dir).deltas).toHaveLength(1); expect(store.snapshot().health.status).toBe("degraded");
 });
-it("retries a publication rename that a scan of the new file blocks for a moment", () => {
-  const dir = directory(); const store = open(dir); store.observe(observation(store, { complete: true }));
-  const original = fs.renameSync; let blocked = 0;
-  const mock = vi.spyOn(fs, "renameSync").mockImplementation((a, b) => {
-    if (String(b).endsWith("manifest.json") && blocked < 2) { blocked++; throw Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" }); }
-    return original(a, b);
-  });
+it("postpones a compaction while a scan has the manifest open, without waiting for it or failing the store", () => {
+  const dir = directory(); const store = open(dir); store.observe(observation(store, { complete: true })); const manifest = readFileSync(join(dir, "manifest.json"), "utf8"); const files = readdirSync(dir).sort();
+  const original = fs.renameSync; const busy = () => { throw Object.assign(new Error("EBUSY: resource busy or locked, rename"), { code: "EBUSY" }); };
+  const wait = vi.spyOn(Atomics, "wait"); const rename = vi.spyOn(fs, "renameSync").mockImplementation(busy);
+  try {
+    store.compact(); expect(rename).toHaveBeenCalledOnce(); expect(wait).not.toHaveBeenCalled(); expect(store.snapshot().health.status).toBe("ok");
+    expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe(manifest); expect(readdirSync(dir).sort()).toEqual(files);
+    store.observe(observation(store, { attemptId: "next", complete: true })); rename.mockImplementation(original); store.compact();
+    expect(UsageStore.read(dir).aggregates[0]?.tokens.input).toBe(80);
+    // A lock that outlasts several compactions is reported instead of growing the journal in silence.
+    store.observe(observation(store, { attemptId: "last", complete: true })); rename.mockImplementation(busy);
+    store.compact(); store.compact(); store.compact(); expect(store.snapshot().health.status).toBe("ok");
+    expect(() => store.compact()).toThrow(/EBUSY/); expect(store.snapshot().health.status).toBe("degraded");
+  } finally { rename.mockRestore(); wait.mockRestore(); }
+});
+it.skipIf(process.platform === "win32")("fails a compaction at once on a permission error, which no retry clears", () => {
+  const store = open(directory()); store.observe(observation(store, { complete: true }));
+  const rename = vi.spyOn(fs, "renameSync").mockImplementation(() => { throw Object.assign(new Error("EACCES: permission denied, rename"), { code: "EACCES" }); });
+  try { expect(() => store.compact()).toThrow(/EACCES/); expect(rename).toHaveBeenCalledOnce(); } finally { rename.mockRestore(); }
+});
+it("keeps an old generation that a scan has open after publication, without failing the store", () => {
+  const dir = directory(); const store = open(dir); store.observe(observation(store, { complete: true })); const oldPath = journal(dir); const original = fs.unlinkSync;
+  const mock = vi.spyOn(fs, "unlinkSync").mockImplementation(path => { if (String(path) === oldPath) throw Object.assign(new Error("EBUSY: resource busy or locked, unlink"), { code: "EBUSY" }); return original(path); });
   try { store.compact(); } finally { mock.mockRestore(); }
-  expect(blocked).toBe(2); expect(store.snapshot().health.status).toBe("ok");
-  expect(UsageStore.read(dir).aggregates[0]?.tokens.input).toBe(40); expect(readdirSync(dir).filter(entry => entry.endsWith(".tmp"))).toEqual([]);
+  expect(existsSync(oldPath)).toBe(true); expect(store.snapshot().health.status).toBe("ok"); expect(UsageStore.read(dir).aggregates[0]?.tokens.input).toBe(40);
 });
 it("ignores orphan generations after publication and does not double count retained old files", () => {
   const dir = directory(); const store = open(dir); store.observe(observation(store, { complete: true }));
@@ -494,4 +513,79 @@ it("refuses to compact over the generation of a writer that took over its stale 
   const successor = open(dir); const manifest = readFileSync(join(dir, "manifest.json"), "utf8");
   expect(() => owner.compact()).toThrow(/failed|reopen/i); expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe(manifest);
   successor.compact(); expect(UsageStore.read(dir).aggregates[0]?.tokens.input).toBe(40);
+});
+/** A stall: the wall clock moves on while the owner's timers do not run, as after a laptop sleep. */
+function stall(ms: number) { vi.setSystemTime(Date.now() + ms); }
+it("checks its claim before the first write after a stall, so nothing is accepted that the new writer never sees", () => {
+  vi.useFakeTimers();
+  try {
+    const dir = directory(); const since: string[] = []; const owner = UsageStore.open(dir, at => since.push(at)); stores.push(owner); const lastBeat = new Date().toISOString();
+    const first = observation(owner); owner.observe(first); stall(31_000);
+    const successor = open(dir); expect(tokenSum(successor)).toBe(40);
+    // No timer has run: the owner has not had its next heartbeat yet.
+    expect(() => owner.observe({ ...first, attemptId: "late", ts: new Date().toISOString() })).toThrow(UsageStoreLockedError);
+    expect(() => owner.account("openai_subscription", "late")).toThrow(UsageStoreLockedError);
+    expect(owner.snapshot().observations.map(entry => entry.attemptId)).toEqual(["a"]); expect(since).toEqual([lastBeat]); expect(owner.ownsClaim()).toBe(false);
+    expect(owner.snapshot().gaps?.some(gap => gap.start === lastBeat)).toBe(true);
+    successor.observe({ ...first, attemptId: "new" }); successor.compact(); expect(tokenSum(successor)).toBe(80); successor.close(); expect(UsageStore.read(dir).observations).toHaveLength(2);
+  } finally { vi.useRealTimers(); }
+});
+it("does not write subscription costs over those of the writer that took over", () => {
+  vi.useFakeTimers();
+  try {
+    const dir = directory(); const owner = open(dir); observation(owner); stall(31_000); const successor = open(dir); successor.setSubscription("personal", 31, "2026-01-01");
+    expect(() => owner.setSubscription("personal", 1, "2026-01-01")).toThrow(UsageStoreLockedError); expect(UsageStore.read(dir).subscriptions.map(entry => entry.monthlyUsd)).toEqual([31]);
+  } finally { vi.useRealTimers(); }
+});
+it("dates the gap of a takeover back to the observation that was refused", () => {
+  vi.useFakeTimers();
+  try {
+    const dir = directory(); const owner = open(dir); const first = observation(owner, { ts: new Date(Date.now() - 5_000).toISOString() }); stall(31_000); open(dir);
+    expect(() => owner.observe(first)).toThrow(UsageStoreLockedError); expect(owner.snapshot().gaps?.some(gap => gap.start === first.ts)).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+it("starts a new journal on takeover, so a write the old owner was in the middle of cannot damage the history", () => {
+  vi.useFakeTimers();
+  try {
+    const dir = directory(); const owner = open(dir); owner.observe(observation(owner)); const old = journal(dir); const realWrite = fs.writeSync; let successor: UsageStore | undefined;
+    // The owner checked its claim, then stalled before the write reached the journal. Both add the same alias.
+    const write = vi.spyOn(fs, "writeSync").mockImplementation(((...args: Parameters<typeof fs.writeSync>) => {
+      if (!successor) { stall(31_000); successor = open(dir); successor.account("openai_subscription", "same"); }
+      return (realWrite as (...args: unknown[]) => number)(...args);
+    }) as typeof fs.writeSync);
+    try { owner.account("openai_subscription", "same"); } finally { write.mockRestore(); }
+    expect(journal(dir)).not.toBe(old); expect(existsSync(old)).toBe(false);
+    expect(UsageStore.read(dir).accounts.map(account => account.alias)).toEqual(["personal", "same"]); expect(tokenSum(successor!)).toBe(40);
+    expect(() => owner.observe(observation(owner, { attemptId: "late" }))).toThrow(UsageStoreLockedError);
+    owner.close(); successor!.close(); expect(open(dir).snapshot().accounts).toHaveLength(2);
+  } finally { vi.useRealTimers(); }
+});
+it("keeps the dead writer's gap when a takeover fails before it is published, and does not publish over a third writer", () => {
+  vi.useFakeTimers();
+  try {
+    const dir = directory(); const owner = open(dir); owner.observe(observation(owner)); const manifest = readFileSync(join(dir, "manifest.json"), "utf8"); const lastBeat = new Date().toISOString(); stall(31_000);
+    // Linux rounds a directory's time down, by up to a millisecond.
+    const atLastBeat = (gap: { start: string }) => Math.abs(Date.parse(gap.start) - Date.parse(lastBeat)) <= 1;
+    const original = fs.renameSync; const rename = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => { if (String(to).endsWith("manifest.json")) throw new Error("disk full"); return original(from, to); });
+    try { expect(() => UsageStore.open(dir)).toThrow(/disk full/); } finally { rename.mockRestore(); }
+    expect(readFileSync(join(dir, "manifest.json"), "utf8")).toBe(manifest); expect(writerClaims(dir)).toEqual([]); expect(UsageStore.read(dir).gaps?.some(gap => gap.id.startsWith("dead-") && atLastBeat(gap) && !gap.end)).toBe(true);
+    // The second try stalls while it writes the new generation, and a third writer takes over from it.
+    const create = fs.openSync; let third: UsageStore | undefined;
+    const opened = vi.spyOn(fs, "openSync").mockImplementation(((path: fs.PathLike, ...rest: unknown[]) => {
+      if (!third && /tombstones-/.test(String(path))) { opened.mockImplementation(create); stall(31_000); third = open(dir); }
+      return (create as (...args: unknown[]) => number)(path, ...rest);
+    }) as typeof fs.openSync);
+    try { expect(() => UsageStore.open(dir)).toThrow(UsageStoreLockedError); } finally { opened.mockRestore(); }
+    third!.observe(observation(third!, { attemptId: "third" })); third!.close(); expect(UsageStore.read(dir).observations.map(entry => entry.attemptId)).toEqual(["a", "third"]);
+    expect(UsageStore.read(dir).gaps?.some(gap => gap.id.startsWith("dead-") && gap.end && atLastBeat(gap))).toBe(true); expect(readdirSync(dir).filter(entry => /^(writer|revoked)\./.test(entry))).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+it("spends no file system call on its claim while the last heartbeat is recent", () => {
+  vi.useFakeTimers(); const store = open(directory()); const first = observation(store); const touched = vi.spyOn(fs, "utimesSync"); const looked = vi.spyOn(fs, "statSync");
+  try {
+    for (let i = 0; i < 500; i++) store.observe({ ...first, attemptId: `a-${i}` });
+    expect(touched).not.toHaveBeenCalled(); expect(looked).not.toHaveBeenCalled();
+    stall(10_001); for (let i = 0; i < 500; i++) store.observe({ ...first, attemptId: `b-${i}` });
+    expect(touched).toHaveBeenCalledOnce();
+  } finally { touched.mockRestore(); looked.mockRestore(); vi.useRealTimers(); }
 });

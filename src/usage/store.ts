@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { addTokens, boundedString, object, TOKEN_KEYS, utcTimestamp, usageProvider, validateAccount, validateObservation, validateRates, validateTokens, zeroTokens } from "./types.js";
 import type { Subscription, UsageAccount, UsageAggregate, UsageDelta, UsageObservation, UsageProvider, UsageSnapshot, UsageGap } from "./types.js";
 import { endSubscription, setSubscription, validateSubscriptions } from "./subscriptions.js";
-import { renameWithRetry } from "../utils/rename-with-retry.js";
+import { isTemporaryFileLock, renameWithRetry } from "../utils/rename-with-retry.js";
 
 const MAX_RECORD_BYTES = 64 * 1024;
 /** How long a compacted attempt keeps its deduplication tombstone. Revisions come only from the
@@ -18,6 +18,9 @@ const COMPLETED_ATTEMPT_RETENTION_MS = 24 * 3600_000;
  * bytes survive a process crash; a power loss or OS crash can lose about the last 100 ms of
  * observations, and the next writer marks the interruption as an unclean-shutdown or torn-tail gap. */
 const JOURNAL_SYNC_DELAY_MS = 100;
+/** How often in a row a compaction may wait for the next one because another program has the
+ * manifest open. A lock that outlasts them is not a passing scan. */
+const MAX_POSTPONED_COMPACTIONS = 3;
 /** compactedAt is the compaction time, or the attempt's own timestamp when that is later, so it
  * bounds the attempt timestamp from above. Tombstones written before it existed have none. */
 interface CompletedAttempt { attemptId: string; revision: number; fingerprint: string; compactedAt?: string }
@@ -104,6 +107,8 @@ function atomicWrite(directory: string, name: string, value: unknown): void {
  * "-hb" as part of the instance ID, so after a downgrade they still judge such a claim by its PID.
  * ".hb" was written by builds of this format before its release. */
 const CLAIM = /^writer\.([a-f0-9]*)\.(\d+)\.([a-zA-Z0-9-]+?)([.-]hb)?\.lock$/;
+/** A dead writer's claim after its takeover. Kept until the gap it stands for is recorded. */
+const REVOKED = /^revoked\.([a-f0-9]*)\.(\d+)\.([a-zA-Z0-9-]+)$/;
 const HEARTBEAT_MS = 10_000;
 const STALE_HEARTBEAT_MS = 3 * HEARTBEAT_MS;
 /** Another writer holds the store. A retry can succeed once that writer exits or its heartbeat
@@ -121,7 +126,7 @@ const ownedClaims = new Set<string>();
  * fresh. A claim from before heartbeats can only be judged by its PID, so on another host never. */
 function claimState(directory: string, entry: string): "live" | "stale" | "gone" {
   const match = CLAIM.exec(entry);
-  if (!match || !Number.isSafeInteger(+match[2]) || +match[2] <= 0) throw new Error("Usage store locked by another writer (unknown owner)");
+  if (!match || !Number.isSafeInteger(+match[2]) || +match[2] <= 0) return "live"; // Not ours to judge.
   if (match[1] === Buffer.from(hostname()).toString("hex")) {
     if (+match[2] === process.pid && !ownedClaims.has(entry)) return "stale";
     try { process.kill(+match[2], 0); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ESRCH") return "stale"; }
@@ -130,26 +135,42 @@ function claimState(directory: string, entry: string): "live" | "stale" | "gone"
   try { return Date.now() - fs.statSync(join(directory, entry)).mtimeMs > STALE_HEARTBEAT_MS ? "stale" : "live"; }
   catch (error) { if (isMissing(error)) return "gone"; throw error; }
 }
-function touch(path: string): void { const now = new Date(); fs.utimesSync(path, now, now); }
+/** Who holds the store and what to do about it. Only a heartbeating claim expires by itself. */
+function lockedError(directory: string, entry: string): UsageStoreLockedError {
+  const match = CLAIM.exec(entry);
+  const owner = match ? `PID ${match[2]} on host ${JSON.stringify(Buffer.from(match[1], "hex").toString())}` : "unknown owner";
+  return new UsageStoreLockedError(`Usage store locked by another writer (${owner}). ${match?.[4]
+    ? "Stop that cc-router first; if it is already gone, its lock expires within 30 seconds."
+    : `This lock does not expire by itself. If no cc-router is running there any more, delete the directory ${join(directory, entry)} and try again.`}`);
+}
+function touch(path: string, now: number): void { fs.utimesSync(path, new Date(now), new Date(now)); }
+/** Remove a claim. It is already gone if another writer took over. */
+function release(claim: string): void { try { fs.rmdirSync(claim); } catch (error) { if (!isMissing(error)) throw error; } }
 
 /** Each contender owns a unique claim before scanning: two simultaneous contenders
  * can both lose, but cannot both win. Dead claims never reuse a pathname, avoiding
- * the stale-lock unlink race that can remove a newly acquired writer's lock. */
-function acquire(directory: string): { claim: string; deadClaims: string[] } {
+ * the stale-lock unlink race that can remove a newly acquired writer's lock.
+ * A dead claim is revoked by renaming it, before the history is read: its owner may only have
+ * stalled (the computer slept), and from then on it finds its claim missing instead of writing. */
+function acquire(directory: string): { claim: string; claimedAt: number } {
   const host = Buffer.from(hostname()).toString("hex");
   const name = `writer.${host}.${process.pid}.${randomUUID()}-hb.lock`;
   const claim = join(directory, name); fs.mkdirSync(claim, { mode: 0o700 }); ownedClaims.add(name);
-  const deadClaims: string[] = [];
   try {
-    touch(claim); // The heartbeat clock is Date, not the file system's.
+    const claimedAt = Date.now(); touch(claim, claimedAt); // The heartbeat clock is Date, not the file system's.
+    const dead: string[] = [];
     for (const entry of fs.readdirSync(directory)) {
       if (entry === name || !entry.startsWith("writer.") || !entry.endsWith(".lock")) continue;
       const state = claimState(directory, entry);
-      if (state === "live") throw new UsageStoreLockedError("Usage store locked by another writer");
-      if (state === "stale") deadClaims.push(join(directory, entry));
+      if (state === "live") throw lockedError(directory, entry);
+      if (state === "stale") dead.push(entry);
     }
-    return { claim, deadClaims };
-  } catch (error) { disown(claim); fs.rmdirSync(claim); throw error; }
+    for (const entry of dead) {
+      try { renameWithRetry(join(directory, entry), join(directory, entry.replace(CLAIM, "revoked.$1.$2.$3"))); }
+      catch (error) { if (!isMissing(error)) throw error; } // Its owner closed the store in this moment.
+    }
+    return { claim, claimedAt };
+  } catch (error) { disown(claim); release(claim); throw error; }
 }
 /** A claim this process no longer owns (closed, or kept as an uncertainty marker) is judged like
  * any leftover, so a later writer in this process records its gap and takes it over. */
@@ -382,9 +403,9 @@ function load(directory: string): Loaded {
           addGap(state, { id: entry, start, reason: "Usage persistence failure may have lost observations." });
         }
         // A heartbeating claim's mtime is its last heartbeat, so the gap starts there, not at the writer's start.
-        const claim = CLAIM.exec(entry);
-        if (claim) {
-          try { if (claimState(directory, entry) === "stale") addGap(state, { id: `dead-${claim[3]}`, start: new Date(fs.statSync(join(directory, entry)).mtimeMs).toISOString(), reason: "Unclean shutdown detected: a dead writer may have lost unrecorded usage." }); }
+        const dead = REVOKED.exec(entry) ?? CLAIM.exec(entry);
+        if (dead) {
+          try { if (REVOKED.test(entry) || claimState(directory, entry) === "stale") addGap(state, { id: `dead-${dead[3]}`, start: new Date(fs.statSync(join(directory, entry)).mtimeMs).toISOString(), reason: "Unclean shutdown detected: a dead writer may have lost unrecorded usage." }); }
           catch { /* Unreadable, or retired meanwhile by the writer recovering it: that writer records the gap. */ }
         }
       }
@@ -408,9 +429,16 @@ export class UsageStore {
   private unsyncedFrom?: string;
   private syncTimer?: NodeJS.Timeout;
   private heartbeat?: NodeJS.Timeout;
-  private constructor(private readonly directory: string, private readonly claim: string, private state: State, private manifest: Manifest) {}
+  /** Another writer took over: this store never writes again, whoever holds the claim now. */
+  private displaced = false;
+  private onDisplaced?: (since: string) => void;
+  private postponedCompactions = 0;
+  private constructor(private readonly directory: string, private readonly claim: string, private renewedAt: number, private state: State, private manifest: Manifest) {}
 
-  static open(directory: string): UsageStore {
+  /** `onDisplaced` runs once if another writer takes this store over, with the time since when
+   * its usage may be missing. It is called in the middle of a write, so it must not reopen the
+   * store itself. */
+  static open(directory: string, onDisplaced?: (since: string) => void): UsageStore {
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 }); fs.chmodSync(directory, 0o700);
     const lock = acquire(directory);
     let store: UsageStore | undefined;
@@ -419,6 +447,9 @@ export class UsageStore {
       if (fs.existsSync(initializing) && !fs.existsSync(join(directory, "manifest.json"))) {
         finishInitialization(directory, manifestFrom(fs.readFileSync(initializing, "utf8")));
       }
+      // Listed before the history is read: a displaced owner can still add a marker, and one that
+      // was not read may not be removed below.
+      const markers = fs.readdirSync(directory).filter(entry => /^gap-[a-f0-9-]+$/.test(entry) || REVOKED.test(entry));
       const loaded = load(directory);
       const state = loaded.state;
       let manifest = loaded.manifest;
@@ -432,29 +463,37 @@ export class UsageStore {
         fs.unlinkSync(initializing); syncDirectory(directory);
       }
       if (loaded.manifest) readTombstoneAges(directory, loaded.manifest, state);
-      store = new UsageStore(directory, lock.claim, state, manifest);
-      if (loaded.tornBytes !== undefined) {
+      store = new UsageStore(directory, lock.claim, lock.claimedAt, state, manifest);
+      const takeover = markers.some(entry => REVOKED.test(entry));
+      if (loaded.tornBytes !== undefined && !takeover) {
         if (!store.recordGap(tailGapStart(state))) throw new Error("Unable to preserve torn-tail recovery boundary");
+        markers.push(store.gapId);
         const fd = fs.openSync(join(directory, manifest.journal), "r+");
         try { fs.ftruncateSync(fd, loaded.tornBytes); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
       }
-      store.fd = fs.openSync(join(directory, manifest.journal), "a", 0o600);
-      fs.fchmodSync(store.fd, 0o600);
       const recoveredAt = new Date().toISOString();
-      for (const gap of state.gaps ?? []) {
-        if (!gap.end) store.append({ version: 1, type: "gap", gap: { ...gap, end: gap.start > recoveredAt ? gap.start : recoveredAt } });
+      const closedGaps = (state.gaps ?? []).filter(gap => !gap.end).map((gap): RecordEntry => ({ version: 1, type: "gap", gap: { ...gap, end: gap.start > recoveredAt ? gap.start : recoveredAt } }));
+      if (takeover) {
+        // The owner may only have stalled, halfway through a write even. Its descriptor stays on
+        // the old journal, so nothing it still writes can reach the history from here on.
+        for (const gap of closedGaps) applyRecord(state, gap);
+        store.publish(state, renameWithRetry);
+      } else {
+        store.fd = fs.openSync(join(directory, manifest.journal), "a", 0o600);
+        fs.fchmodSync(store.fd, 0o600);
+        for (const gap of closedGaps) store.append(gap);
       }
       store.gapId = `gap-${randomUUID()}`; store.gapStart = undefined;
       // Closed gaps are durable before uncertainty markers or dead claims retire.
-      for (const entry of fs.readdirSync(directory)) if (/^gap-[a-f0-9-]+$/.test(entry)) fs.rmdirSync(join(directory, entry));
-      for (const dead of lock.deadClaims) fs.rmdirSync(dead);
+      for (const entry of markers) fs.rmdirSync(join(directory, entry));
       syncDirectory(directory);
-      const owner = store; owner.heartbeat = setInterval(() => owner.beat(), HEARTBEAT_MS); owner.heartbeat.unref?.();
+      const owner = store; owner.onDisplaced = onDisplaced;
+      owner.heartbeat = setInterval(() => owner.beat(), HEARTBEAT_MS); owner.heartbeat.unref?.();
       return store;
     } catch (error) {
       if (store?.fd !== undefined) fs.closeSync(store.fd);
       disown(lock.claim);
-      if (!store || store.recordGap()) fs.rmdirSync(lock.claim);
+      if (!store || store.recordGap()) release(lock.claim);
       throw error;
     }
   }
@@ -463,6 +502,7 @@ export class UsageStore {
   snapshot(): UsageSnapshot { return UsageStore.publicSnapshot(this.state); }
   private assertWritable(): void {
     if (this.closed) throw new Error("Usage store is closed");
+    if (this.displaced) throw new UsageStoreLockedError("Another writer took over the usage store; reopen it before writing");
     if (this.failed) throw new Error("Usage persistence failed; reopen the store before writing");
   }
   private recordGap(start = new Date().toISOString()): boolean {
@@ -481,26 +521,41 @@ export class UsageStore {
     this.assertWritable(); const end = new Date().toISOString();
     this.append({ version: 1, type: "gap", gap: { id: `closed-${randomUUID()}`, start: start < end ? start : end, end, reason } });
   }
-  /** A missing claim means another writer judged this one stale and took over: stop writing. */
-  private beat(): void {
-    if (this.closed) return;
-    try { touch(this.claim); }
+  /** Renew the claim. A missing one means another writer judged it stale and took over: stop
+   * writing. What was written since the last renewal may be missing from the history now, and
+   * `affectedAt` is the timestamp of an observation that will be. */
+  private beat(affectedAt?: string): void {
+    if (this.closed || this.displaced) return;
+    const now = Date.now();
+    try { touch(this.claim, now); this.renewedAt = now; }
     catch (error) {
-      if (!isMissing(error) || this.failed) return; // Any other failure only ages the claim.
-      this.recordGap(); this.failed = true; warn(this.state, "Another writer took over the usage store; history may be incomplete. Reopen the store before writing.");
+      if (!isMissing(error)) return; // Any other failure only ages the claim.
+      this.displaced = true;
+      const renewedAt = new Date(Math.min(this.renewedAt, now)).toISOString();
+      const since = affectedAt !== undefined && affectedAt < renewedAt ? affectedAt : renewedAt;
+      if (!this.failed) { this.recordGap(since); this.failed = true; warn(this.state, "Another writer took over the usage store; history may be incomplete. Reopen the store before writing."); }
+      this.onDisplaced?.(since);
     }
   }
+  /** Whether this writer still holds the store, looked up now. */
+  ownsClaim(): boolean { this.beat(); return !this.displaced; }
+  private assertOwner(affectedAt?: string): void { this.assertWritable(); this.beat(affectedAt); this.assertWritable(); }
   private storageFailure(error: unknown, affectedAt?: string): never {
     this.recordGap(affectedAt); this.failed = true; warn(this.state, "Usage persistence failed; history may be incomplete. Reopen the store before writing."); throw error;
   }
   private append(record: RecordEntry): void {
     this.assertWritable();
+    const ts = record.type === "observation" ? record.observation.ts : undefined;
+    // A claim can be taken over only once its heartbeat is STALE_HEARTBEAT_MS old. While the last one
+    // is recent nobody can have, so the many appends in between spend no file system call on it. After
+    // a stall (sleep, a blocked process) it is older by the wall clock, which also judges the claim.
+    const age = Date.now() - this.renewedAt;
+    if (age < 0 || age > HEARTBEAT_MS) this.assertOwner(ts);
     // Validate before touching disk. A failed append cannot mutate committed state.
     applyRecord(this.state, record, false);
     const bytes = Buffer.from(JSON.stringify(record) + "\n");
     if (bytes.length > MAX_RECORD_BYTES) throw new Error("Usage record exceeds size limit");
     // Identity and gap records sync at once: account transitions and recovery order later steps after them.
-    const ts = record.type === "observation" ? record.observation.ts : undefined;
     const unsyncedFrom = ts !== undefined && (this.unsyncedFrom === undefined || ts < this.unsyncedFrom) ? ts : this.unsyncedFrom;
     try {
       let written = 0;
@@ -565,7 +620,7 @@ export class UsageStore {
     return matches[0];
   }
   private writeSubscriptions(subscriptions: Subscription[]): void {
-    this.assertWritable();
+    this.assertOwner();
     try { atomicWrite(this.directory, "subscriptions.json", { version: 1, subscriptions }); }
     catch (error) { this.storageFailure(error); }
     this.state.subscriptions = subscriptions;
@@ -582,9 +637,10 @@ export class UsageStore {
   compact(): void {
     this.assertWritable(); this.flush();
     const now = Date.now(); const stamp = new Date(now).toISOString(); const cutoff = new Date(now - COMPLETED_ATTEMPT_RETENTION_MS).toISOString();
-    // An empty journal means the published state already holds everything: rewrite it only to age out tombstones.
-    if (fs.fstatSync(this.fd!).size === 0 && !this.state.completedAttempts.some(entry => entry.compactedAt === undefined || entry.compactedAt < cutoff)) return;
-    this.beat(); this.assertWritable(); // Never publish over the generation of a writer that took over.
+    // An empty journal means the published state already holds everything: rewrite it only to age out
+    // tombstones, or to compact what a takeover carried over as it was.
+    if (fs.fstatSync(this.fd!).size === 0 && !this.state.observations.some(entry => entry.complete || entry.settled) && !this.state.completedAttempts.some(entry => entry.compactedAt === undefined || entry.compactedAt < cutoff)) return;
+    this.assertOwner();
     const next = structuredClone(this.state);
     const completed = new Set(next.observations.filter(entry => entry.complete || entry.settled).map(entry => entry.attemptId));
     const groups = new Map<string, UsageAggregate>();
@@ -613,16 +669,49 @@ export class UsageStore {
     });
     next.observations = next.observations.filter(entry => !entry.complete && !entry.settled);
     next.deltas = next.deltas.filter(entry => !completed.has(entry.attemptId)); next.aggregates = [...groups.values()];
+    const current = this.manifest;
+    try { this.publish(next, (from, to) => fs.renameSync(from, to)); this.postponedCompactions = 0; }
+    catch (error) {
+      if (this.displaced) throw error; // Already recorded; the store belongs to another writer now.
+      // The router compacts while it serves, so it never waits for the lock: until the manifest
+      // names the new generation nothing has changed, and the next compaction does all of this work.
+      if (this.manifest === current && isTemporaryFileLock(error) && this.postponedCompactions < MAX_POSTPONED_COMPACTIONS) { this.postponedCompactions++; return; }
+      this.storageFailure(error);
+    }
+  }
+  /** Write `next` as a new generation and make it the current one. Until the manifest names it,
+   * a failure leaves the previous generation in place. */
+  private publish(next: State, rename: (from: string, to: string) => void): void {
     const id = randomUUID(); const manifest: Manifest = { version: 1, state: `state-${id}.json`, journal: `journal-${id}.jsonl` };
-    const previous = this.manifest; let nextFd: number | undefined;
+    const previous = this.manifest; const temp = join(this.directory, `.manifest.json.${id}.tmp`); let nextFd: number | undefined;
     try {
-      createFile(join(this.directory, manifest.state), JSON.stringify(stateFile(next))); createFile(join(this.directory, tombstonesName(manifest)), JSON.stringify(tombstonesFile(next))); createFile(join(this.directory, manifest.journal), "");
+      createFile(join(this.directory, manifest.state), JSON.stringify(stateFile(next)));
+      createFile(join(this.directory, tombstonesName(manifest)), JSON.stringify(tombstonesFile(next)));
+      createFile(join(this.directory, manifest.journal), "");
       nextFd = fs.openSync(join(this.directory, manifest.journal), "a");
-      atomicWrite(this.directory, "manifest.json", manifest);
-      fs.closeSync(this.fd!); this.fd = nextFd; nextFd = undefined; this.state = next; this.manifest = manifest;
-      // Publication is committed. Leftover old generations are harmless on crash.
-      fs.unlinkSync(join(this.directory, previous.state)); fs.rmSync(join(this.directory, tombstonesName(previous)), { force: true }); fs.unlinkSync(join(this.directory, previous.journal)); syncDirectory(this.directory);
-    } catch (error) { if (nextFd !== undefined) fs.closeSync(nextFd); this.storageFailure(error); }
+      createFile(temp, JSON.stringify(manifest) + "\n");
+      this.assertOwner(); // Writing a large state is the longest step: never publish over the generation of a writer that took over meanwhile.
+      rename(temp, join(this.directory, "manifest.json"));
+    } catch (error) {
+      if (nextFd !== undefined) fs.closeSync(nextFd);
+      this.discard(manifest, temp); throw error;
+    }
+    const previousFd = this.fd; this.fd = nextFd; this.state = next; this.manifest = manifest;
+    if (previousFd !== undefined) fs.closeSync(previousFd);
+    syncDirectory(this.directory);
+    // Publication is committed. Leftover old generations are harmless, after a crash or because a scan has one open.
+    for (const name of [previous.state, tombstonesName(previous), previous.journal]) {
+      try { fs.unlinkSync(join(this.directory, name)); } catch (error) { if (!isMissing(error) && !isTemporaryFileLock(error)) throw error; }
+    }
+    syncDirectory(this.directory);
+  }
+  /** Best effort. A failed rename can still have happened on a network file system, so a
+   * generation the manifest names stays. */
+  private discard(manifest: Manifest, temp: string): void {
+    try {
+      if (manifestFrom(fs.readFileSync(join(this.directory, "manifest.json"), "utf8")).state === manifest.state) return;
+      for (const path of [temp, ...[manifest.state, tombstonesName(manifest), manifest.journal].map(name => join(this.directory, name))]) fs.rmSync(path, { force: true });
+    } catch { /* Unpublished files are harmless. */ }
   }
   close(): void {
     if (this.closed) return; this.closed = true;
@@ -633,9 +722,8 @@ export class UsageStore {
     finally {
       try { if (this.fd !== undefined) { fs.closeSync(this.fd); this.fd = undefined; } }
       finally {
-        // The claim is already gone if another writer took over.
         disown(this.claim);
-        if (!this.failed || this.recordGap()) { try { fs.rmdirSync(this.claim); } catch (error) { if (!isMissing(error)) throw error; } }
+        if (!this.failed || this.recordGap()) release(this.claim);
       }
     }
   }

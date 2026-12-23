@@ -32,11 +32,11 @@ export function startUsageRuntime(directory: string, accounts: readonly Configur
   const warnings = new Set<string>();
   const unmeasured = new Set<UsageProvider>(["xai_subscription", ...options.unmeasuredProviders ?? []]);
   const startedAt = new Date().toISOString();
-  /** Returns the failure, if any. A late open records the span it could not record. */
-  const open = (late = false): unknown => {
+  /** Returns the failure, if any. With `since`, the span from then on is recorded as a gap. */
+  const open = (since?: string): unknown => {
     try {
-      store = UsageStore.open(directory);
-      if (late) store.addClosedGap(startedAt, "Usage was not recorded while another writer still held the usage history.");
+      store = UsageStore.open(directory, displaced);
+      if (since !== undefined) store.addClosedGap(since, "Usage was not recorded while another writer held the usage history.");
       const configured = typeof accounts === "function" ? accounts() : accounts;
       recoverAccountTransitionOnStart(store, directory, configured);
       reconcileUsageAccounts(store, configured);
@@ -55,12 +55,25 @@ export function startUsageRuntime(directory: string, accounts: readonly Configur
       failed = true; return error;
     }
   };
-  const retryClaim = (attempt: number): void => {
-    const delay = CLAIM_RETRY_DELAYS_MS[attempt]; if (delay === undefined) return;
-    retry = setTimeout(() => { retry = undefined; if (!closed && open(true) instanceof UsageStoreLockedError) retryClaim(attempt + 1); }, delay);
-    retry.unref?.();
+  /** Try again after each delay for as long as another writer holds the store, then say why it stays unavailable. */
+  const retryClaim = (error: unknown, since: string, [delay, ...later]: readonly number[] = CLAIM_RETRY_DELAYS_MS): void => {
+    if (error === undefined) return;
+    if (delay === undefined || !(error instanceof UsageStoreLockedError)) {
+      console.warn(`Warning: token usage is not recorded until the router restarts. ${error instanceof Error ? error.message : String(error)}`); return;
+    }
+    retry = setTimeout(() => retryClaim(open(since), since, later), delay); retry.unref?.();
   };
-  if (open() instanceof UsageStoreLockedError) retryClaim(0);
+  /** A stall of over 30 s (the computer slept) lets another writer take the store, usually a CLI
+   * command that is done a moment later. Claim it again instead of staying unavailable until a
+   * restart. Not right here: this runs in the middle of a write to the store being replaced. */
+  function displaced(since: string): void {
+    failed = true; unregister?.(); unregister = undefined; clearTimeout(retry);
+    retry = setTimeout(() => {
+      try { store?.close(); } catch { /* It keeps its own uncertainty markers. */ }
+      store = undefined; retryClaim(open(since), since);
+    }, 0);
+  }
+  retryClaim(open(), startedAt);
   try { overrides = readPricingOverrides(join(directory, "pricing.json")); }
   catch { pricingInvalid = true; warnings.add("Invalid pricing overrides: observations remain unpriced until restart with valid configuration."); }
   const available = (): UsageStore => { if (!store || closed || failed) throw new UsageUnavailableError(); return store; };
