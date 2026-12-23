@@ -170,6 +170,33 @@ it; see [telemetry.md](telemetry.md) for the complete inventory.
 
 ---
 
+## Usage history is locked by another writer
+
+`Usage store locked by another writer (PID … on host "…")` appears when you
+add, remove or rename an account, or change a subscription, while the command
+cannot reach the running router. The router's log (`cc-router logs`) shows it
+when the router itself cannot record usage.
+
+- **A router is running.** Stop it with `cc-router stop --keep-config`. If it
+  listens on another port, set the `PORT` environment variable to that port, so
+  that the command reaches it. Two routers must not share one accounts file.
+- **The router is gone.** Its lock expires within 30 seconds. Try again then.
+- **The message says the lock does not expire by itself.** A cc-router up to
+  0.13.1 left it, for example in a container that was removed: a new container
+  has another host name and cannot check whether the old router still runs. Make
+  sure no cc-router uses this directory any more, then delete the directory
+  named in the message, for example:
+
+  ```bash
+  rmdir ~/.cc-router/usage/writer.<host>.<pid>.<id>.lock
+  ```
+
+  In PowerShell, use `Remove-Item` with the same path. The lock is an empty
+  directory. Delete nothing else there: the other files are your usage history.
+  Restart the router afterwards.
+
+---
+
 ## Docker: cc-router container exits immediately
 
 Check logs:

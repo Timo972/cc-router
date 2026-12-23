@@ -8,6 +8,34 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- `accounts add`, `remove` and `rename` now name the running router and say what
+  to do when they cannot reach it and must not change `accounts.json` behind its
+  back. Set `PORT` if it listens on another port.
+
+### Fixed
+
+- The usage history no longer grows with every request forever, and an idle
+  router no longer rewrites it every 5 minutes. A downgrade to 0.13.1 still
+  reads it.
+- Recording usage no longer waits for the disk on every event. A power loss can
+  cost about the last 100 ms of observations, which the history then marks as a
+  gap.
+- The usage lock of a router that was killed, or whose computer changed its host
+  name, expires after 30 seconds instead of blocking the history and every
+  account change. **A lock left by 0.13.1 or older under another host name, for
+  example by a removed container, still has to be deleted by hand:** see
+  [troubleshooting](docs/troubleshooting.md#usage-history-is-locked-by-another-writer).
+- After a sleep of the computer or another long stall, a router whose usage
+  history was taken over by another command claims it again, and neither can
+  damage what the other wrote.
+- Damaged or unavailable usage history no longer blocks adding, removing or
+  renaming accounts, and an unusual account id no longer blocks saving a
+  refreshed token.
+- On Windows, a virus scanner or indexer that has a usage file open for a moment
+  no longer stops the recording of usage until the next restart.
+
 ---
 
 ## [0.13.1] — 2026-11-06

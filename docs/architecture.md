@@ -127,8 +127,18 @@ tokens twice. OpenAI cached input is separated from its inclusive input total;
 Anthropic input, cache-read and cache-write counts are already disjoint.
 
 Only the service (or an exclusively locked offline mutation) writes history.
+The writer holds a claim directory whose modification time it renews every 10
+seconds. A claim older than 30 seconds can be taken over: the new writer renames
+it away, then continues in a new generation, so a writer that only stalled (a
+sleeping laptop) cannot reach the history any more. That writer looks for its
+claim before the first write after a stall, stops, and claims the store again.
+While a live writer holds the claim, account changes that do not go through it
+are refused, because its in-memory accounts would overwrite them; token saves
+are never refused.
+
 Compaction publishes immutable hourly aggregate generations through an atomic
-manifest. Offline reads never repair or truncate journals. Corruption and
+manifest. State files contain only fields that 0.13.1 can read, so a downgrade
+keeps the history; newer bookkeeping goes into a file beside them. Offline reads never repair or truncate journals. Corruption and
 missing coverage are explicit rather than silently replaced with zero totals.
 Account profile metadata remains in the existing ephemeral `AccountInfoCache`;
 the usage ledger must not copy that private object into persisted history.

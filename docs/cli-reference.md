@@ -229,3 +229,9 @@ that have not reached the journal; recovery and storage errors are surfaced
 rather than presented as complete usage. A pending account-identity transition
 requires recovery before read-only offline reports are available; restart the
 router to recover it.
+
+One router writes this history at a time. While it runs, commands that cannot
+reach it (another port, a timeout) refuse to add, remove or rename accounts,
+because the router would undo the change with its next token refresh. Stop it,
+or set `PORT` to its port. If the lock of a router that is gone remains, see
+[Usage history is locked by another writer](troubleshooting.md#usage-history-is-locked-by-another-writer).
