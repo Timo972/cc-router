@@ -5,9 +5,10 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createAnthropicRefreshMiddleware,
   createAnthropicRoutingMiddleware,
+  sendAnthropicNoEligibleResponse,
 } from "../proxy/anthropic-routing.js";
 import { SessionRouter } from "../proxy/session-router.js";
-import { TokenPool } from "../proxy/token-pool.js";
+import { NoEligibleAccountError, TokenPool } from "../proxy/token-pool.js";
 import { createLocalRoutingErrorLog } from "../proxy/stats.js";
 import {
   needsRefresh,
@@ -145,7 +146,7 @@ describe("production Anthropic routing middleware", () => {
         type: "error",
         error: {
           type: "rate_limit_error",
-          message: "All configured accounts are unavailable for the requested model",
+          message: "All available accounts are paused for the requested model (limit reached or overloaded); the first one frees up in 3s",
         },
       });
       expect(localFailure).toHaveBeenCalledTimes(1);
@@ -192,7 +193,10 @@ describe("production Anthropic routing middleware", () => {
 
       expect(response.status).toBe(429);
       expect(response.headers["retry-after"]).toBeUndefined();
-      expect(JSON.parse(response.body).error.type).toBe("rate_limit_error");
+      expect(JSON.parse(response.body).error).toEqual({
+        type: "rate_limit_error",
+        message: "All available accounts are paused for the requested model (limit reached or overloaded)",
+      });
       expect(forwarded).not.toHaveBeenCalled();
       expect(sessionRouter.getBindingCount()).toBe(0);
     } finally {
@@ -634,5 +638,52 @@ describe("Anthropic refresh middleware after an upstream 401", () => {
       vi.unstubAllGlobals();
       await close(server);
     }
+  });
+});
+
+describe("sendAnthropicNoEligibleResponse", () => {
+  function capture(error: NoEligibleAccountError, now: number) {
+    const headers: Record<string, string> = {};
+    let status = 0;
+    let body: unknown;
+    const response = {
+      setHeader: (name: string, value: string) => { headers[name] = value; },
+      status: (code: number) => {
+        status = code;
+        return { json: (payload: unknown) => { body = payload; } };
+      },
+    };
+    sendAnthropicNoEligibleResponse(error, response as never, now);
+    return { headers, status, body: body as { error: { type: string; message: string } } };
+  }
+
+  it("says when the first limited account frees up, in minutes or hours", () => {
+    const now = 1_000_000;
+    const minutes = capture(new NoEligibleAccountError("rate_limited", 2, now + 12 * 60_000 - 500), now);
+    expect(minutes.status).toBe(429);
+    expect(minutes.headers["Retry-After"]).toBe("720");
+    expect(minutes.body.error.message).toBe(
+      "All available accounts are paused for the requested model (limit reached or overloaded); the first one frees up in 12m",
+    );
+
+    const hours = capture(new NoEligibleAccountError("rate_limited", 2, now + (2 * 60 + 13) * 60_000), now);
+    expect(hours.body.error.message).toBe(
+      "All available accounts are paused for the requested model (limit reached or overloaded); the first one frees up in 2h 13m",
+    );
+
+    const due = capture(new NoEligibleAccountError("rate_limited", 1, now - 1), now);
+    expect(due.headers["Retry-After"]).toBe("0");
+    expect(due.body.error.message).toBe(
+      "All available accounts are paused for the requested model (limit reached or overloaded); the first one frees up in a moment",
+    );
+  });
+
+  it("keeps the generic message for accounts that are unavailable for other reasons", () => {
+    const unavailable = capture(new NoEligibleAccountError("unavailable", 2), 0);
+    expect(unavailable.status).toBe(503);
+    expect(unavailable.body.error).toEqual({
+      type: "service_unavailable",
+      message: "All configured accounts are unavailable for the requested model",
+    });
   });
 });
