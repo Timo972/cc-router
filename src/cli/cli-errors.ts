@@ -9,6 +9,7 @@
 import chalk from "chalk";
 import { SetupDiagnosticError, isPromptCancellation } from "../telemetry/setup-diagnostics.js";
 import { ConfigFileError } from "../config/config-file-error.js";
+import { AccountsInUseError } from "../usage/account-lifecycle.js";
 
 /**
  * A wrong argument, not a failure: the command never started work, so there is
@@ -40,6 +41,8 @@ export function describeExpectedCliError(error: unknown): ExpectedCliError | nul
   // accounts.json or config.json the operator has to repair: the message names
   // the file and what is wrong with it, and a stack would only bury that.
   if (error instanceof ConfigFileError) return { message: chalk.red(`✗ ${error.message}`), exitCode: 1 };
+  // A running router the operator has to stop first: the message says how.
+  if (error instanceof AccountsInUseError) return { message: chalk.red(`✗ ${error.message}`), exitCode: 1 };
   if (error instanceof SetupDiagnosticError && error.classification.expected) {
     return { message: chalk.red(`✗ ${error.message}`), exitCode: 1 };
   }

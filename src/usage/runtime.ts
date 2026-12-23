@@ -1,7 +1,7 @@
-import { recoverAccountTransition, reconcileUsageAccounts, registerUsageWriter } from "./account-lifecycle.js";
+import { recoverAccountTransitionOnStart, reconcileUsageAccounts, registerUsageWriter } from "./account-lifecycle.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
-import { UsageStore } from "./store.js";
+import { UsageStore, UsageStoreLockedError } from "./store.js";
 import { queryUsage } from "./query.js";
 import { lookupUsageRates, readPricingOverrides, type PricingOverride } from "./pricing.js";
 import { observeEntryUsage, type LogEntry, type UsageCaptureEvent } from "../proxy/stats.js";
@@ -13,33 +13,67 @@ const count = (v: unknown): v is number => typeof v === "number" && Number.isSaf
 const record = (v: unknown): Record<string, unknown> | undefined => v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
 const validModel = (v: unknown): v is string => typeof v === "string" && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]{0,127}$/.test(v);
 
-export function startUsageRuntime(directory: string, accounts: readonly ConfiguredUsageAccount[], options: { compactIntervalMs?: number; unmeasuredProviders?: UsageProvider[] } = {}) {
+/** Another writer can still hold the store at startup: an older router that is still shutting
+ * down, or a writer on another host that died less than 30 s ago (its heartbeat is not stale yet).
+ * Try the claim again a few times, about 75 s in all, instead of staying unavailable. */
+const CLAIM_RETRY_DELAYS_MS = [5_000, 10_000, 20_000, 40_000];
+
+/** Pass the accounts as a function when they can change while the runtime runs: a retry reads
+ * them again, since accounts.json may have changed while another writer held the store. */
+export function startUsageRuntime(directory: string, accounts: readonly ConfiguredUsageAccount[] | (() => readonly ConfiguredUsageAccount[]), options: { compactIntervalMs?: number; unmeasuredProviders?: UsageProvider[] } = {}) {
   let store: UsageStore | undefined;
   let unregister: (() => void) | undefined;
   let closed = false;
   let failed = false;
+  let retry: NodeJS.Timeout | undefined;
   let overrides: PricingOverride[] = [];
   let pricingInvalid = false;
   const active = new Set<() => void>();
   const warnings = new Set<string>();
   const unmeasured = new Set<UsageProvider>(["xai_subscription", ...options.unmeasuredProviders ?? []]);
-  try {
-    store = UsageStore.open(directory);
-    recoverAccountTransition(store, directory, accounts);
-    reconcileUsageAccounts(store, accounts);
-    unregister = registerUsageWriter(directory, store, () => { failed = true; });
-  } catch {
-    // Initialization may fail after UsageStore.open() has claimed the journal
-    // and before the runtime becomes usable. Do not leave that partial owner
-    // alive: the server continues booting with a failed runtime, and later
-    // account mutations must still be able to recover/open the store.
-    try { unregister?.(); } finally {
-      unregister = undefined;
-      try { store?.close(); } catch { /* preserve the original init failure */ }
-      store = undefined;
+  const startedAt = new Date().toISOString();
+  /** Returns the failure, if any. With `since`, the span from then on is recorded as a gap. */
+  const open = (since?: string): unknown => {
+    try {
+      store = UsageStore.open(directory, displaced);
+      if (since !== undefined) store.addClosedGap(since, "Usage was not recorded while another writer held the usage history.");
+      const configured = typeof accounts === "function" ? accounts() : accounts;
+      recoverAccountTransitionOnStart(store, directory, configured);
+      reconcileUsageAccounts(store, configured);
+      unregister = registerUsageWriter(directory, store, () => { failed = true; });
+      failed = false; return undefined;
+    } catch (error) {
+      // Initialization may fail after UsageStore.open() has claimed the journal
+      // and before the runtime becomes usable. Do not leave that partial owner
+      // alive: the server continues booting with a failed runtime, and later
+      // account mutations must still be able to recover/open the store.
+      try { unregister?.(); } finally {
+        unregister = undefined;
+        try { store?.close(); } catch { /* preserve the original init failure */ }
+        store = undefined;
+      }
+      failed = true; return error;
     }
-    failed = true;
+  };
+  /** Try again after each delay for as long as another writer holds the store, then say why it stays unavailable. */
+  const retryClaim = (error: unknown, since: string, [delay, ...later]: readonly number[] = CLAIM_RETRY_DELAYS_MS): void => {
+    if (error === undefined) return;
+    if (delay === undefined || !(error instanceof UsageStoreLockedError)) {
+      console.warn(`Warning: token usage is not recorded until the router restarts. ${error instanceof Error ? error.message : String(error)}`); return;
+    }
+    retry = setTimeout(() => retryClaim(open(since), since, later), delay); retry.unref?.();
+  };
+  /** A stall of over 30 s (the computer slept) lets another writer take the store, usually a CLI
+   * command that is done a moment later. Claim it again instead of staying unavailable until a
+   * restart. Not right here: this runs in the middle of a write to the store being replaced. */
+  function displaced(since: string): void {
+    failed = true; unregister?.(); unregister = undefined; clearTimeout(retry);
+    retry = setTimeout(() => {
+      try { store?.close(); } catch { /* It keeps its own uncertainty markers. */ }
+      store = undefined; retryClaim(open(since), since);
+    }, 0);
   }
+  retryClaim(open(), startedAt);
   try { overrides = readPricingOverrides(join(directory, "pricing.json")); }
   catch { pricingInvalid = true; warnings.add("Invalid pricing overrides: observations remain unpriced until restart with valid configuration."); }
   const available = (): UsageStore => { if (!store || closed || failed) throw new UsageUnavailableError(); return store; };
@@ -132,7 +166,7 @@ export function startUsageRuntime(directory: string, accounts: readonly Configur
     retire(provider: UsageProvider, alias: string) { return available().retire(provider, alias); },
     setSubscription(account: string, amount: number, from: string) { return available().setSubscription(account, amount, from); },
     endSubscription(account: string, on: string) { return available().endSubscription(account, on); },
-    close(): void { if (closed) return; for (const stop of active) stop(); closed = true; clearInterval(timer); unregister?.(); try { store?.close(); } catch { /* core retains uncertainty markers */ } },
+    close(): void { if (closed) return; for (const stop of active) stop(); closed = true; clearInterval(timer); clearTimeout(retry); unregister?.(); try { store?.close(); } catch { /* core retains uncertainty markers */ } },
   };
 }
 export type UsageRuntime = ReturnType<typeof startUsageRuntime>;

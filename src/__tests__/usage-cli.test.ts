@@ -41,6 +41,8 @@ describe("usage command", () => {
     expect(offline).toHaveBeenCalledOnce();
     const denied = createUsageClient({ ...settings, fetch: vi.fn().mockResolvedValue(new Response("", { status: 401 })) });
     await expect(denied.query({ period: "day" })).rejects.toThrow(/401/);
+    const unavailable = createUsageClient({ ...settings, fetch: vi.fn().mockResolvedValue(new Response("", { status: 503 })) });
+    await expect(unavailable.query({ period: "day" })).rejects.toThrow(/503.*cc-router logs/);
     expect(offline).toHaveBeenCalledOnce();
   });
 });
