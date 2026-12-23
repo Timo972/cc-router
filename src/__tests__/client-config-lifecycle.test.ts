@@ -81,12 +81,18 @@ vi.mock("../interceptor/mitmproxy-manager.js", () => ({
 
 import * as fs from "node:fs";
 import { Command } from "commander";
+import { password } from "@inquirer/prompts";
 import { registerClient } from "../cli/cmd-client.js";
+import { registerConfigure } from "../cli/cmd-configure.js";
 import { runSetupWizard } from "../cli/cmd-setup.js";
+import { maybeSetupPassword } from "../cli/cmd-start.js";
+import { readConfigStrict } from "../config/manager.js";
 import { writeClaudeSettings } from "../utils/claude-config.js";
+import { readCodexRouterConfig } from "../utils/codex-config.js";
 
 const settingsPath = path.join(TEST_STATE.dir, "settings.json");
 const configPath = path.join(TEST_STATE.dir, "config.json");
+const codexPath = path.join(TEST_STATE.dir, "codex-config.toml");
 
 function readJson(file: string): Record<string, any> {
   return JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, any>;
@@ -252,6 +258,173 @@ describe("client config lifecycle", () => {
       desktopEnabled: true,
       desktopAutoStart: true,
       futureClientSetting: "keep",
+    });
+  });
+});
+
+describe("Codex config after a password change", () => {
+  const USER_TOP = "# mine\napproval_policy = \"never\"\n";
+  const USER_END = "[profiles.work]\nmodel = \"gpt-5-codex\"\n";
+  const codex = () => fs.readFileSync(codexPath, "utf-8");
+  const printed = () => vi.mocked(console.log).mock.calls.flat().join("\n");
+  const hasEnvKey = () => codex().includes("env_key = \"CC_ROUTER_TOKEN\"");
+
+  async function configure(...args: string[]): Promise<void> {
+    const program = new Command();
+    program.exitOverride();
+    registerConfigure(program);
+    await program.parseAsync(["node", "cc-router", "configure", ...args]);
+  }
+
+  /** Writes the block with the real command, then forgets what it printed. */
+  async function seed(config: Record<string, unknown>, ...command: string[]): Promise<void> {
+    fs.writeFileSync(configPath, JSON.stringify(config));
+    fs.writeFileSync(codexPath, `${USER_TOP}\n${USER_END}`);
+    if (command[0] === "client") await runClient(...command.slice(1));
+    else await configure(...command);
+    vi.mocked(console.log).mockClear();
+  }
+
+  it("adds env_key when a password is set after Codex was enabled", async () => {
+    await seed({}, "codex", "--port", "4567", "--model", "openai/gpt-5-codex");
+    expect(hasEnvKey()).toBe(false);
+
+    await configure("--set-password", "new-password");
+
+    expect(hasEnvKey()).toBe(true);
+    expect(readCodexRouterConfig()).toMatchObject({
+      baseUrl: "http://localhost:4567/v1",
+      model: "openai/gpt-5-codex",
+    });
+    expect(codex()).toContain(USER_TOP);
+    expect(codex()).toContain(USER_END);
+    expect(printed()).toContain("export CC_ROUTER_TOKEN=");
+    expect(printed()).not.toContain("new-password");
+  });
+
+  it("adds env_key for a generated password too", async () => {
+    await seed({}, "codex");
+    await configure("--generate-password");
+    expect(hasEnvKey()).toBe(true);
+    expect(printed()).toContain("export CC_ROUTER_TOKEN=");
+  });
+
+  it("reminds about CC_ROUTER_TOKEN and leaves the file alone when the password only changes", async () => {
+    await seed({ proxySecret: "old-password" }, "codex");
+    const before = codex();
+    await configure("--set-password", "new-password");
+    expect(codex()).toBe(before);
+    expect(printed()).toContain("export CC_ROUTER_TOKEN=");
+  });
+
+  it("removes env_key with the password, since Codex refuses to start on an unset variable", async () => {
+    await seed({ proxySecret: "old-password" }, "codex", "--port", "4567");
+    expect(hasEnvKey()).toBe(true);
+
+    await configure("--remove-password");
+
+    expect(codex()).not.toContain("env_key");
+    expect(readCodexRouterConfig().baseUrl).toBe("http://localhost:4567/v1");
+    expect(codex()).toContain(USER_TOP);
+    expect(codex()).toContain(USER_END);
+    expect(printed()).not.toContain("export CC_ROUTER_TOKEN=");
+  });
+
+  it("says nothing about Codex, and creates no config, when Codex does not use the router", async () => {
+    fs.writeFileSync(configPath, "{}");
+    await configure("--set-password", "new-password");
+    expect(fs.existsSync(codexPath)).toBe(false);
+    expect(printed()).not.toMatch(/codex|CC_ROUTER_TOKEN/i);
+  });
+
+  it("keeps the new password and prints a hint when the Codex config cannot be updated", async () => {
+    await seed({}, "codex");
+    const broken = codex().replace("[profiles.work]", "[profiles.work");
+    fs.writeFileSync(codexPath, broken);
+    await configure("--set-password", "new-password");
+    expect(readJson(configPath).proxySecret).toBe("new-password");
+    expect(codex()).toBe(broken);
+    expect(printed()).toContain("cc-router cli codex start");
+  });
+
+  it("adds env_key when `cc-router start` sets the server-mode password", async () => {
+    await seed({}, "codex");
+    TEST_STATE.selects.push("generate");
+    await maybeSetupPassword(readConfigStrict());
+    expect(hasEnvKey()).toBe(true);
+
+    await seed({}, "codex");
+    TEST_STATE.selects.push("manual");
+    vi.mocked(password).mockResolvedValueOnce("typed-password");
+    await maybeSetupPassword(readConfigStrict());
+    expect(readJson(configPath).proxySecret).toBe("typed-password");
+    expect(hasEnvKey()).toBe(true);
+  });
+
+  it("adds env_key when the setup wizard sets the password", async () => {
+    await seed({}, "codex");
+    // Paste a token pair, then: configure Claude Code, router elsewhere, generate a password.
+    TEST_STATE.selects.push("manual", "remote", "generate");
+    TEST_STATE.confirms.push(true, true);
+    TEST_STATE.inputs.push("max-1", "https://router.example");
+    vi.mocked(password).mockResolvedValueOnce("sk-ant-oat01-access").mockResolvedValueOnce("sk-ant-ort01-refresh");
+    await runSetupWizard({ addMode: true });
+    expect(readJson(configPath).proxySecret).toMatch(/./);
+    expect(hasEnvKey()).toBe(true);
+  });
+
+  describe("on a client machine", () => {
+    const REMOTE = "https://router.example";
+    const client = (remoteSecret?: string) => ({ client: { remoteUrl: REMOTE, ...(remoteSecret ? { remoteSecret } : {}) } });
+
+    it("follows the remote router's secret on a new `client connect`", async () => {
+      await seed(client(), "client", "configure-codex");
+      expect(hasEnvKey()).toBe(false);
+
+      await runClient("connect", REMOTE, "--secret", "remote-password");
+      expect(hasEnvKey()).toBe(true);
+      expect(readCodexRouterConfig()).toMatchObject({ baseUrl: `${REMOTE}/v1`, model: "openai/default" });
+      expect(printed()).toContain("export CC_ROUTER_TOKEN=");
+      expect(printed()).not.toContain("remote-password");
+
+      TEST_STATE.inputs.push("");
+      await runClient("connect", REMOTE);
+      expect(codex()).not.toContain("env_key");
+      expect(codex()).toContain(USER_TOP);
+      expect(codex()).toContain(USER_END);
+    });
+
+    it("follows it in the setup wizard's client mode after config.json was lost", async () => {
+      await seed({ client: { remoteUrl: "http://router.example" } }, "client", "configure-codex");
+      fs.rmSync(configPath);
+      TEST_STATE.selects.push("client");
+      TEST_STATE.inputs.push("router.example", "remote-password");
+      await runSetupWizard({ addMode: false });
+      expect(hasEnvKey()).toBe(true);
+    });
+
+    it("leaves the block alone and explains where the remote password belongs when the local one changes", async () => {
+      await seed(client("remote-password"), "client", "configure-codex");
+      const protectedBlock = codex();
+      await configure("--remove-password");
+      expect(codex()).toBe(protectedBlock);
+      expect(printed()).toContain(`cc-router client connect ${REMOTE}`);
+
+      await seed(client(), "client", "configure-codex");
+      const openBlock = codex();
+      await configure("--set-password", "local-password");
+      expect(codex()).toBe(openBlock);
+      expect(printed()).toContain(`cc-router client connect ${REMOTE}`);
+      expect(printed()).not.toContain("CC_ROUTER_TOKEN");
+    });
+
+    it("still follows the local password when Codex uses the local router", async () => {
+      await seed(client("remote-password"), "codex");
+      expect(hasEnvKey()).toBe(false);
+      await runClient("connect", REMOTE, "--secret", "other-password");
+      expect(hasEnvKey()).toBe(false);
+      await configure("--set-password", "local-password");
+      expect(hasEnvKey()).toBe(true);
     });
   });
 });

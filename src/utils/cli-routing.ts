@@ -6,6 +6,7 @@ import {
   removeCodexRouterConfig,
   readCodexRouterConfig,
   codexBaseUrlFromRouterUrl,
+  syncCodexTokenEnvKey,
   CODEX_TOKEN_ENV_KEY,
   type WriteCodexRouterConfigResult,
 } from "./codex-config.js";
@@ -64,6 +65,47 @@ export function printCodexTokenReminder(envKey: string): void {
   console.log(chalk.gray(`    bash/zsh:   export ${envKey}="<your-cc-router-secret>"`));
   console.log(chalk.gray(`    PowerShell: $env:${envKey} = "<your-cc-router-secret>"`));
   console.log(chalk.gray(`    cmd:        set "${envKey}=<your-cc-router-secret>"`));
+}
+
+const LOCAL_ROUTER_URL = /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i;
+
+/**
+ * Call after a router secret was set, changed or removed: Codex gets a 401
+ * when its config lacks env_key, and refuses to start when env_key names a
+ * variable that is no longer set. `local` is this machine's proxySecret,
+ * `remote` the secret of the router this machine is a client of; only the one
+ * behind the URL in the Codex config matters.
+ *
+ * Never throws. The new secret is already saved, so a Codex config that
+ * cannot be updated is worth a hint, not a failed command.
+ */
+export function syncCodexAfterSecretChange(changed: "local" | "remote"): void {
+  try {
+    const { baseUrl } = readCodexRouterConfig();
+    if (!baseUrl) return;
+    const cfg = readConfig();
+    const remoteUrl = cfg.client?.remoteUrl;
+    const usesRemote = remoteUrl !== undefined && baseUrl === codexBaseUrlFromRouterUrl(remoteUrl);
+
+    if (changed === "local" && usesRemote) {
+      console.log(chalk.gray(`  Codex uses the router at ${remoteUrl}, so its config was not changed.`));
+      console.log(chalk.gray(`  If that router has a new password: cc-router client connect ${remoteUrl} --secret <secret>`));
+      return;
+    }
+    if (changed === "remote" ? !usesRemote : !LOCAL_ROUTER_URL.test(baseUrl)) return;
+
+    const secret = changed === "remote" ? cfg.client?.remoteSecret : cfg.proxySecret;
+    const result = syncCodexTokenEnvKey(Boolean(secret));
+    if (result.changed) {
+      console.log(chalk.green(secret
+        ? `✓ Codex now sends the password (added env_key to ${result.path})`
+        : `✓ Codex no longer sends a password (removed env_key from ${result.path})`));
+    }
+    if (secret && result.envKey) printCodexTokenReminder(result.envKey);
+  } catch (err) {
+    console.log(chalk.yellow(`  Could not update the Codex config: ${err instanceof Error ? err.message : String(err)}`));
+    console.log(chalk.gray("  Fix the file, then run: cc-router cli codex start"));
+  }
 }
 
 export function readClaudeRouting(): ClaudeRoutingStatus {

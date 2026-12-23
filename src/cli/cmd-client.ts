@@ -5,6 +5,7 @@ import { input, confirm } from "@inquirer/prompts";
 import { readConfig, readConfigStrict, writeConfig, type ClientConfig } from "../config/manager.js";
 import { writeClaudeSettings, removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
 import { codexBaseUrlFromRouterUrl, writeCodexRouterConfigFromClient, removeCodexRouterConfig } from "../utils/codex-config.js";
+import { syncCodexAfterSecretChange } from "../utils/cli-routing.js";
 import { isMacos, isWindows } from "../utils/platform.js";
 import {
   checkMitmproxyInstalled,
@@ -179,6 +180,8 @@ export function registerClient(program: Command): void {
         console.log(chalk.green("✓ Codex CLI configured to route through CC-Router"));
         console.log(chalk.gray(`  config → ${result.path}`));
         printCodexTokenReminder(result.hasSecret);
+      } else {
+        syncCodexAfterSecretChange("remote");
       }
 
       // 6. Optionally configure Claude Desktop (Cowork / Agent mode only)

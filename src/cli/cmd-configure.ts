@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import chalk from "chalk";
 import { writeClaudeSettings, removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
 import { removeCodexRouterConfig } from "../utils/codex-config.js";
-import { printCodexTokenReminder, writeLocalCodexRouterConfig } from "../utils/cli-routing.js";
+import { printCodexTokenReminder, syncCodexAfterSecretChange, writeLocalCodexRouterConfig } from "../utils/cli-routing.js";
 import { readConfig, readConfigStrict, writeConfig, generateProxySecret } from "../config/manager.js";
 import { PROXY_PORT, CLAUDE_SETTINGS_PATH } from "../config/paths.js";
 import { buildModelRoutingUpdate } from "../protocol/model-routing-config.js";
@@ -18,8 +18,8 @@ export function registerConfigure(program: Command): void {
     .option("--claude-model <model>", "Default Claude/Anthropic model for router aliases")
     .option("--openai-model <model>", "Default OpenAI/Codex model for router aliases")
     .option("--show", "Show current Claude Code proxy settings")
-    .option("--generate-password", "Generate a new proxy secret and sync Claude Code settings")
-    .option("--set-password <secret>", "Set a specific proxy secret and sync Claude Code settings")
+    .option("--generate-password", "Generate a new proxy secret and sync Claude Code and Codex settings")
+    .option("--set-password <secret>", "Set a specific proxy secret and sync Claude Code and Codex settings")
     .option("--remove-password", "Remove proxy password protection (open access)")
     .option("--enable-auto-update", "Enable automatic updates for the proxy")
     .option("--disable-auto-update", "Disable automatic updates for the proxy")
@@ -138,6 +138,7 @@ export function registerConfigure(program: Command): void {
         console.log("  " + chalk.bold.yellow("Save this — it will not be shown again:"));
         console.log("  " + chalk.bold(secret));
         console.log(chalk.gray("  Restart cc-router for the change to take effect."));
+        syncCodexAfterSecretChange("local");
         return;
       }
 
@@ -152,6 +153,7 @@ export function registerConfigure(program: Command): void {
         writeClaudeSettings(parseInt(opts.port, 10), baseUrl);
         console.log(chalk.green("✓ Proxy password updated."));
         console.log(chalk.gray("  Restart cc-router for the change to take effect."));
+        syncCodexAfterSecretChange("local");
         return;
       }
 
@@ -163,6 +165,7 @@ export function registerConfigure(program: Command): void {
         writeClaudeSettings(parseInt(opts.port, 10), baseUrl);
         console.log(chalk.green("✓ Proxy password removed. Access is now open."));
         console.log(chalk.gray("  Restart cc-router for the change to take effect."));
+        syncCodexAfterSecretChange("local");
         return;
       }
 
