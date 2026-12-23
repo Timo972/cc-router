@@ -41,38 +41,44 @@ function imageUrl(block: AnthropicImageBlock): string | undefined {
   return undefined;
 }
 
-/** Plain-text documents carry their text; anything else (PDF, file id) cannot be forwarded. */
-function documentText(block: AnthropicDocumentBlock): string {
+/**
+ * Content where the Responses API takes only a string: text parts are kept in
+ * order, an image leaves a placeholder in place and is collected into `images`
+ * so it can still reach the model next to the text.
+ */
+function textParts(content: unknown, images: OpenAIInputImage[]): string[] {
+  if (typeof content === "string") return [content];
+  if (!Array.isArray(content)) return [];
+  const parts: string[] = [];
+  for (const item of content as Array<{ type?: unknown; text?: unknown }>) {
+    if (typeof item !== "object" || item === null) continue;
+    if (item.type === "text" && typeof item.text === "string") {
+      parts.push(item.text);
+    } else if (item.type === "image") {
+      const url = imageUrl(item as AnthropicImageBlock);
+      if (url) images.push({ type: "input_image", image_url: url });
+      parts.push(IMAGE_PLACEHOLDER);
+    } else if (item.type === "document") {
+      parts.push(documentText(item as AnthropicDocumentBlock, images));
+    }
+  }
+  return parts;
+}
+
+/** Text and content-block documents carry their text; anything else (PDF, file id) cannot be forwarded. */
+function documentText(block: AnthropicDocumentBlock, images: OpenAIInputImage[]): string {
   const source = block.source;
   if (source?.type === "text" && typeof source.data === "string") return source.data;
+  if (source?.type === "content") {
+    const parts = textParts(source.content, images);
+    if (parts.length > 0) return parts.join("\n");
+  }
   return DOCUMENT_PLACEHOLDER;
 }
 
-/**
- * The Responses `function_call_output` takes a string: text parts are joined,
- * an image leaves a placeholder in place and is collected into `images` so it
- * can still reach the model in a user message after the outputs.
- */
+/** The Responses `function_call_output` takes a string; `images` follow in a user message. */
 function toolResultOutput(block: AnthropicToolResultBlock, images: OpenAIInputImage[]): string {
-  const parts: string[] = [];
-  const content: unknown = block.content;
-  if (typeof content === "string") {
-    parts.push(content);
-  } else if (Array.isArray(content)) {
-    for (const item of content as Array<{ type?: unknown; text?: unknown }>) {
-      if (typeof item !== "object" || item === null) continue;
-      if (item.type === "text" && typeof item.text === "string") {
-        parts.push(item.text);
-      } else if (item.type === "image") {
-        const url = imageUrl(item as AnthropicImageBlock);
-        if (url) images.push({ type: "input_image", image_url: url });
-        parts.push(IMAGE_PLACEHOLDER);
-      } else if (item.type === "document") {
-        parts.push(documentText(item as AnthropicDocumentBlock));
-      }
-    }
-  }
-  const output = parts.join("\n");
+  const output = textParts(block.content, images).join("\n");
   // Responses has no error flag on a function output, so the text carries it.
   if (block.is_error === true) return output ? `Error: ${output}` : "Error";
   return output;
@@ -115,7 +121,9 @@ function messageToOpenAIItems(role: OpenAIInputRole, content: AnthropicContent):
     }
 
     if (block.type === "document") {
-      if (role === "user") pendingContent.push({ type: "input_text", text: documentText(block) });
+      if (role !== "user") continue;
+      const images: OpenAIInputImage[] = [];
+      pendingContent.push({ type: "input_text", text: documentText(block, images) }, ...images);
       continue;
     }
 

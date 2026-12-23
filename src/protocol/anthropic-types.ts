@@ -26,7 +26,7 @@ export interface AnthropicDocumentBlock {
     | { type: "text"; media_type?: string; data: string }
     | { type: "base64"; media_type: string; data: string }
     | { type: "url"; url: string }
-    | { type: "content"; content: unknown }
+    | { type: "content"; content: string | Array<AnthropicTextBlock | AnthropicImageBlock> }
     | { type: "file"; file_id: string };
   title?: string;
 }

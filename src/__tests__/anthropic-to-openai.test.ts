@@ -131,6 +131,45 @@ describe("anthropicToOpenAIResponses", () => {
     }]);
   });
 
+  it("keeps the text and images of a document made of content blocks", () => {
+    const image = { type: "image" as const, source: { type: "base64" as const, media_type: "image/png", data: "iVBORw0KGgo=" } };
+    const report = {
+      type: "document" as const,
+      source: { type: "content" as const, content: [{ type: "text" as const, text: "Page one." }, image, { type: "text" as const, text: "Page two." }] },
+    };
+    const result = anthropicToOpenAIResponses({
+      model: "gpt-5",
+      messages: [{
+        role: "user",
+        content: [
+          { type: "document", source: { type: "content", content: "A single string." } },
+          report,
+          { type: "document", source: { type: "content", content: [] } },
+          { type: "text", text: "Summarize." },
+        ],
+      }, {
+        role: "user",
+        content: [{ type: "tool_result", tool_use_id: "toolu_1", content: [{ type: "text", text: "Found it:" }, report] }],
+      }],
+    });
+
+    const inputImage = { type: "input_image", image_url: "data:image/png;base64,iVBORw0KGgo=" };
+    expect(result.input).toEqual([
+      {
+        role: "user",
+        content: [
+          { type: "input_text", text: "A single string." },
+          { type: "input_text", text: "Page one.\n[image]\nPage two." },
+          inputImage,
+          { type: "input_text", text: "[document omitted: not supported on the OpenAI route]" },
+          { type: "input_text", text: "Summarize." },
+        ],
+      },
+      { type: "function_call_output", call_id: "toolu_1", output: "Found it:\nPage one.\n[image]\nPage two." },
+      { role: "user", content: [inputImage] },
+    ]);
+  });
+
   it("tolerates tool results without content and keeps their error flag", () => {
     const result = anthropicToOpenAIResponses({
       model: "gpt-5",
