@@ -19,6 +19,8 @@ vi.mock("../config/paths.js", () => ({
   CONFIG_DIR: TEST_STATE.dir,
   ACCOUNTS_PATH: `${TEST_STATE.dir}/accounts.json`,
   CONFIG_PATH: `${TEST_STATE.dir}/config.json`,
+  PID_PATH: `${TEST_STATE.dir}/cc-router.pid`,
+  LOG_PATH: `${TEST_STATE.dir}/cc-router.log`,
   PROXY_PORT: 3456,
   LITELLM_PORT: 4000,
   LITELLM_URL: undefined,
