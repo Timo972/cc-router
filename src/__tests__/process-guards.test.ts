@@ -56,6 +56,9 @@ describe("cc-router start --foreground with the process guard", () => {
   // proxy serves, stands in for a request handler that forgot a catch.
   const preload = `data:text/javascript,${encodeURIComponent(`
     import { Server } from "node:net";
+    // Windows has no SIGTERM to deliver, so the test asks for it by message.
+    process.once("message", signal => process.emit(signal));
+    process.channel.unref();
     globalThis.fetch = async () => { throw new Error("offline fixture"); };
     const listen = Server.prototype.listen;
     Server.prototype.listen = function (...args) {
@@ -69,7 +72,7 @@ describe("cc-router start --foreground with the process guard", () => {
 
   async function withStart(
     options: { port: string; host?: string; config?: Record<string, unknown> },
-    run: (child: ChildProcess, output: () => string, exited: Promise<unknown[]>) => Promise<void>,
+    run: (child: ChildProcess, output: () => string, exited: Promise<unknown[]>, accountsPath: string) => Promise<void>,
   ): Promise<void> {
     const home = mkdtempSync(join(tmpdir(), "cc-router-start-guard-"));
     mkdirSync(join(home, ".cc-router"));
@@ -100,7 +103,7 @@ describe("cc-router start --foreground with the process guard", () => {
     child.stderr?.on("data", chunk => { output += String(chunk); });
     const exited = once(child, "exit");
     try {
-      await run(child, () => output, exited);
+      await run(child, () => output, exited, accountsPath);
     } finally {
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
       await exited;
@@ -108,14 +111,25 @@ describe("cc-router start --foreground with the process guard", () => {
     }
   }
 
+  async function exitCodeOf(exited: Promise<unknown[]>): Promise<unknown> {
+    let timer: NodeJS.Timeout | undefined;
+    const stillAlive = new Promise<string>(resolve => { timer = setTimeout(resolve, 20_000, "still alive"); });
+    const outcome = await Promise.race([exited.then(([exitCode]) => exitCode), stillAlive]);
+    clearTimeout(timer);
+    return outcome;
+  }
+
+  async function waitForPort(child: ChildProcess, output: () => string, exited: Promise<unknown[]>): Promise<number> {
+    const [{ port }] = await Promise.race([
+      once(child, "message"),
+      exited.then(() => { throw new Error(`start exited: ${output()}`); }),
+    ]) as [{ port: number }];
+    return port;
+  }
+
   async function expectFailedStart(options: Parameters<typeof withStart>[0], code: string): Promise<void> {
     await withStart(options, async (_child, output, exited) => {
-      let timer: NodeJS.Timeout | undefined;
-      const stillAlive = new Promise<string>(resolve => { timer = setTimeout(resolve, 20_000, "still alive"); });
-      const outcome = await Promise.race([exited.then(([exitCode]) => exitCode), stillAlive]);
-      clearTimeout(timer);
-
-      expect(outcome, output()).toBe(1);
+      expect(await exitCodeOf(exited), output()).toBe(1);
       expect(output()).toContain(code);
     });
   }
@@ -146,15 +160,25 @@ describe("cc-router start --foreground with the process guard", () => {
 
   it("keeps serving after an unhandled rejection once the start succeeded", async () => {
     await withStart({ port: "0", host: "127.0.0.1" }, async (child, output, exited) => {
-      const [{ port }] = await Promise.race([
-        once(child, "message"),
-        exited.then(() => { throw new Error(`start exited: ${output()}`); }),
-      ]) as [{ port: number }];
+      const port = await waitForPort(child, output, exited);
       await vi.waitFor(() => expect(output()).toContain("fixture rejection while serving"), { timeout: 10_000 });
 
       expect(output()).toContain("kept running");
       expect((await fetch(`http://127.0.0.1:${port}/cc-router/health`)).status).toBe(200);
       expect(child.exitCode).toBeNull();
+    });
+  }, 40_000);
+
+  it("exits 1 when the shutdown cannot save the accounts, instead of living on half shut down", async () => {
+    await withStart({ port: "0", host: "127.0.0.1" }, async (child, output, exited, accountsPath) => {
+      await waitForPort(child, output, exited);
+      await vi.waitFor(() => expect(output()).toContain("kept running"), { timeout: 10_000 });
+      // Saving refuses to overwrite a file it cannot read.
+      writeFileSync(accountsPath, "{ broken");
+      child.send("SIGTERM");
+
+      expect(await exitCodeOf(exited), output()).toBe(1);
+      expect(output()).toContain("not valid JSON");
     });
   }, 40_000);
 });

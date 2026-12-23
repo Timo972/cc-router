@@ -2142,8 +2142,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     for (const s of extraServers) s.close();
   });
 
-  process.on("SIGTERM", () => { void shutdown(); });
-  process.on("SIGINT", () => { void shutdown(); });
+  const onSignal = (): void => {
+    shutdown().catch((error: unknown) => {
+      // The process guard would log this and keep a proxy that no longer
+      // refreshes anything and ignores every further signal.
+      logError("proxy", 0, `Shutdown failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      process.exit(1);
+    });
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
 
   {
     // Write PID for daemon/service process management

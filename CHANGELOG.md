@@ -27,7 +27,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   complete.
 - An unhandled promise rejection in a request no longer ends a running proxy: it
   is logged and the other requests go on. A start that fails, for example on a
-  port that is already in use, still exits with a non-zero code.
+  port that is already in use, and a shutdown that cannot save the accounts
+  still exit with a non-zero code.
 
 ---
 
