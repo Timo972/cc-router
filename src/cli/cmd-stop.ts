@@ -7,7 +7,7 @@ import { PROXY_PORT } from "../config/paths.js";
 import { stopDaemon } from "../daemon/launcher.js";
 import { isProxyRunning } from "../daemon/pid.js";
 import { isServiceInstalled, uninstallService } from "../daemon/service.js";
-import { readConfig, writeConfig } from "../config/manager.js";
+import { readConfigStrict, writeConfig } from "../config/manager.js";
 
 export function registerStop(program: Command): void {
   program
@@ -68,7 +68,7 @@ async function stopProxy(opts: { keepConfig?: boolean; full?: boolean }): Promis
     if (removeService) {
       await uninstallService();
       // Also clear the service preference so next `start` re-asks
-      const cfg = readConfig();
+      const cfg = readConfigStrict();
       if (cfg.runPreferences?.mode === "service") {
         cfg.runPreferences.mode = "background";
         writeConfig(cfg);

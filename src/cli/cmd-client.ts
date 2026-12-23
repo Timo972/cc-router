@@ -2,7 +2,7 @@ import type { Command } from "commander";
 import chalk from "chalk";
 import { existsSync } from "fs";
 import { input, confirm } from "@inquirer/prompts";
-import { readConfig, writeConfig, type ClientConfig } from "../config/manager.js";
+import { readConfig, readConfigStrict, writeConfig, type ClientConfig } from "../config/manager.js";
 import { writeClaudeSettings, removeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
 import { codexBaseUrlFromRouterUrl, writeCodexRouterConfigFromClient, removeCodexRouterConfig } from "../utils/codex-config.js";
 import { isMacos, isWindows } from "../utils/platform.js";
@@ -112,7 +112,7 @@ function formatUrl(raw: string): string {
 }
 
 function mergeStoredClient(patch: Partial<ClientConfig>): ClientConfig | undefined {
-  const config = readConfig();
+  const config = readConfigStrict();
   if (!config.client) return undefined;
   const client = { ...config.client, ...patch };
   writeConfig({ ...config, client });
@@ -166,7 +166,7 @@ export function registerClient(program: Command): void {
       // 4. Save client config
       const clientCfg: ClientConfig = { remoteUrl: url };
       if (secret) clientCfg.remoteSecret = secret;
-      writeConfig({ ...readConfig(), client: clientCfg });
+      writeConfig({ ...readConfigStrict(), client: clientCfg });
 
       // 5. Configure Claude Code
       writeClaudeSettings(0, url, secret ?? "proxy-managed", opts?.model);
@@ -195,7 +195,7 @@ export function registerClient(program: Command): void {
 
       if (wantsDesktop) {
         await setupDesktopInterception(url, secret);
-        const current = readConfig();
+        const current = readConfigStrict();
         if (current.client) {
           current.client = { ...current.client, desktopEnabled: true };
           writeConfig(current);
@@ -288,7 +288,7 @@ export function registerClient(program: Command): void {
       removeClaudeSettings();
       removeCodexRouterConfig();
 
-      const current = readConfig();
+      const current = readConfigStrict();
       delete current.client;
       writeConfig(current);
 
@@ -519,7 +519,7 @@ export function registerClient(program: Command): void {
       if (isInterceptorServiceInstalled() && !opts.keepAutostart) {
         await uninstallInterceptorService();
         console.log(chalk.green("✓ Auto-start on boot removed"));
-        const cfg = readConfig();
+        const cfg = readConfigStrict();
         if (cfg.client) {
           cfg.client.desktopAutoStart = false;
           writeConfig(cfg);

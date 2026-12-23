@@ -1,6 +1,6 @@
 import type { Command } from "commander";
 import chalk from "chalk";
-import { readConfig, writeConfig } from "../config/manager.js";
+import { readConfigStrict, writeConfig } from "../config/manager.js";
 import { PROXY_PORT } from "../config/paths.js";
 import { buildModelRoutingUpdate } from "../protocol/model-routing-config.js";
 import { resolveStatusTarget } from "./cmd-status.js";
@@ -96,7 +96,7 @@ export function registerModels(program: Command): void {
         console.log(chalk.green("✓ Updated running router model defaults."));
         printRouting(updated.routing ?? {});
       } catch (err) {
-        const cfg = readConfig();
+        const cfg = readConfigStrict();
         const modelRouting = buildModelRoutingUpdate(cfg.modelRouting, payload);
         writeConfig({ ...cfg, modelRouting });
         console.log(chalk.yellow("⚠ Could not update the running router; saved config for next start."));
