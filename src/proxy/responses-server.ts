@@ -37,7 +37,7 @@ export interface ResponsesRoutesOptions {
   onUpstreamAuthFailure?: (account: OpenAIAccount) => void;
   timeoutMs?: number;
   /** Upstream attempts per client request (default 3). `1` disables
-   *  router-side failover/retry entirely — the `autoFailover: false`
+   *  router-side failover/retry entirely. The `autoFailover: false`
    *  config opt-out is wired through here. */
   maxAttempts?: number;
   /** Delay before re-sending to the SAME account (test override). */
@@ -85,7 +85,7 @@ async function sendUpstreamResponse(
   const reader = upstream.body.getReader();
   // Stop relaying the moment there is nobody to relay to. The ingress aborts
   // the upstream fetch on disconnect, which normally makes the pending read
-  // reject on its own — but an upstream that has simply gone quiet leaves this
+  // reject on its own, but an upstream that has simply gone quiet leaves this
   // loop parked in `read()`, where no amount of polling `res.destroyed` would
   // ever run again. Racing the read against the close event is what actually
   // releases a stalled stream, so the account's upstream slot is not held for
@@ -153,7 +153,7 @@ export function mountResponsesRoutes(app: Express, opts: ResponsesRoutesOptions)
         type: "warn",
         statusCode: 400,
         path: "/v1/responses",
-        details: "store:true rejected — Codex backend is stateless (store:false only)",
+        details: "store:true rejected: Codex backend is stateless (store:false only)",
       });
       logWarn("responses", "store:true is not supported by the Codex backend; rejecting request");
       res.status(400).json({
@@ -172,7 +172,7 @@ export function mountResponsesRoutes(app: Express, opts: ResponsesRoutesOptions)
         model: boundModelId(req.body.model),
         type: "warn",
         path: "/v1/responses",
-        details: "max_output_tokens ignored — unsupported by the Codex backend",
+        details: "max_output_tokens ignored: unsupported by the Codex backend",
       });
       logWarn("responses", "max_output_tokens is unsupported by the Codex backend and was dropped");
     }
@@ -222,7 +222,7 @@ export function mountResponsesRoutes(app: Express, opts: ResponsesRoutesOptions)
           // Only an upstream that actually promised a successful event stream
           // can be judged on whether that stream completed. A non-OK response
           // (a plain 401/429/5xx body) has no SSE events to observe, so
-          // `failure()` would always report a missing completion — and
+          // `failure()` would always report a missing completion, and
           // `sendUpstreamResponse` has already relayed the real status to the
           // client, so reporting 502 here would log a 502 for a client that
           // received a 429 and hide the actual failure from diagnostics.
@@ -236,7 +236,7 @@ export function mountResponsesRoutes(app: Express, opts: ResponsesRoutesOptions)
             observer.push(chunk);
             if (observer.explicitFailure() !== undefined) report.upstreamReportedFailure = true;
           }); } finally { applyCodexUsage(entry, observer.finish()); }
-          // Bytes already written to the client are untouched — this only
+          // Bytes already written to the client are untouched. This only
           // changes the REPORTED status (used for stats/activity/cooldown),
           // matching a stream that upstream answered `200` but that ended in
           // a `response.failed`/`error` SSE event instead of completing.

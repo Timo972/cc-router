@@ -2,9 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import * as fs from "fs";
 import * as path from "path";
 
-// vi.hoisted runs BEFORE vi.mock factories — the only way to pass dynamic
+// vi.hoisted runs BEFORE vi.mock factories: the only way to pass dynamic
 // values into a mock factory in ESM+vitest
-// vi.hoisted runs before ESM imports resolve — can only use Node globals, no imported modules
+// vi.hoisted runs before ESM imports resolve, so it can only use Node globals, no imported modules
 const TEST_STATE = vi.hoisted(() => {
   const tmp = process.env["TMPDIR"] ?? process.env["TEMP"] ?? "/tmp";
   const id = `${Date.now()}-${Math.floor(Math.random() * 10_000)}`;
@@ -119,7 +119,7 @@ describe("writeClaudeSettings", () => {
     });
   });
 
-  it("merges with existing settings — preserves other top-level keys", () => {
+  it("merges with existing settings and preserves other top-level keys", () => {
     fs.writeFileSync(settingsPath(), JSON.stringify({
       model: "claude-opus-4-6",
       theme: "dark",
@@ -133,7 +133,7 @@ describe("writeClaudeSettings", () => {
     expect(written.theme).toBe("dark");
   });
 
-  it("merges with existing env — preserves other env vars", () => {
+  it("merges with existing env and preserves other env vars", () => {
     fs.writeFileSync(settingsPath(), JSON.stringify({
       env: { MY_VAR: "still-here", ANTHROPIC_BASE_URL: "old-value" },
     }));

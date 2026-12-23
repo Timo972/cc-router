@@ -32,7 +32,7 @@ whether that header is present and valid.
 
 | Reason | When | Behaviour |
 |---|---|---|
-| `sticky` | Session already bound to an account eligible for the requested model | Reuses that account — the cache-hit path |
+| `sticky` | Session already bound to an account eligible for the requested model | Reuses that account (the cache-hit path) |
 | `new-session` | Valid session, no binding yet | Picks the best account, then binds it |
 | `failover` | Bound account returned 401/429/529 | Binding invalidated; next request rebinds |
 | `unscoped` | No valid session header | Load-balanced per request, **no** affinity |
@@ -53,7 +53,7 @@ remaining accounts are ranked in this order:
 5. Rotating round-robin (tie-break only)
 
 A session header is only honoured if it is a single non-empty string of at most
-256 bytes. Multiple values are **rejected rather than picked between** — a
+256 bytes. Multiple values are **rejected rather than picked between**: a
 session must have one unambiguous identity. Anything malformed falls back to
 `unscoped`, which still works, just without cache locality.
 
@@ -71,9 +71,10 @@ retries the request itself, up to **3 upstream attempts** per request.
 
 | Upstream failure | What cc-router does |
 |---|---|
-| `429`, or a provider overload it cools down (Anthropic `529`; Codex `503`/`529`) | Always fails over to a **different** account |
+| `429`, or a Codex overload it cools down (`503`/`529`) | Always fails over to a **different** account |
+| Anthropic `529` overload | Fails over to a **different** account at most once per request, then passes the `529` through |
 | Any other `5xx`, session-bound request | Retries on the **same** account after a short pause |
-| Any other `5xx`, session-less request | Re-routes like a fresh request — typically an idle other account |
+| Any other `5xx`, session-less request | Re-routes like a fresh request (typically an idle other account) |
 | `401` | Always passed through, with a background token refresh |
 
 This is on by default. Set `"autoFailover": false` in `~/.cc-router/config.json`
@@ -89,8 +90,8 @@ the attempt budget is exhausted, the last failed upstream response is passed
 through unchanged.
 
 cc-router **never** retries after response bytes have started. A half-streamed
-answer is never silently restarted or stitched together from two accounts —
-mid-stream failures reach the client untouched.
+answer is never silently restarted or stitched together from two accounts.
+Mid-stream failures reach the client untouched.
 
 When every account is hard-blocked before forwarding begins, cc-router makes no
 Anthropic Messages request. It returns an Anthropic-shaped local **429** when
@@ -116,7 +117,7 @@ Two different timeouts are involved, and they are frequently confused:
 | Your reverse proxy's read timeout | The response **body**, i.e. long thinking pauses | nginx/Caddy config |
 
 Once a response starts, the pre-response timeout is disarmed and the body streams
-through untouched. So a stall *mid-answer* is never the router's timeout — check
+through untouched. So a stall *mid-answer* is never the router's timeout. Check
 the outer proxy's `proxy_read_timeout` (nginx) or equivalent, and give it
 generous headroom for extended thinking.
 
@@ -142,8 +143,10 @@ These are **hard exclusions**, as are disabled or unhealthy accounts, invalid
 authentication, global cooldowns, and cooldowns for the requested model. They
 are never bypassed by fallback routing. A model-specific 429 narrows the
 cooldown only when the response and current model-scoped evidence make that
-classification unambiguous; unknown rate-limit failures and service overloads
-remain account-global.
+classification unambiguous; unknown rate-limit failures remain account-global.
+An Anthropic `529` overload holds back only the requested model for 30 seconds
+when its model family is known (account-global otherwise), so other models keep
+routing to that account. Codex overloads remain account-global.
 
 The router refreshes allowance snapshots in memory from Anthropic's fixed
 internal `GET https://api.anthropic.com/api/oauth/usage` OAuth endpoint. That
@@ -174,7 +177,7 @@ Below the cap, utilisation measured *relative to the cap* also feeds the
 headroom ranking, so a throttled account is picked less often as it approaches
 its configured limit.
 
-Use them when accounts shouldn't be drawn down equally — for example, when one is
+Use them when accounts shouldn't be drawn down equally, for example, when one is
 a teammate's personal subscription they still want capacity on. Setting an
 account to 60% creates an approximate 40% holdback during normal selection while
 an under-cap alternative remains. It is not a guaranteed reservation: the
@@ -190,7 +193,7 @@ Both are editable per account from the dashboard.
 ### Monitoring
 
 `GET /cc-router/health` is the operational view. When a proxy secret is set,
-unauthenticated callers get only `{"status": "ok" | "degraded"}` — enough for a
+unauthenticated callers get only `{"status": "ok" | "degraded"}`, enough for a
 load balancer healthcheck without exposing the account inventory. Pass the
 secret to get the detail:
 
@@ -200,15 +203,15 @@ curl -H "x-api-key: $CC_ROUTER_SECRET" http://localhost:3456/cc-router/health
 
 Per account, the useful routing fields are:
 
-- `inFlightRequests` — requests currently in flight
-- `activeSessions` — sessions currently bound
-- `healthy` / `enabled` — eligibility for new sessions
-- `rateLimits` — global windows, dynamic model-scoped windows, snapshot
+- `inFlightRequests`: requests currently in flight
+- `activeSessions`: sessions currently bound
+- `healthy` / `enabled`: eligibility for new sessions
+- `rateLimits`: global windows, dynamic model-scoped windows, snapshot
   freshness, paid-extra state, and bounded cooldown summaries
 
 A healthy multi-account router under load shows `activeSessions` spread across
 accounts. If they pile onto one account while others sit idle, the others are
-probably unhealthy, disabled, or cooling down — check `healthy` and `enabled`
+probably unhealthy, disabled, or cooling down. Check `healthy` and `enabled`
 before assuming the routing is at fault.
 
 ---
@@ -249,7 +252,7 @@ binding behavior mirrors Anthropic: **1 hour TTL**, **10,000-entry capacity**,
 When an account returns a 401, 429, or an overload response (503 or 529), the
 binding is invalidated and the client's next request selects another account.
 Other 5xx statuses (500, 502, 504, ...) are treated as isolated per-request
-failures — they count toward error stats but do not invalidate the binding or
+failures: they count toward error stats but do not invalidate the binding or
 cool the account down. Session headers that do not match a single non-empty
 string of at most 256 bytes are rejected and fall back to unscoped routing.
 
@@ -273,7 +276,7 @@ bucket-scoped when `x-codex-active-limit` indicates a specific bucket. Load-awar
 account selection ranks eligible accounts by: fewest in-flight requests, then
 fewest active session bindings, then greatest remaining rate-limit headroom, with
 round-robin order as the deterministic tie-break (similar to Claude's ranking,
-but without the paid-extra tier—credits are display-only).
+but without the paid-extra tier: credits are display-only).
 
 ### Dashboard display
 
@@ -318,7 +321,7 @@ Confirm requests actually carry `X-Claude-Code-Session-Id` (Claude) or `session_
 never applies. Claude Desktop always behaves this way.
 
 **One account is doing all the work.**
-Expected if your team is running one long session each — affinity holds them in
+Expected if your team is running one long session each: affinity holds them in
 place. Check `activeSessions` per account: if the *bindings* are spread but one
 account shows all the in-flight requests, that account simply has the busiest
 conversation.
@@ -331,4 +334,4 @@ eligible.
 
 **Sessions rebind constantly after a restart.**
 Affinity is in-memory; a router restart clears it. If the router is restarting
-repeatedly, that's the problem to chase — check `cc-router logs`.
+repeatedly, that's the problem to chase. Check `cc-router logs`.

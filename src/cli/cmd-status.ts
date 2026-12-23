@@ -2,6 +2,7 @@ import type { Command } from "commander";
 import chalk from "chalk";
 import { PROXY_PORT } from "../config/paths.js";
 import { readConfig } from "../config/manager.js";
+import { resolveProxyPort } from "../daemon/proxy-port.js";
 import {
   classifyHttpSetupFailure,
   failAttemptFromError,
@@ -57,10 +58,10 @@ export function registerStatus(program: Command): void {
   program
     .command("status")
     .description("Live dashboard: account health, request counts, recent routing log")
-    .option("--port <port>", "Proxy port to connect to", String(PROXY_PORT))
+    .option("--port <port>", `Proxy port to connect to (default: the running proxy's port, else ${PROXY_PORT})`)
     .option("--json", "Output current stats as JSON and exit (non-interactive)")
-    .action(async (opts: { port: string; json?: boolean }) => {
-      const port = parseInt(opts.port, 10);
+    .action(async (opts: { port?: string; json?: boolean }) => {
+      const port = opts.port !== undefined ? parseInt(opts.port, 10) : resolveProxyPort();
 
       if (opts.json) {
         await jsonOutput(port);
@@ -72,7 +73,9 @@ export function registerStatus(program: Command): void {
 }
 
 async function jsonOutput(port: number): Promise<void> {
-  const { healthUrl, headers } = resolveStatusTarget(port);
+  const { baseUrl, healthUrl, headers } = resolveStatusTarget(port);
+  // Reported after the try, so this exit is not caught as a connect failure.
+  let secretRejected = false;
   try {
     const res = await fetch(healthUrl, {
       headers,
@@ -94,8 +97,15 @@ async function jsonOutput(port: number): Promise<void> {
         };
       };
     };
-    const grokSnapshots = await loadGrokHealthSnapshotsWithSubscription();
-    console.log(JSON.stringify(mergeGrokIntoHealth(health, grokSnapshots), null, 2));
+    // With a proxySecret set, health answers a wrong or missing secret with
+    // only `{ status }`: the router runs and refused the token. Merging that
+    // body threw, and the catch reported the router as unreachable.
+    if (!Array.isArray(health?.accounts)) {
+      secretRejected = true;
+    } else {
+      const grokSnapshots = await loadGrokHealthSnapshotsWithSubscription();
+      console.log(JSON.stringify(mergeGrokIntoHealth(health, grokSnapshots), null, 2));
+    }
   } catch {
     console.error(chalk.red(`Cannot connect to proxy at ${healthUrl}`));
     const cfg = readConfig();
@@ -106,6 +116,13 @@ async function jsonOutput(port: number): Promise<void> {
     }
     process.exit(1);
   }
+  if (secretRejected) {
+    console.error(chalk.red(`${baseUrl} answered but rejected the secret`));
+    console.error(chalk.gray(readConfig().client
+      ? "Check client.remoteSecret: run cc-router client connect again with the router's secret."
+      : "After configure --generate-password or --set-password, restart the daemon: cc-router stop --keep-config && cc-router start"));
+    process.exit(1);
+  }
 }
 
 /**
@@ -113,8 +130,8 @@ async function jsonOutput(port: number): Promise<void> {
  *
  * The dashboard cannot run inquirer prompts while Ink owns stdin, so when
  * the user presses `n` to add an account, Ink unmounts **completely** first.
- * Only after `waitUntilExit()` resolves — and stdin is restored from raw mode
- * — does the OAuth flow run. Once tokens are obtained and POSTed to the
+ * Only after `waitUntilExit()` resolves (and stdin is restored from raw mode)
+ * does the OAuth flow run. Once tokens are obtained and POSTed to the
  * server, the dashboard is re-rendered and polling resumes.
  *
  * IMPORTANT: The previous design resolved the outer promise from inside
@@ -169,14 +186,14 @@ async function dashboardLoop(port: number): Promise<void> {
     if (process.stdin.isTTY) {
       process.stdin.setRawMode(false);
     }
-    // Ink may have paused stdin — resume it so inquirer can read input.
+    // Ink may have paused stdin. Resume it so inquirer can read input.
     process.stdin.resume();
 
     if (pendingIntent.kind === "quit") return;
 
     // Ink unref()s stdin when it unmounts, and neither resume() nor
     // readline ref it again. With nothing else keeping the event loop
-    // alive, the process exits while inquirer is still waiting for a key —
+    // alive, the process exits while inquirer is still waiting for a key:
     // inquirer reports it as "User force closed the prompt with 0 null" and
     // the sign-in never runs. Ref it for the interactive flow; the next
     // dashboard mount takes ownership again, and the quit path above never
@@ -184,7 +201,7 @@ async function dashboardLoop(port: number): Promise<void> {
     process.stdin.ref();
 
     if (pendingIntent.kind === "addAccount") {
-      // Intent: addAccount — run the OAuth flow, then POST the resulting
+      // Intent: addAccount. Run the OAuth flow, then POST the resulting
       // tokens to the server we're connected to (local or remote).
       console.log();
       console.log(chalk.cyan("→ Adding a new account..."));
@@ -200,7 +217,7 @@ async function dashboardLoop(port: number): Promise<void> {
       continue;
     }
 
-    // Intent: reauth — sign in again under the existing id and replace the
+    // Intent: reauth. Sign in again under the existing id and replace the
     // stored credentials in place, keeping the account's caps and settings.
     console.log();
     console.log(chalk.cyan(`→ Re-authenticating ${pendingIntent.id}...`));

@@ -12,7 +12,7 @@ export interface AddOpenAIAccountInput {
 
 export interface AddOpenAIAccountOptions {
   record: AddOpenAIAccountInput;
-  /** The live array shared by the OpenAI pool/router and refresh loop — mutated in place. */
+  /** The live array shared by the OpenAI pool/router and refresh loop, mutated in place. */
   accounts: OpenAIAccount[];
   persist(accounts: OpenAIAccount[]): void;
 }
@@ -21,8 +21,8 @@ export interface AddOpenAIAccountOptions {
  * Append an OpenAI subscription account to the running pool and persist it.
  *
  * The account is pushed IN PLACE (as a full runtime `OpenAIAccount`, so the
- * `OpenAITokenPool`/`SessionRouter` — which close over the same array
- * reference — can route to it immediately without a restart, mirroring
+ * `OpenAITokenPool`/`SessionRouter`, which close over the same array
+ * reference, can route to it immediately without a restart, mirroring
  * `TokenPool.addAccount` for Claude. If persistence throws, the in-place
  * append is rolled back so the live routing state never diverges from disk.
  */

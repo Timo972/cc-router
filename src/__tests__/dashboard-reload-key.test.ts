@@ -121,7 +121,7 @@ describe("dashboard reload key", () => {
       await dash.press("R");
 
       await dash.waitUntil(() => {
-        expect(dash.lastFrame()).toContain("Reloaded 3 accounts — usage fresh for 2, 1 usage fetch failed");
+        expect(dash.lastFrame()).toContain("Reloaded 3 accounts: usage fresh for 2, 1 usage fetch failed");
       });
       const refreshCalls = fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/cc-router/refresh"));
       expect(refreshCalls).toHaveLength(1);
@@ -146,7 +146,7 @@ describe("dashboard reload key", () => {
       expect(fetchMock.mock.calls.filter(([input]) => String(input).endsWith("/cc-router/refresh"))).toHaveLength(1);
 
       finish(Response.json({ refresh: { accounts: 1, usageRefreshed: 1, usageFailed: 0, tokenRefreshFailed: 0, durationMs: 5 } }));
-      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("Reloaded 1 accounts — usage fresh for 1"));
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("Reloaded 1 accounts: usage fresh for 1"));
     } finally {
       await dash.cleanup();
     }

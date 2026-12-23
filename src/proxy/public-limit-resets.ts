@@ -12,7 +12,7 @@ export interface PublicLimitResets {
   clearsOther: boolean;
 }
 
-/** Disclosure-safe summary: counts, dates and flags only — grant ids stay in-process. */
+/** Disclosure-safe summary: counts, dates and flags only. Grant ids stay in-process. */
 export function publicLimitResets(state: LimitResetState): PublicLimitResets {
   const next = state.grants.find(grant => grant.id === state.nextGrantId);
   const available = state.grants.filter(grant => !grant.paused).reduce((sum, grant) => sum + grant.resetsLeft, 0);

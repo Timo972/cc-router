@@ -10,7 +10,7 @@ Claude Code  (terminal)  ─┐
                           │
 Codex CLI  ──────────────┤  base_url=http://localhost:3456/v1
                           │
-Claude Desktop ─[mitmproxy]─┐  (optional — intercepts api.anthropic.com)
+Claude Desktop ─[mitmproxy]─┐  (optional, intercepts api.anthropic.com)
                              │
                              ▼
 ┌─────────────────────────────────────┐
@@ -36,8 +36,8 @@ Claude Desktop ─[mitmproxy]─┐  (optional — intercepts api.anthropic.com)
 
 | Endpoint | Purpose |
 |---|---|
-| `POST /v1/messages` | Anthropic Messages API — the Claude Code route |
-| `POST /v1/responses` | OpenAI Responses API — the Codex CLI route |
+| `POST /v1/messages` | Anthropic Messages API (the Claude Code route) |
+| `POST /v1/responses` | OpenAI Responses API (the Codex CLI route) |
 | `GET /v1/models` | OpenAI-compatible model list, discovered live from both providers |
 | `GET /cc-router/health` | Operational health; detail requires the proxy secret |
 | `GET /cc-router/accounts` | Account inventory, live stats, and cached identity/subscription metadata (authenticated) |
@@ -65,7 +65,7 @@ including authenticated health, and is not sent to telemetry.
 All standard Claude Code features work transparently on the Claude route:
 streaming, extended thinking, tool use and prompt caching.
 
-Streaming is **byte-transparent** — CC-Router never inserts, drops or synthesizes
+Streaming is **byte-transparent**: CC-Router never inserts, drops or synthesizes
 events, and in particular never appends a synthetic `message_stop`.
 
 `proxyRequestTimeoutMs` protects only the phase *before* upstream response
@@ -77,8 +77,8 @@ restart any running Claude Code process afterwards so it inherits them.
 ## Account selection
 
 Selection is cache-aware: a conversation is pinned to one account so its shared
-prompt prefix keeps hitting the same account-scoped cache, and *new* sessions —
-rather than individual requests — are spread across capacity.
+prompt prefix keeps hitting the same account-scoped cache, and *new* sessions
+(rather than individual requests) are spread across capacity.
 
 [Session routing](session-routing.md) covers the ranking, the hard exclusions,
 failover, and what all of it means when several people share one router.
@@ -100,7 +100,7 @@ and never receive proxied requests. See [Grok / xAI](grok.md).
 
 Claude Code can also send a `/v1/messages` request with an `openai/*` model.
 CC-Router translates that Anthropic Messages request into an OpenAI Responses
-request and converts the response back into Anthropic shape — text and function
+request and converts the response back into Anthropic shape: text and function
 tool calls, streaming and non-streaming. See [Codex CLI & OpenAI](codex.md).
 
 ## Deployment modes

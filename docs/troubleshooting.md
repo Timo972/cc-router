@@ -27,15 +27,116 @@ cc-router status --json
 If you get "Cannot connect", start it:
 ```bash
 cc-router start
-# or as a background service:
-cc-router service install
+# or re-answer the run-mode prompts and pick background + start on boot:
+cc-router start --reconfigure
 ```
+
+---
+
+## Port already in use (EADDRINUSE)
+
+`cc-router start --foreground` stops with
+`Error: listen EADDRINUSE: address already in use 127.0.0.1:3456`. A background
+start reports that the process started but is not responding, and
+`cc-router logs` shows the same error.
+
+If the port belongs to a cc-router that is already running (`cc-router status`
+connects to it), use that one or stop it with `cc-router stop`. Otherwise find
+the process that holds the port:
+
+```bash
+# macOS / Linux
+lsof -nP -iTCP:3456 -sTCP:LISTEN
+# Linux without lsof
+ss -ltnp | grep 3456
+```
+
+```powershell
+# Windows, PowerShell
+Get-NetTCPConnection -LocalPort 3456 -State Listen | Select-Object LocalAddress, OwningProcess
+Get-Process -Id <OwningProcess>
+```
+
+```bat
+:: Windows, cmd (the PID is the last column)
+netstat -ano | findstr :3456
+tasklist /FI "PID eq <pid>"
+```
+
+End that process (`kill <pid>`, `Stop-Process -Id <pid>` or
+`taskkill /PID <pid>`), or run the router on another port and point your clients
+at it:
+
+```bash
+cc-router start --port 3457
+cc-router configure --port 3457         # Claude Code
+cc-router configure codex --port 3457   # Codex CLI, if you use it
+cc-router status --port 3457
+```
+
+`--port` applies to background and foreground runs; the auto-start service
+ignores it. To change the default port of every command, set `PORT` (see
+[environment variables](cli-reference.md#environment-variables)).
+
+---
+
+## Refusing to bind without a proxy secret
+
+```
+✗ Refusing to bind 0.0.0.0:3456 without a proxy secret.
+```
+
+The proxy is set to listen on the network (server mode, or `HOST` set to a
+non-loopback address) but has no password, so anyone who can reach the port
+could use your accounts. It exits instead of starting. An interactive
+`cc-router start` asks for a password when server mode has none, but
+`--foreground`, the auto-start service and a `HOST` you set yourself do not ask;
+in the background the message ends up in `cc-router logs`.
+
+Set a password and start again:
+
+```bash
+cc-router configure --generate-password   # or: --set-password <secret>
+cc-router start
+```
+
+Or keep the router on localhost: unset `HOST`, or run
+`cc-router start --reconfigure` and answer no to server mode. Clients on other
+devices need the password; see the next section.
+
+---
+
+## Invalid or missing proxy authentication token
+
+```json
+{"type":"error","error":{"type":"authentication_error","message":"Invalid or missing proxy authentication token"}}
+```
+
+This 401 comes from the router itself, not from Anthropic or OpenAI: the router
+has a password and the client sent none or the wrong one. Every client needs
+the current password:
+
+- **Claude Code on this machine:** `cc-router configure` writes it to
+  `ANTHROPIC_AUTH_TOKEN` in `~/.claude/settings.json`; `cc-router configure --show`
+  shows the current value.
+- **Claude Code on another device (client mode):** run
+  `cc-router client connect <url> --secret <password>` again.
+- **Codex CLI:** set `CC_ROUTER_TOKEN` to the password in the terminal you start
+  Codex from; see [Codex CLI & OpenAI](codex.md#when-the-router-has-a-password).
+- **Other clients:** send `Authorization: Bearer <password>` or
+  `x-api-key: <password>`.
+
+The proxy reads its password only when it starts. After
+`cc-router configure --generate-password`, `--set-password` or
+`--remove-password`, restart it (`cc-router stop`, then `cc-router start`), then
+restart running Claude Code and Codex sessions so they pick up the new value.
 
 ---
 
 ## 401 Unauthorized errors
 
-The OAuth token is invalid or expired.
+Any other 401 comes from the provider: the account's OAuth token is invalid or
+expired.
 
 **Check token expiry:**
 ```bash
@@ -43,15 +144,15 @@ cc-router status --json | python3 -m json.tool
 # Look at accounts[].expiresInMs
 ```
 
-**Force a refresh:** restart the proxy — it refreshes all tokens on startup:
+**Force a refresh:** restart the proxy. It refreshes all tokens on startup:
 ```bash
 cc-router stop && cc-router start
 ```
 
-**If the refresh token itself expired**, you need to re-add the account:
+**If the refresh token itself expired**, sign the account in again under the
+same id:
 ```bash
-cc-router setup --add
-# Log out and back in with that account in Claude Code first
+cc-router accounts reauth <id>
 ```
 
 ---
@@ -63,15 +164,26 @@ exhaust a model-scoped weekly allowance while the account's overall weekly
 utilisation is still below 100%. For example, an account can show 67% overall
 weekly use while the requested model family is already at 100%.
 
-Inspect the authenticated dashboard or `cc-router status --json`. Find the
-requested model's capacity row, its snapshot freshness, and the earliest reset
-or cooldown. The row distinguishes included allowance, paid-extra use, an
-applicable requested-model cooldown, and stale or unavailable usage data.
+Inspect the authenticated dashboard or `cc-router status --json`. In the
+dashboard, press `Tab` to focus ACCOUNTS and select the account: the rows under
+it show the requested model's capacity, its snapshot freshness, and its reset or
+cooldown. The row distinguishes included allowance, paid-extra use, an
+applicable requested-model cooldown, and stale or unavailable usage data. An
+account in a global cooldown has a yellow `◌` dot, and its `↻5h` cell shows
+when that cooldown ends. A requested-model cooldown shows only in the rows
+under the selected account, because the account still serves other models.
 
-When Anthropic returns a 429, cc-router passes it through unchanged, records a
-global or unambiguous requested-model cooldown, invalidates that session's
-binding, and lets the client's next retry choose another usable account. It
-does not retry a started request itself.
+When Anthropic returns a 429 before any response byte has reached the client,
+cc-router puts that account on a cooldown (global, or only for the requested
+model when that is unambiguous), drops the session's binding, and retries the
+same request on another eligible account, up to 3 upstream attempts in total.
+A 5xx is retried as well. The client sees the 429 only when no other
+account is eligible or every attempt failed; that last upstream response is
+then passed through unchanged. A response that has already started streaming
+is never retried. This failover is on by default. With `"autoFailover": false`
+in `~/.cc-router/config.json` (and a restart), every 429 passes straight
+through and the client owns all retries. See
+[session routing](session-routing.md#failure-handling).
 
 When all configured accounts are already hard-blocked, cc-router does not call
 Anthropic. It returns a local Anthropic-shaped 429 whenever any account has a
@@ -89,9 +201,10 @@ evidence until reset and otherwise falls back to global response-header state;
 it does not treat stale paid-extra state as spend authorization. Repeated
 refresh failures back off automatically.
 
-If it happens frequently with a single account, add more accounts:
+What you can do: wait for the `Retry-After` time or the reset shown in
+`cc-router status`, or add more accounts so failover has somewhere to go:
 ```bash
-cc-router setup --add
+cc-router accounts login
 ```
 
 Configured per-account caps are soft and may be bypassed only when every
@@ -109,7 +222,7 @@ If you're running cc-router behind another proxy (e.g. nginx), make sure:
 - `proxy_buffering off` is set in nginx
 - `X-Accel-Buffering: no` header is forwarded
 
-cc-router itself does not buffer SSE — `selfHandleResponse` is always `false`.
+cc-router itself does not buffer SSE: `selfHandleResponse` is always `false`.
 
 ---
 
@@ -134,9 +247,12 @@ The proxy is not set to auto-start. Either:
 # Option A: manual start after reboot
 cc-router start
 
-# Option B: install as system service (auto-start)
-cc-router service install
+# Option B: start the proxy now and after every reboot
+cc-router start --autostart
 ```
+
+On Windows the entry can also be switched off under Task Manager > Startup apps
+("CC-Router"). `cc-router start --autostart` says so if that is the case.
 
 ---
 

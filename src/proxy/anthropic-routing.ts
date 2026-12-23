@@ -7,6 +7,8 @@ import { acquireRequestRoute } from "./lease-lifecycle.js";
 import { normalizeSessionId, type RoutedAccountLease, type SessionRouter } from "./session-router.js";
 import { EmptyPoolError, NoEligibleAccountError } from "./token-pool.js";
 import type { Account } from "./types.js";
+import { accessTokenNeedsReplacement } from "./token-refresher.js";
+import { boundedWait, RETRY_REFRESH_TIMEOUT_MS } from "./upstream-retry.js";
 
 const SESSION_HEADER = "x-claude-code-session-id";
 
@@ -153,19 +155,34 @@ export function createAnthropicRoutingMiddleware(
 
 export interface AnthropicRefreshMiddlewareOptions {
   needsRefresh(account: Account): boolean;
-  /** Refresh and durably persist rotated credentials before resolving true. */
+  /** Refresh the account's credentials; resolves true once they were rotated. */
   refresh(account: Account): Promise<boolean>;
+  /** Called when a request is answered locally because no usable token is left. */
   onRefreshFailure(account: Account): void;
+  /** Whether a request has to wait for the refresh because its current token
+   *  cannot be sent as it is. Defaults to `accessTokenNeedsReplacement`. */
+  mustAwaitRefresh?(account: Account): boolean;
+  /** Longest a request waits for that refresh (default RETRY_REFRESH_TIMEOUT_MS). */
+  refreshTimeoutMs?: number;
 }
 
 function requestTerminated(request: Request, response: Response): boolean {
   return request.aborted || response.destroyed || response.writableEnded;
 }
 
-/** Prepare the selected account, but never continue after downstream termination. */
+/**
+ * Prepare the selected account, but never continue after downstream
+ * termination. A request waits for a due refresh only while its current
+ * token cannot be sent (expired or about to expire), and then for at most
+ * `refreshTimeoutMs`. A refresh that fails or runs late is only fatal for the
+ * request when the current token has expired; otherwise the request goes out
+ * with it.
+ */
 export function createAnthropicRefreshMiddleware(
   options: AnthropicRefreshMiddlewareOptions,
 ): RequestHandler {
+  const mustAwaitRefresh = options.mustAwaitRefresh ?? (account => accessTokenNeedsReplacement(account));
+  const refreshTimeoutMs = options.refreshTimeoutMs ?? RETRY_REFRESH_TIMEOUT_MS;
   return async (request: Request, response: Response, next: NextFunction) => {
     const routedRequest = request as RoutedRequest;
     const account = routedRequest._ccAccount;
@@ -177,24 +194,30 @@ export function createAnthropicRefreshMiddleware(
 
     try {
       if (options.needsRefresh(account)) {
-        const ok = await options.refresh(account);
-        if (requestTerminated(request, response)) {
-          if (request._ccUsageEntry) discardUsageAttempt(request._ccUsageEntry);
-          release();
-          return;
-        }
-        if (!ok) {
-          if (request._ccUsageEntry) discardUsageAttempt(request._ccUsageEntry);
-          release();
-          options.onRefreshFailure(account);
-          response.status(401).json({
-            type: "error",
-            error: {
-              type: "authentication_error",
-              message: "Anthropic subscription token refresh failed",
-            },
-          });
-          return;
+        const mustAwait = mustAwaitRefresh(account);
+        // Settles false on failure, so a refresh left running in the
+        // background can never surface as an unhandled rejection.
+        const refreshed = options.refresh(account).catch(() => false);
+        if (mustAwait) {
+          const ok = await boundedWait(refreshed, refreshTimeoutMs, false);
+          if (requestTerminated(request, response)) {
+            if (request._ccUsageEntry) discardUsageAttempt(request._ccUsageEntry);
+            release();
+            return;
+          }
+          if (!ok && account.tokens.expiresAt <= Date.now()) {
+            if (request._ccUsageEntry) discardUsageAttempt(request._ccUsageEntry);
+            release();
+            options.onRefreshFailure(account);
+            response.status(401).json({
+              type: "error",
+              error: {
+                type: "authentication_error",
+                message: "Anthropic subscription token refresh failed",
+              },
+            });
+            return;
+          }
         }
       }
 

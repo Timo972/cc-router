@@ -2,7 +2,7 @@
  * The line between "the operator needs to read one sentence" and "this is a
  * bug worth a stack trace".
  *
- * Keeping the decision here — rather than inline in `index.ts` — is what lets
+ * Keeping the decision here (rather than inline in `index.ts`) is what lets
  * it be tested without parsing a command line, and what keeps the entry point
  * to a single `.catch()`.
  */
@@ -28,8 +28,8 @@ export interface ExpectedCliError {
 }
 
 /**
- * Describe an error the CLI expects to hit — a missing `claude` binary, a
- * sign-in the operator closed, a mistyped provider, Ctrl+C at a prompt — or
+ * Describe an error the CLI expects to hit (a missing `claude` binary, a
+ * sign-in the operator closed, a mistyped provider, Ctrl+C at a prompt), or
  * `null` for anything else, which must keep surfacing with its stack so a real
  * bug is never quietly downgraded to a one-liner.
  */

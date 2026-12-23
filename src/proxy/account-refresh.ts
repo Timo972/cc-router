@@ -32,7 +32,7 @@ export interface AccountRefreshHooks {
 
 /**
  * One account's worth of `POST /cc-router/refresh`: token if due, usage, then
- * identity. Step failures are reported, never thrown — only an unexpected
+ * identity. Step failures are reported, never thrown. Only an unexpected
  * throw escapes so the route can answer 500. Single-flighted per id so a
  * second press joins the running pass instead of stacking a second fetch.
  */

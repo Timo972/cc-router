@@ -18,7 +18,7 @@ import {
   type CodexRateLimitsView,
 } from "../ui/Dashboard.js";
 
-function chatgpt(id: string, weekly: number, resetAt = 1_700_000_000) {
+function chatgpt(id: string, weekly = 0, resetAt = 1_700_000_000) {
   const limits: CodexRateLimitsView = {
     status: "ok",
     plan: "team",
@@ -184,8 +184,8 @@ describe("grokQuotaNote", () => {
 });
 
 describe("resetCreditsColumnLabel", () => {
-  it("is an em dash for Claude and 0 for ChatGPT without resetCredits", () => {
-    expect(resetCreditsColumnLabel(claude("max-account-1"))).toBe("—");
+  it("is a hyphen for Claude and 0 for ChatGPT without resetCredits", () => {
+    expect(resetCreditsColumnLabel(claude("max-account-1"))).toBe("-");
     expect(resetCreditsColumnLabel(chatgpt("no-reset-credits-field"))).toBe("0");
   });
 
@@ -217,24 +217,24 @@ describe("resetCreditsColumnLabel", () => {
 });
 
 describe("Claude limit resets in the dashboard", () => {
-  const withResets = (limitResets: object) => ({
+  const withResets = (limitResets: Parameters<typeof claudeResetConfirmText>[1]) => ({
     ...claude("max-1"),
     rateLimits: { ...claude("max-1").rateLimits!, usage: { modelLimits: [], fetchedAt: 1, fetchStatus: "fresh" as const, limitResets } },
   });
   const ok = { eligible: true, available: 1, usableNow: true, requiresLimit: false, useBy: 1_792_684_800, clears: ["five_hour", "seven_day", "seven_day_overage_included"], clearsOther: false };
 
-  it("shows the banked count, or an em dash when unknown or ineligible", () => {
+  it("shows the banked count, or a hyphen when unknown or ineligible", () => {
     expect(resetCreditsColumnLabel(withResets(ok))).toBe("1");
     expect(resetCreditsColumnLabel(withResets({ ...ok, available: 0 }))).toBe("0");
-    expect(resetCreditsColumnLabel(withResets({ ...ok, eligible: false, ineligibleReason: "surface", available: 0 }))).toBe("—");
-    expect(resetCreditsColumnLabel(claude("no-usage"))).toBe("—");
+    expect(resetCreditsColumnLabel(withResets({ ...ok, eligible: false, ineligibleReason: "surface", available: 0 }))).toBe("-");
+    expect(resetCreditsColumnLabel(claude("no-usage"))).toBe("-");
   });
 
   it("explains why a reset cannot start", () => {
     expect(claudeResetBlocker(withResets(ok))).toBeUndefined();
-    expect(claudeResetBlocker(claude("no-usage"))).toBe("Reset status unknown — reload with R");
+    expect(claudeResetBlocker(claude("no-usage"))).toBe("Reset status unknown. Reload with R");
     expect(claudeResetBlocker(withResets({ ...ok, eligible: false, ineligibleReason: "cli_version" })))
-      .toBe("Claude Code version too old for resets — update cc-router");
+      .toBe("Claude Code version too old for resets. Update cc-router");
     expect(claudeResetBlocker(withResets({ ...ok, eligible: false, ineligibleReason: "tier" }))).toBe("Resets unavailable for this account (tier)");
     expect(claudeResetBlocker(withResets({ ...ok, available: 0 }))).toBe("No resets available");
     expect(claudeResetBlocker(withResets({ ...ok, usableNow: false, requiresLimit: true }))).toBe("Reset only usable at a limit");
@@ -242,7 +242,7 @@ describe("Claude limit resets in the dashboard", () => {
 
   it("refuses a grant whose refill scope cannot be named", () => {
     expect(claudeResetBlocker(withResets({ ...ok, clears: [], clearsOther: true })))
-      .toBe("Reset refill scope unknown — update cc-router");
+      .toBe("Reset refill scope unknown. Update cc-router");
   });
 
   it("refuses a new redemption on stale or unavailable reset status", () => {
@@ -250,8 +250,8 @@ describe("Claude limit resets in the dashboard", () => {
       ...claude("max-1"),
       rateLimits: { ...claude("max-1").rateLimits!, usage: { modelLimits: [], fetchedAt: 1, fetchStatus, limitResets: ok } },
     });
-    expect(claudeResetBlocker(at("stale"))).toBe("Reset status is out of date — reload with R");
-    expect(claudeResetBlocker(at("unavailable"))).toBe("Reset status is out of date — reload with R");
+    expect(claudeResetBlocker(at("stale"))).toBe("Reset status is out of date. Reload with R");
+    expect(claudeResetBlocker(at("unavailable"))).toBe("Reset status is out of date. Reload with R");
   });
 
   it("names every refilled window, count and deadline in the confirmation", () => {

@@ -97,7 +97,7 @@ describe("Dashboard rendering", () => {
       recentLogs: [],
     };
 
-    // A fresh Response per poll — a body is single-use, and a shared one
+    // A fresh Response per poll: a body is single-use, and a shared one
     // would flip the dashboard's second poll into the error screen.
     vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(Response.json(health))));
 
@@ -186,11 +186,11 @@ describe("Dashboard rendering", () => {
         accountId: "-",
         model: "gpt-5.5",
         type: "warn",
-        details: "max_output_tokens ignored — unsupported by the Codex backend",
+        details: "max_output_tokens ignored: unsupported by the Codex backend",
       }],
     };
 
-    // A fresh Response per poll — a body is single-use, and a shared one
+    // A fresh Response per poll: a body is single-use, and a shared one
     // would flip the dashboard's second poll into the error screen.
     vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(Response.json(health))));
 

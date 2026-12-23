@@ -19,7 +19,7 @@ export interface CapturableUpstream extends LifecycleEmitter {
  * tokens, message_delta → output tokens); non-streaming JSON carries all
  * fields in one usage object. The proxy is byte-transparent and the client's
  * accept-encoding makes upstream compress, so the capture decompresses its
- * own copy of the stream (see usage-capture.ts) — previously compressed
+ * own copy of the stream (see usage-capture.ts). Previously compressed
  * responses were skipped, which in practice was EVERY response.
  *
  * Shared by the generic /v1 proxy and the retrying /v1/messages transport so

@@ -20,7 +20,7 @@ interface GrokAuthEntry {
 
 /**
  * Copy the Grok CLI OIDC login (~/.grok/auth.json) into an accounts.json record.
- * Does not write the file itself — the caller persists via upsert.
+ * Does not write the file itself. The caller persists via upsert.
  */
 export function importGrokCliAuth(opts: ImportGrokAuthOptions = {}): XaiAccountRecord {
   const grokHome = opts.grokHome ?? grokHomeDir();

@@ -17,13 +17,15 @@ export interface DashboardHarness {
   /** Change the fake terminal's dimensions and emit a `resize` event, exactly
    *  as a real TTY would on a pane resize. */
   resize(viewport: { columns?: number; rows?: number }): void;
-  /** Push a key `times` times, waiting for a render commit between presses —
+  /** Push a key `times` times, waiting for a render commit between presses:
    *  `useInput` captures state per render, so two keys in one tick would both
    *  run against the same closure. */
   press(sequence: string, times?: number): Promise<void>;
   /** Poll `assertion` until it passes, racing against an unexpected exit so a
    *  crashed dashboard fails the test with its own error, not a timeout. */
   waitUntil(assertion: () => void): Promise<void>;
+  /** Wait for the app to exit by itself (e.g. after `q`); fails after 5s. */
+  waitForExit(): Promise<void>;
   cleanup(): Promise<void>;
 }
 
@@ -31,15 +33,17 @@ export interface DashboardHarness {
  * Render the Dashboard against a stubbed health endpoint.
  *
  * The fetch stub builds a fresh Response per call: a body is single-use, and
- * the dashboard polls — a shared Response would flip the second poll into the
- * error screen.
+ * the dashboard polls, so a shared Response would flip the second poll into the
+ * error screen. Pass an `Error` as `health` for a router that cannot be
+ * reached at all.
  */
 export function renderDashboard(
   health: unknown,
   props: Partial<DashboardProps> = {},
   viewport: { columns?: number; rows?: number } = {},
 ): DashboardHarness {
-  vi.stubGlobal("fetch", vi.fn().mockImplementation(() => Promise.resolve(Response.json(health))));
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(() =>
+    health instanceof Error ? Promise.reject(health) : Promise.resolve(Response.json(health))));
 
   const columns = viewport.columns ?? 240;
   const rows = viewport.rows ?? 100;
@@ -94,6 +98,14 @@ export function renderDashboard(
       const outcome = await Promise.race([rendered, exitResult]);
       if (outcome.kind === "error") throw outcome.error;
       expect(outcome.kind).toBe("rendered");
+    },
+    waitForExit: async () => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<{ kind: "timeout" }>(resolve => { timer = setTimeout(() => resolve({ kind: "timeout" }), 5_000); });
+      const outcome = await Promise.race([exitResult, timeout]);
+      clearTimeout(timer);
+      if (outcome.kind === "error") throw outcome.error;
+      expect(outcome.kind).toBe("exit");
     },
     cleanup: async () => {
       instance.unmount();

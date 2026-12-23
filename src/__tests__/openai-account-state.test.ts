@@ -17,7 +17,7 @@ function record(overrides: Partial<OpenAISubscriptionAccount> = {}): OpenAISubsc
   return {
     id: "openai-a",
     provider: "openai_subscription",
-    accessToken: "header.e30.sig", // "{}" payload — no plan claim
+    accessToken: "header.e30.sig", // "{}" payload, no plan claim
     refreshToken: "rt",
     expiresAt: NOW_MS + 3_600_000,
     enabled: true,
@@ -95,7 +95,7 @@ describe("bucketForModel", () => {
     // No snapshot exists for "codex_gone" yet (e.g. a header-only 429 learned
     // the mapping before any rate-limit snapshot arrived for that bucket).
     // bucketForModel correctly has nothing to return, but must not delete the
-    // mapping — bucketIdForModel still resolves it so a cooldown keyed on
+    // mapping: bucketIdForModel still resolves it so a cooldown keyed on
     // that limitId keeps being enforced.
     expect(bucketForModel(account, "gpt-5.6-sol")).toBeUndefined();
     expect(account.modelBuckets.get("gpt-5.6-sol")?.limitId).toBe("codex_gone");
@@ -139,7 +139,7 @@ describe("bucketForModel", () => {
     }, NOW_MS), NOW_MS);
     expect(bucketIdForModel(account, "gpt-5.6-sol")).toBe("codex_bengalfox");
 
-    // A header-only 429 carries no snapshot at all — it names the active
+    // A header-only 429 carries no snapshot at all. It names the active
     // limit and nothing else, so the pre-move bucket is still sitting in the
     // map naming this model. The 429 is the newer evidence.
     learnModelBucket(account, "gpt-5.6-sol", "codex_newfox", NOW_MS + 1000);
@@ -199,7 +199,7 @@ describe("bucketForModel", () => {
     }, NOW_MS), NOW_MS);
 
     // A 429's `x-codex-active-limit` is upstream naming the bucket that
-    // actually limited the request — the only authoritative mapping there is.
+    // actually limited the request, the only authoritative mapping there is.
     learnModelBucket(account, "gpt-5.6-sol", "codex_newfox", NOW_MS);
 
     // Resolution must keep landing there, not drift back to whichever bucket
@@ -224,7 +224,7 @@ describe("bucketForModel", () => {
     for (let i = 0; i < 32; i++) learnModelBucket(account, `model-${i}`, "codex_x", NOW_MS);
 
     // `model-0` is the oldest by insertion, but relearning it must move it to
-    // the back of the eviction queue — a plain Map.set would not.
+    // the back of the eviction queue. A plain Map.set would not.
     learnModelBucket(account, "model-0", "codex_bengalfox", NOW_MS);
     learnModelBucket(account, "model-new", "codex_x", NOW_MS);
 
@@ -303,7 +303,7 @@ describe("sweepCodexRateLimits", () => {
       "x-codex-primary-used-percent": "10",
     }, staleAt - 1), staleAt - 1);
 
-    // The named bucket's own snapshot is 5h old — it must still self-heal.
+    // The named bucket's own snapshot is 5h old. It must still self-heal.
     const recovered = sweepCodexRateLimits(account, staleAt);
     expect(recovered).toBe(true);
     expect(account.rateLimits.buckets.has("codex_bengalfox")).toBe(false);
@@ -345,7 +345,7 @@ describe("sweepCodexRateLimits", () => {
     const recovered = sweepCodexRateLimits(account, staleAt);
     expect(recovered).toBe(true);
     // The primary recovers in place, but the secondary still carries live
-    // (nonzero) utilization — the bucket isn't "nothing left exhausted", it's
+    // (nonzero) utilization. The bucket isn't "nothing left exhausted", it's
     // still meaningfully tracking usage, so the bucket and its model mapping
     // must survive rather than being tidied away.
     const bucket = account.rateLimits.buckets.get("codex_bengalfox");
@@ -373,7 +373,7 @@ describe("sweepCodexRateLimits", () => {
     expect(bucket).toBeDefined();
     expect(bucket?.primary?.utilization).toBe(0);
     expect(bucket?.primary?.resetAt).toBe(0);
-    expect(bucket?.secondary?.utilization).toBe(1); // still exhausted — still blocking
+    expect(bucket?.secondary?.utilization).toBe(1); // still exhausted, still blocking
     expect(bucketForModel(account, "gpt-5.6-sol")).toBeDefined();
   });
 
@@ -405,7 +405,7 @@ describe("sweepCodexRateLimits", () => {
     const recovered = sweepCodexRateLimits(account, NOW_MS + 61_000, {
       isRetained: limitId => limitId === "codex_bengalfox",
     });
-    expect(recovered).toBe(false); // utilization was already 0 — nothing to "recover"
+    expect(recovered).toBe(false); // utilization was already 0, nothing to "recover"
     expect(account.rateLimits.buckets.has("codex_bengalfox")).toBe(true);
     expect(bucketForModel(account, "gpt-5.6-sol")?.limitId).toBe("codex_bengalfox");
   });
@@ -413,7 +413,7 @@ describe("sweepCodexRateLimits", () => {
   it("ages out a reset-less window that never reached full utilization", () => {
     const account = createOpenAIAccount(record());
     // 60% with no reset time. It excludes the account wherever a user cap
-    // sits below it — and because the account is then skipped, no response
+    // sits below it, and because the account is then skipped, no response
     // arrives to correct the number, so nothing but age can retire it.
     applyCodexRateLimits(account, parseCodexRateLimits({
       "x-codex-primary-used-percent": "60",
@@ -438,7 +438,7 @@ describe("sweepCodexRateLimits", () => {
       "x-codex-bengalfox-limit-name": "gpt-5.6-sol",
     }, NOW_MS), NOW_MS);
 
-    // Upstream keeps reporting this bucket, but only ever its primary — the
+    // Upstream keeps reporting this bucket, but only ever its primary. The
     // secondary is never mentioned again. The bucket's own timestamp advances
     // with every one of these; the silent window's must not.
     for (let minute = 10; minute <= 90; minute += 10) {
@@ -468,8 +468,8 @@ describe("sweepCodexRateLimits", () => {
     });
     expect(account.rateLimits.buckets.has("codex_bengalfox")).toBe(true);
 
-    // Zeroing is not re-observable — utilization and resetAt are both 0 now,
-    // indistinguishable from a bucket that was never used — so this sweep has
+    // Zeroing is not re-observable: utilization and resetAt are both 0 now,
+    // indistinguishable from a bucket that was never used, so this sweep has
     // no expiry of its own to go on and must act on the deferred verdict.
     sweepCodexRateLimits(account, NOW_MS + 120_000);
     expect(account.rateLimits.buckets.has("codex_bengalfox")).toBe(false);
@@ -508,7 +508,7 @@ describe("sweepCodexRateLimits", () => {
     expect(bucketForModel(account, "gpt-5.6-sol")).toBeDefined();
 
     // No resetAt was ever reported for this window, and 30% never reaches
-    // full exhaustion, so nothing else would ever clear it — only the
+    // full exhaustion, so nothing else would ever clear it. Only the
     // "upstream went silent on this bucket" reap can.
     const longSilence = NOW_MS + 8 * 24 * 60 * 60 * 1000 + 1;
     sweepCodexRateLimits(account, longSilence);
@@ -556,7 +556,7 @@ describe("applyCodexRateLimits bucket cap", () => {
     const account = createOpenAIAccount(record());
     applyCodexRateLimits(account, parseCodexRateLimits({
       "x-codex-primary-used-percent": "10",
-    }, NOW_MS), NOW_MS); // default bucket — oldest-seen entry overall
+    }, NOW_MS), NOW_MS); // default bucket, oldest-seen entry overall
     for (let i = 0; i < 15; i++) {
       applyCodexRateLimits(account, parseCodexRateLimits({
         [`x-bucket${i}-primary-used-percent`]: "10",
@@ -595,7 +595,7 @@ describe("applyCodexRateLimits bucket cap", () => {
     expect(account.rateLimits.buckets.has("bucket0")).toBe(false);
     // ...but the model->limitId mapping survives, so a cooldown keyed on it,
     // or a future bucketIdForModel lookup, still resolves with no snapshot
-    // present — mirroring the header-only-429 case bucketIdForModel already
+    // present, mirroring the header-only-429 case bucketIdForModel already
     // supports.
     expect(account.modelBuckets.get("gpt-5.6-sol")?.limitId).toBe("bucket0");
     expect(bucketIdForModel(account, "gpt-5.6-sol")).toBe("bucket0");

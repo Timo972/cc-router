@@ -26,7 +26,7 @@ labels: bug
 
 ## Logs
 <!-- Output of: cc-router status --json -->
-<!-- Or: pm2 logs cc-router --lines 50 -->
+<!-- Or: cc-router logs (the last lines of the background log) -->
 
 ```
 paste logs here

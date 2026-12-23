@@ -1,4 +1,4 @@
-# OpenAI/Codex Sticky Routing, Usage Tracking, and Display — Implementation Plan
+# OpenAI/Codex Sticky Routing, Usage Tracking, and Display: Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
@@ -6,7 +6,7 @@
 
 **Architecture:** Extract a provider-generic `AccountPool` interface so the existing `SessionRouter` can run as a second instance over a new `OpenAITokenPool`. Codex usage is bucket-based: a default account-level `codex` bucket (primary 5h / secondary weekly) plus dynamically discovered named metered buckets (`x-codex-<limit>-*` header families, model-scoped via `limit-name`). Cooldowns are account-global or bucket-scoped via `x-codex-active-limit`. Both OpenAI ingress paths (`/v1/responses` and the `/v1/messages` cross-route branch) acquire routed leases, parse usage headers on every response, and feed counters/tokens into `ProxyStats` and the health payload.
 
-**Tech Stack:** TypeScript (strict, ESM `NodeNext` — relative imports need the `.js` suffix), Express, Vitest (`globals: true`, tests in `src/__tests__/*.test.ts`), Ink (dashboard). No new runtime dependencies.
+**Tech Stack:** TypeScript (strict, ESM `NodeNext`: relative imports need the `.js` suffix), Express, Vitest (`globals: true`, tests in `src/__tests__/*.test.ts`), Ink (dashboard). No new runtime dependencies.
 
 **Spec:** `docs/superpowers/specs/2026-08-04-openai-codex-sticky-routing-design.md`
 
@@ -14,7 +14,7 @@
 
 - Session keys are never logged and never persisted. Bindings, cooldowns, and usage snapshots are in-memory only.
 - Streaming stays byte-transparent on `/v1/responses`: no SSE frame is inserted, removed, or rewritten. Usage observers only *read* chunks that are being piped anyway.
-- Upstream failure responses (401/429/5xx) are relayed unchanged — status, headers, and body. The router never retries after upstream bytes have started.
+- Upstream failure responses (401/429/5xx) are relayed unchanged: status, headers, and body. The router never retries after upstream bytes have started.
 - The health payload never exposes access/refresh tokens or raw header values; every outbound field passes a sanitizer (clamp/floor/regex).
 - Session map defaults stay: 1-hour inactivity TTL, 10,000-entry cap, LRU eviction, per-binding generation counter.
 - Cooldown/reset evidence is bounded: reject negative, non-finite, and beyond-8-day values (mirror `MAX_RATE_LIMIT_COOLDOWN_MS = 8 * 24 * 60 * 60 * 1_000`).
@@ -44,7 +44,7 @@ The router currently hard-depends on the Anthropic `TokenPool` (`src/proxy/sessi
   - `RoutedAccountLease<TAccount extends PoolAccount = Account>` (union of scoped/unscoped, generic).
   - `token-pool.ts` re-exports `EmptyPoolError`, `NoEligibleAccountError`, and `AccountLease` (as `AccountLease<Account>`) so `anthropic-routing.ts`, `account-deletion.ts`, and existing tests keep their import paths.
 
-- [ ] **Step 1: Write the failing test** — append to `src/__tests__/session-router.test.ts`:
+- [ ] **Step 1: Write the failing test**: append to `src/__tests__/session-router.test.ts`:
 
 ```ts
 import type { AccountLease as GenericAccountLease, AccountPool } from "../proxy/account-pool.js";
@@ -91,7 +91,7 @@ describe("SessionRouter over a non-Anthropic AccountPool", () => {
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `npx vitest run src/__tests__/session-router.test.ts`
-Expected: FAIL — `Cannot find module '../proxy/account-pool.js'`.
+Expected: FAIL (`Cannot find module '../proxy/account-pool.js'`).
 
 - [ ] **Step 3: Create `src/proxy/account-pool.ts`**
 
@@ -145,7 +145,7 @@ export class NoEligibleAccountError extends Error {
 }
 ```
 
-- [ ] **Step 4: Update `src/proxy/token-pool.ts`** — delete its local `EmptyPoolError` / `NoEligibleAccountError` class definitions (lines 5-28) and its local `AccountLease` interface (lines 160-164), replacing them with:
+- [ ] **Step 4: Update `src/proxy/token-pool.ts`**: delete its local `EmptyPoolError` / `NoEligibleAccountError` class definitions (lines 5-28) and its local `AccountLease` interface (lines 160-164), replacing them with:
 
 ```ts
 import {
@@ -160,9 +160,9 @@ export { EmptyPoolError, NoEligibleAccountError };
 export type AccountLease = GenericAccountLease<Account>;
 ```
 
-and declare `export class TokenPool implements AccountPool<Account> {` — no body changes.
+and declare `export class TokenPool implements AccountPool<Account> {` (no body changes).
 
-- [ ] **Step 5: Update `src/proxy/session-router.ts`** — replace the two token-pool imports (lines 1-2) with:
+- [ ] **Step 5: Update `src/proxy/session-router.ts`**: replace the two token-pool imports (lines 1-2) with:
 
 ```ts
 import type { AccountLease, AccountPool, PoolAccount } from "./account-pool.js";
@@ -233,9 +233,9 @@ git commit -m "refactor: extract generic AccountPool contract from TokenPool/Ses
 
 **Interfaces:**
 - Produces: `OpenAISubscriptionAccount` gains **optional** `scopes?: string[]`, `sessionLimitPercent?: number`, `weeklyLimitPercent?: number` (optional so existing fixtures/tests compile unchanged; Task 4's runtime factory fills defaults). `loadOpenAIAccounts` round-trips all three; `saveOpenAIAccounts` writes them when present, defaulting scopes to `["openid", "profile", "email", "offline_access"]`.
-- Consumes: `clampPercent` from `src/proxy/types.js` (values are clamped at runtime-account creation in Task 4, not here — the file on disk keeps what the user wrote, matching the Anthropic `AccountRecord` treatment where `deserialize`/`addAccount` clamp).
+- Consumes: `clampPercent` from `src/proxy/types.js` (values are clamped at runtime-account creation in Task 4, not here: the file on disk keeps what the user wrote, matching the Anthropic `AccountRecord` treatment where `deserialize`/`addAccount` clamp).
 
-- [ ] **Step 1: Write the failing test** — append to `src/__tests__/manager.test.ts` (use the file's existing temp-dir/accounts-file helpers; it already writes accounts.json fixtures for `loadAccounts` tests):
+- [ ] **Step 1: Write the failing test**: append to `src/__tests__/manager.test.ts` (use the file's existing temp-dir/accounts-file helpers; it already writes accounts.json fixtures for `loadAccounts` tests):
 
 ```ts
 describe("OpenAI account persistence", () => {
@@ -263,14 +263,14 @@ describe("OpenAI account persistence", () => {
 });
 ```
 
-(Adapt `writeAccountsFile`/`accountsPath` to the helper names actually present in `manager.test.ts` — the file already has fixture-writing helpers for accounts.json; reuse them rather than inventing new ones. If `saveOpenAIAccounts` is testable there too — it writes to the default `ACCOUNTS_PATH` — cover the save side by asserting the record written by `saveOpenAIAccounts` retains the caps, mirroring however existing save tests stub the config dir.)
+(Adapt `writeAccountsFile`/`accountsPath` to the helper names actually present in `manager.test.ts`: the file already has fixture-writing helpers for accounts.json; reuse them rather than inventing new ones. If `saveOpenAIAccounts` is testable there too (it writes to the default `ACCOUNTS_PATH`), cover the save side by asserting the record written by `saveOpenAIAccounts` retains the caps, mirroring however existing save tests stub the config dir.)
 
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `npx vitest run src/__tests__/manager.test.ts`
-Expected: FAIL — `sessionLimitPercent` is `undefined` after load.
+Expected: FAIL (`sessionLimitPercent` is `undefined` after load).
 
-- [ ] **Step 3: Implement** — in `token-refresher.ts`:
+- [ ] **Step 3: Implement**: in `token-refresher.ts`:
 
 ```ts
 export type OpenAISubscriptionAccount = ProviderAccount & {
@@ -338,7 +338,7 @@ Pure parsing of every `x-codex-*` bucket family plus credits, the active-limit r
 - Create: `src/providers/openai/usage.ts`
 - Test: `src/__tests__/openai-usage.test.ts`
 
-**Interfaces (produced — later tasks import these exact names):**
+**Interfaces (produced: later tasks import these exact names):**
 
 ```ts
 export interface CodexRateWindow {
@@ -382,14 +382,14 @@ export function resolveActiveLimit(headers: Record<string, unknown>): string | u
 export function decodeOpenAIPlan(accessToken: string): string | undefined;
 ```
 
-Header scheme handled (keys are lowercase — Node lowercases inbound headers; `headersToRecord` lowercases fetch `Headers`):
+Header scheme handled (keys are lowercase: Node lowercases inbound headers; `headersToRecord` lowercases fetch `Headers`):
 - Default bucket: `x-codex-{primary,secondary}-used-percent`, `-window-minutes`, `-reset-at` (Unix seconds; values > 1e11 treated as ms), `-reset-after-seconds` (relative fallback).
 - Named bucket `<limit>`: same family under `x-codex-<limit>-…` plus `x-codex-<limit>-limit-name`. Discovery: any header matching `x-*-primary-used-percent`; limit id = the `x-`-stripped, suffix-stripped middle, normalized.
 - Credits: `x-codex-credits-has-credits`, `x-codex-credits-unlimited` (`true|false|1|0`), `x-codex-credits-balance`.
 - Active limit: `x-codex-active-limit`.
 - Plan JWT claim: `claims["https://api.openai.com/auth"].chatgpt_plan_type`.
 
-- [ ] **Step 1: Write the failing tests** — create `src/__tests__/openai-usage.test.ts`:
+- [ ] **Step 1: Write the failing tests**: create `src/__tests__/openai-usage.test.ts`:
 
 ```ts
 import { describe, expect, it } from "vitest";
@@ -525,7 +525,7 @@ describe("headersToRecord", () => {
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `npx vitest run src/__tests__/openai-usage.test.ts`
-Expected: FAIL — module `../providers/openai/usage.js` not found.
+Expected: FAIL (module `../providers/openai/usage.js` not found).
 
 - [ ] **Step 3: Implement `src/providers/openai/usage.ts`**
 
@@ -779,7 +779,7 @@ Behavior rules:
 - `bucketForModel` checks the explicit map first (dropping stale mappings whose bucket no longer exists), then lazily matches a bucket whose `limitName` equals the model slug case-insensitively (learning it into the map).
 - `sweepCodexRateLimits`: default-bucket windows whose `resetAt` has passed are zeroed (`utilization = 0`, `resetAt = 0`); a **named** bucket is deleted (with its model mappings) once every window it reports has passed its reset; returns `true` when a window with `utilization >= 1` rolled over.
 
-- [ ] **Step 1: Write the failing tests** — create `src/__tests__/openai-account-state.test.ts`:
+- [ ] **Step 1: Write the failing tests**: create `src/__tests__/openai-account-state.test.ts`:
 
 ```ts
 import { describe, expect, it } from "vitest";
@@ -800,7 +800,7 @@ function record(overrides: Partial<OpenAISubscriptionAccount> = {}): OpenAISubsc
   return {
     id: "openai-a",
     provider: "openai_subscription",
-    accessToken: "header.e30.sig", // "{}" payload — no plan claim
+    accessToken: "header.e30.sig", // "{}" payload, no plan claim
     refreshToken: "rt",
     expiresAt: NOW_MS + 3_600_000,
     enabled: true,
@@ -904,7 +904,7 @@ describe("sweepCodexRateLimits", () => {
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `npx vitest run src/__tests__/openai-account-state.test.ts`
-Expected: FAIL — module not found.
+Expected: FAIL (module not found).
 
 - [ ] **Step 3: Implement `src/providers/openai/account-state.ts`**
 
@@ -1115,9 +1115,9 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
 }
 ```
 
-Selection ranking (lower wins, lexicographic): `[inFlight, activeSessions, headroomScore, circularDistance]` — the Anthropic tuple minus the paid-extra tier. `headroomScore = max(defaultPrimaryUtil / (sessionCap/100), defaultSecondaryUtil / (weeklyCap/100), modelBucketPrimaryUtil, modelBucketSecondaryUtil)`; a zero cap yields `Infinity` (and `overUserCap` already excludes it from the within-caps tier). Hard block: disabled/unhealthy → `unavailable`; active global cooldown, exhausted default window (util ≥ 1), or — when `context.requestedModel` maps to a named bucket — that bucket's cooldown/exhausted windows → `rate_limited` with `retryAtMs = max(trustworthy blockers)` (trustworthy = future, ≤ 8 days; any untrusted blocker ⇒ no `retryAtMs`). User caps apply to the default bucket only; when all hard-eligible accounts are capped, select least-loaded with `fallback: true` and fire `onCapBypass`. Leases increment `inFlight`/`requestCount`/`lastUsed`; `release()` is idempotent and identity-checked (never decrements a replacement account with a reused id). `sweepExpiredCooldowns()` runs `sweepCodexRateLimits` per account, clears expired cooldown scopes, flips `rateLimits.status` back to `"ok"` when nothing blocks, and fires `onCooldownExpired` once per recovered account.
+Selection ranking (lower wins, lexicographic): `[inFlight, activeSessions, headroomScore, circularDistance]`, the Anthropic tuple minus the paid-extra tier. `headroomScore = max(defaultPrimaryUtil / (sessionCap/100), defaultSecondaryUtil / (weeklyCap/100), modelBucketPrimaryUtil, modelBucketSecondaryUtil)`; a zero cap yields `Infinity` (and `overUserCap` already excludes it from the within-caps tier). Hard block: disabled/unhealthy → `unavailable`; active global cooldown, exhausted default window (util ≥ 1), or (when `context.requestedModel` maps to a named bucket) that bucket's cooldown/exhausted windows → `rate_limited` with `retryAtMs = max(trustworthy blockers)` (trustworthy = future, ≤ 8 days; any untrusted blocker ⇒ no `retryAtMs`). User caps apply to the default bucket only; when all hard-eligible accounts are capped, select least-loaded with `fallback: true` and fire `onCapBypass`. Leases increment `inFlight`/`requestCount`/`lastUsed`; `release()` is idempotent and identity-checked (never decrements a replacement account with a reused id). `sweepExpiredCooldowns()` runs `sweepCodexRateLimits` per account, clears expired cooldown scopes, flips `rateLimits.status` back to `"ok"` when nothing blocks, and fires `onCooldownExpired` once per recovered account.
 
-- [ ] **Step 1: Write the failing tests** — create `src/__tests__/openai-token-pool.test.ts`:
+- [ ] **Step 1: Write the failing tests**: create `src/__tests__/openai-token-pool.test.ts`:
 
 ```ts
 import { describe, expect, it, vi } from "vitest";
@@ -1293,7 +1293,7 @@ describe("OpenAITokenPool leases", () => {
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `npx vitest run src/__tests__/openai-token-pool.test.ts`
-Expected: FAIL — module not found.
+Expected: FAIL (module not found).
 
 - [ ] **Step 3: Implement `src/providers/openai/token-pool.ts`**
 
@@ -1346,7 +1346,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     context?: RouteContext,
   ): AccountLease<OpenAIAccount> {
     if (this.accounts.length === 0) {
-      throw new EmptyPoolError("OpenAI token pool is empty — add an account first");
+      throw new EmptyPoolError("OpenAI token pool is empty. Add an account first");
     }
 
     this.sweepExpiredCooldowns();
@@ -1661,7 +1661,7 @@ git commit -m "feat: bucket-aware OpenAITokenPool with scoped cooldowns and head
 On upstream 401/429/5xx: invalidate the session binding and set a cooldown whose scope comes from `x-codex-active-limit`. Duration for 429 is the greatest trustworthy future value among `Retry-After` (numeric or HTTP-date), the affected bucket's `x-codex-*` reset headers (absolute or relative), and the account snapshot's bucket resets; defaults 60s (429) / 30s (401, overload).
 
 **Files:**
-- Modify: `src/proxy/lease-lifecycle.ts:145-172` (export the three private expiry helpers — no behavior change)
+- Modify: `src/proxy/lease-lifecycle.ts:145-172` (export the three private expiry helpers, no behavior change)
 - Create: `src/providers/openai/failure-routing.ts`
 - Test: `src/__tests__/openai-failure-routing.test.ts`
 
@@ -1691,7 +1691,7 @@ export function applyCodexFailureRouting(
 ): AppliedCodexFailureRouting;
 ```
 
-- [ ] **Step 1: Write the failing tests** — create `src/__tests__/openai-failure-routing.test.ts`:
+- [ ] **Step 1: Write the failing tests**: create `src/__tests__/openai-failure-routing.test.ts`:
 
 ```ts
 import { describe, expect, it, vi } from "vitest";
@@ -1813,9 +1813,9 @@ describe("applyCodexFailureRouting", () => {
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `npx vitest run src/__tests__/openai-failure-routing.test.ts`
-Expected: FAIL — module not found.
+Expected: FAIL (module not found).
 
-- [ ] **Step 3: Export the expiry helpers** — in `src/proxy/lease-lifecycle.ts`, change the declarations of `futureExpiry` (line 145), `retryAfterExpiry` (line 150), and `resetHeaderExpiry` (line 162) from `function` to `export function`. No other change.
+- [ ] **Step 3: Export the expiry helpers**: in `src/proxy/lease-lifecycle.ts`, change the declarations of `futureExpiry` (line 145), `retryAfterExpiry` (line 150), and `resetHeaderExpiry` (line 162) from `function` to `export function`. No other change.
 
 - [ ] **Step 4: Implement `src/providers/openai/failure-routing.ts`**
 
@@ -1936,11 +1936,11 @@ git commit -m "feat: Codex failure routing with active-limit-scoped cooldowns"
 
 ### Task 7: Codex session-key extraction and local error responses
 
-Resolve the OpenAI affinity key in priority order — Codex `session_id` header, `x-claude-code-session-id`, body `prompt_cache_key` — with the same exactly-one-header and ≤256-byte rules the Anthropic path uses. Plus the local OpenAI-envelope 429/503 responses for `NoEligibleAccountError`.
+Resolve the OpenAI affinity key in priority order (Codex `session_id` header, `x-claude-code-session-id`, body `prompt_cache_key`) with the same exactly-one-header and ≤256-byte rules the Anthropic path uses. Plus the local OpenAI-envelope 429/503 responses for `NoEligibleAccountError`.
 
 **Files:**
 - Create: `src/proxy/openai-routing.ts`
-- Modify: `src/protocol/openai-responses-types.ts:45-53` (add `prompt_cache_key?: string` to `OpenAIResponsesRequest` — it then flows through `toCodexBackendRequest`'s spread untouched)
+- Modify: `src/protocol/openai-responses-types.ts:45-53` (add `prompt_cache_key?: string` to `OpenAIResponsesRequest`. It then flows through `toCodexBackendRequest`'s spread untouched)
 - Test: `src/__tests__/openai-routing.test.ts`
 
 **Interfaces:**
@@ -1956,7 +1956,7 @@ export function sendOpenAINoEligibleResponse(
 ): void;
 ```
 
-- [ ] **Step 1: Write the failing tests** — create `src/__tests__/openai-routing.test.ts` (build fake `IncomingMessage`s the way `anthropic-routing.test.ts` does — an object with `headersDistinct` and `rawHeaders`):
+- [ ] **Step 1: Write the failing tests**: create `src/__tests__/openai-routing.test.ts` (build fake `IncomingMessage`s the way `anthropic-routing.test.ts` does: an object with `headersDistinct` and `rawHeaders`):
 
 ```ts
 import { describe, expect, it, vi } from "vitest";
@@ -2044,12 +2044,12 @@ describe("sendOpenAINoEligibleResponse", () => {
 - [ ] **Step 2: Run the tests to verify they fail**
 
 Run: `npx vitest run src/__tests__/openai-routing.test.ts`
-Expected: FAIL — module not found.
+Expected: FAIL (module not found).
 
-- [ ] **Step 3: Implement** — add to `openai-responses-types.ts` inside `OpenAIResponsesRequest`:
+- [ ] **Step 3: Implement**: add to `openai-responses-types.ts` inside `OpenAIResponsesRequest`:
 
 ```ts
-  /** Codex thread id — stable per conversation; used for sticky routing and upstream cache routing. */
+  /** Codex thread id: stable per conversation; used for sticky routing and upstream cache routing. */
   prompt_cache_key?: string;
 ```
 
@@ -2100,7 +2100,7 @@ export function extractCodexSessionKey(request: IncomingMessage, body: unknown):
   return normalizeSessionId(promptCacheKey);
 }
 
-/** Local OpenAI/Responses-shaped rejection — zero upstream requests were made. */
+/** Local OpenAI/Responses-shaped rejection: zero upstream requests were made. */
 export function sendOpenAINoEligibleResponse(
   error: NoEligibleAccountError,
   response: Response,
@@ -2168,7 +2168,7 @@ export function createCodexUsageObserver(): {
   finish(): CodexUsageTotals | undefined;
 };
 
-// responses-server.ts — new options shape (Task 10 wires it)
+// responses-server.ts: new options shape (Task 10 wires it)
 export interface ResponsesRoutesOptions {
   openAIRouter: SessionRouter<OpenAIAccount>;
   openAIPool: OpenAITokenPool;
@@ -2182,16 +2182,16 @@ export interface ResponsesRoutesOptions {
 
 Handler flow (after the existing request validation, `store:true` rejection, `max_output_tokens` warning, and provider check, which all stay exactly as they are):
 
-1. `const selected = acquireRequestRoute(extractCodexSessionKey(req, req.body), res, opts.openAIRouter, { requestedModel: route.upstreamModel })` — wrapped in try/catch: `EmptyPoolError` → existing 503 `no_accounts` envelope; `NoEligibleAccountError` → `recordActivity(createLocalRoutingErrorLog(error.reason, route.upstreamModel))` + `sendOpenAINoEligibleResponse(error, res, now())`; **no upstream request, no binding, no lease to release** (acquire threw).
-2. `const account = selected.route.account;` — refresh: `const needed = needsOpenAIRefresh(account); const ready = await prepareOpenAIAccount(account);` On failure: `selected.release(); account.errorCount++; account.healthy = false;` respond 401 `authentication_error` (existing envelope), record an `error` activity entry. On success: `account.healthy = true; if (needed) account.lastRefresh = now();`.
+1. `const selected = acquireRequestRoute(extractCodexSessionKey(req, req.body), res, opts.openAIRouter, { requestedModel: route.upstreamModel })`, wrapped in try/catch: `EmptyPoolError` → existing 503 `no_accounts` envelope; `NoEligibleAccountError` → `recordActivity(createLocalRoutingErrorLog(error.reason, route.upstreamModel))` + `sendOpenAINoEligibleResponse(error, res, now())`; **no upstream request, no binding, no lease to release** (acquire threw).
+2. `const account = selected.route.account;`, then refresh: `const needed = needsOpenAIRefresh(account); const ready = await prepareOpenAIAccount(account);` On failure: `selected.release(); account.errorCount++; account.healthy = false;` respond 401 `authentication_error` (existing envelope), record an `error` activity entry. On success: `account.healthy = true; if (needed) account.lastRefresh = now();`.
 3. Forward via `forwardOpenAI({ account, body, stream: body.stream === true })` with the model-rewritten body (existing code, body now carries `prompt_cache_key` through untouched).
 4. `const headerRecord = headersToRecord(upstream.headers); applyCodexRateLimits(account, parseCodexRateLimits(headerRecord, now()), now());`
 5. If `upstream.status === 401 || upstream.status === 429 || upstream.status >= 500`: `account.errorCount++; account.consecutiveErrors++;` and `const applied = applyCodexFailureRouting(upstream.status, headerRecord, selected.route, route.upstreamModel, opts.openAIRouter, opts.openAIPool, opts.now)`. Record an `error` activity entry with `details: routeFailureDetails(selected.route, upstream.status === 401 ? "token-invalid" : upstream.status === 429 ? "rate-limited" : "service-overloaded", applied.limitingScope)`. Widen `routeFailureDetails`'s third parameter in `lease-lifecycle.ts` from `"global" | \`model:${string}\`` to `"global" | \`model:${string}\` | \`bucket:${string}\`` (it is only interpolated into the log string; Anthropic call sites are unaffected). Else (success): `account.consecutiveErrors = 0;` record a `route` entry.
-6. Relay: streaming → `sendUpstreamResponse`, extended to (a) mirror **all** upstream headers except hop-by-hop ones (`content-length`, `transfer-encoding`, `connection`, `keep-alive`) so relayed failures keep `retry-after` and `x-codex-*` intact, and (b) accept an optional `onChunk` callback for the usage observer (`observer.push(value)` per chunk, `observer.finish()` at the end — bytes written downstream are untouched); non-streaming → existing `collectCodexResponseStream` path, reading usage from the collected JSON body's `usage` field when present.
+6. Relay: streaming → `sendUpstreamResponse`, extended to (a) mirror **all** upstream headers except hop-by-hop ones (`content-length`, `transfer-encoding`, `connection`, `keep-alive`) so relayed failures keep `retry-after` and `x-codex-*` intact, and (b) accept an optional `onChunk` callback for the usage observer (`observer.push(value)` per chunk, `observer.finish()` at the end. Bytes written downstream are untouched); non-streaming → existing `collectCodexResponseStream` path, reading usage from the collected JSON body's `usage` field when present.
 7. Token totals: set `inputTokens`/`outputTokens`/`cacheReadTokens` on the activity entry and bump `stats.totalInputTokens`, `stats.totalOutputTokens`, `stats.totalCacheReadTokens`. Increment `stats.totalRequests` on success and `stats.totalErrors` on failure statuses.
 8. The lease releases via the `attachLeaseLifecycle` binding `acquireRequestRoute` already made (`finish`/`close`); never call `selected.release()` on paths where the response is still being written.
 
-- [ ] **Step 1: Write failing observer tests** — append to `src/__tests__/openai-responses-collect.test.ts`:
+- [ ] **Step 1: Write failing observer tests**: append to `src/__tests__/openai-responses-collect.test.ts`:
 
 ```ts
 import { createCodexUsageObserver } from "../protocol/openai-responses-collect.js";
@@ -2283,9 +2283,9 @@ export function createCodexUsageObserver(): {
 }
 ```
 
-(If `parseSseLines` lives with a different export shape than `{ events, remainder }`, mirror how `messages-cross-route.ts:114-117` calls it — that call site is the ground truth.)
+(If `parseSseLines` lives with a different export shape than `{ events, remainder }`, mirror how `messages-cross-route.ts:114-117` calls it: that call site is the ground truth.)
 
-- [ ] **Step 3: Write failing routing tests** — rework the `mountResponsesRoutes` describe blocks in `src/__tests__/responses-server.test.ts`. Keep the `withServer` helper and the `forwardOpenAICodexResponse` describe block untouched. Replace `getOpenAIAccount`-based setups with a real router/pool over two runtime accounts:
+- [ ] **Step 3: Write failing routing tests**: rework the `mountResponsesRoutes` describe blocks in `src/__tests__/responses-server.test.ts`. Keep the `withServer` helper and the `forwardOpenAICodexResponse` describe block untouched. Replace `getOpenAIAccount`-based setups with a real router/pool over two runtime accounts:
 
 ```ts
 import { SessionRouter } from "../proxy/session-router.js";
@@ -2320,7 +2320,7 @@ function mountWithPool(accounts: OpenAIAccount[], forwardOpenAI: ForwardOpenAI, 
 }
 ```
 
-New/updated cases (each posts through `withServer` + `fetch`, with `forwardOpenAI` as a `vi.fn()` returning constructed `Response` objects — never live traffic). Shared fixtures for the new describe block:
+New/updated cases (each posts through `withServer` + `fetch`, with `forwardOpenAI` as a `vi.fn()` returning constructed `Response` objects, never live traffic). Shared fixtures for the new describe block:
 
 ```ts
 const SSE_BODY = `event: response.completed\ndata: ${JSON.stringify({
@@ -2498,12 +2498,12 @@ describe("mountResponsesRoutes sticky routing", () => {
 });
 ```
 
-(Imports for the new block: `applyCodexRateLimits` from `../providers/openai/account-state.js` and `parseCodexRateLimits` from `../providers/openai/usage.js`.) Delete only the old `getOpenAIAccount` plumbing from existing tests — assertions about validation (400 store:true, 501 unsupported provider) stay as-is, re-mounted with the new helper.
+(Imports for the new block: `applyCodexRateLimits` from `../providers/openai/account-state.js` and `parseCodexRateLimits` from `../providers/openai/usage.js`.) Delete only the old `getOpenAIAccount` plumbing from existing tests: assertions about validation (400 store:true, 501 unsupported provider) stay as-is, re-mounted with the new helper.
 
 - [ ] **Step 4: Run to verify the new tests fail**
 
 Run: `npx vitest run src/__tests__/responses-server.test.ts`
-Expected: FAIL — `mountResponsesRoutes` has no `openAIRouter` option yet.
+Expected: FAIL (`mountResponsesRoutes` has no `openAIRouter` option yet).
 
 - [ ] **Step 5: Rework `src/proxy/responses-server.ts`** per the handler flow in this task's header. Key code shape:
 
@@ -2516,7 +2516,7 @@ export function mountResponsesRoutes(app: Express, opts: ResponsesRoutesOptions)
 
   app.post("/v1/responses", express.json({ limit: "10mb" }), async (req, res) => {
     // ... existing validation, store:true rejection, max_output_tokens warning,
-    // selectRoute + provider check — UNCHANGED ...
+    // selectRoute + provider check: UNCHANGED ...
 
     let selected: { route: RoutedAccountLease<OpenAIAccount>; release: () => void; details: string };
     try {
@@ -2636,12 +2636,12 @@ function applyCodexUsage(entry: LogEntry, usage: CodexUsageTotals | undefined): 
 }
 ```
 
-`sendUpstreamResponse` changes in two ways: (a) it mirrors **all** upstream headers except `content-length`, `transfer-encoding`, `connection`, and `keep-alive` (`upstream.headers.forEach((value, key) => { if (!HOP_BY_HOP.has(key)) res.setHeader(key, value); })`) so relayed failures keep `retry-after` and the `x-codex-*` family; (b) it gains an optional `onChunk?: (chunk: Uint8Array) => void` parameter invoked with each `value` before `res.write` — the bytes written downstream are untouched. Also widen `routeFailureDetails`'s `limitingScope` parameter in `lease-lifecycle.ts` from `"global" | \`model:${string}\`` to `"global" | \`model:${string}\` | \`bucket:${string}\``.
+`sendUpstreamResponse` changes in two ways: (a) it mirrors **all** upstream headers except `content-length`, `transfer-encoding`, `connection`, and `keep-alive` (`upstream.headers.forEach((value, key) => { if (!HOP_BY_HOP.has(key)) res.setHeader(key, value); })`) so relayed failures keep `retry-after` and the `x-codex-*` family; (b) it gains an optional `onChunk?: (chunk: Uint8Array) => void` parameter invoked with each `value` before `res.write`. The bytes written downstream are untouched. Also widen `routeFailureDetails`'s `limitingScope` parameter in `lease-lifecycle.ts` from `"global" | \`model:${string}\`` to `"global" | \`model:${string}\` | \`bucket:${string}\``.
 
 - [ ] **Step 6: Run focused tests, full suite, lint, build**
 
 Run: `npx vitest run src/__tests__/responses-server.test.ts src/__tests__/openai-responses-collect.test.ts && npm test && npm run lint && npm run build`
-Expected: PASS. (`server.ts` still compiles because Task 10 hasn't changed its call site yet — it will fail to compile NOW since the options shape changed. If so, patch the `mountResponsesRoutes(...)` call in `server.ts` minimally in THIS task: build the pool/router inline from `openAIAccounts.map(createOpenAIAccount)` and pass them; Task 10 finishes the wiring properly.)
+Expected: PASS. (`server.ts` still compiles because Task 10 hasn't changed its call site yet. It will fail to compile NOW since the options shape changed. If so, patch the `mountResponsesRoutes(...)` call in `server.ts` minimally in THIS task: build the pool/router inline from `openAIAccounts.map(createOpenAIAccount)` and pass them; Task 10 finishes the wiring properly.)
 
 - [ ] **Step 7: Commit**
 
@@ -2654,10 +2654,10 @@ git commit -m "feat: sticky bucket-aware routing for /v1/responses with usage ca
 
 ### Task 9: `/v1/messages` cross-route sticky routing integration
 
-Same acquisition/failure/counters flow for the OpenAI branch of `/v1/messages`, keyed by `x-claude-code-session-id` (via `extractCodexSessionKey` — there is no Codex `session_id` header on this path, and the Anthropic-format body has no `prompt_cache_key`). Local errors use the **Anthropic** envelope, matching this route's existing `no_accounts`/`authentication_error` responses.
+Same acquisition/failure/counters flow for the OpenAI branch of `/v1/messages`, keyed by `x-claude-code-session-id` (via `extractCodexSessionKey`: there is no Codex `session_id` header on this path, and the Anthropic-format body has no `prompt_cache_key`). Local errors use the **Anthropic** envelope, matching this route's existing `no_accounts`/`authentication_error` responses.
 
 **Files:**
-- Modify: `src/proxy/anthropic-routing.ts:48-75` (export the existing private `sendNoEligibleAccountResponse` — rename to `export function sendAnthropicNoEligibleResponse`, update its one internal call site)
+- Modify: `src/proxy/anthropic-routing.ts:48-75` (export the existing private `sendNoEligibleAccountResponse`: rename to `export function sendAnthropicNoEligibleResponse`, update its one internal call site)
 - Modify: `src/proxy/messages-cross-route.ts`
 - Test: `src/__tests__/messages-cross-route.test.ts`
 
@@ -2677,7 +2677,7 @@ export interface MessagesCrossProviderRouteOptions {
 }
 ```
 
-- [ ] **Step 1: Write the failing tests** — in `src/__tests__/messages-cross-route.test.ts`, add a mount helper mirroring Task 8's `mountWithPool` (router + pool over runtime accounts, `mountMessagesCrossProviderRoute` instead of `mountResponsesRoutes`) plus a poster, and migrate existing cases to the helper without weakening their assertions. Keep the existing passthrough test ("hands non-OpenAI models to next()") as-is. New cases:
+- [ ] **Step 1: Write the failing tests**: in `src/__tests__/messages-cross-route.test.ts`, add a mount helper mirroring Task 8's `mountWithPool` (router + pool over runtime accounts, `mountMessagesCrossProviderRoute` instead of `mountResponsesRoutes`) plus a poster, and migrate existing cases to the helper without weakening their assertions. Keep the existing passthrough test ("hands non-OpenAI models to next()") as-is. New cases:
 
 ```ts
 function postMessages(baseUrl: string, body: Record<string, unknown>, headers: Record<string, string> = {}) {
@@ -2796,9 +2796,9 @@ describe("messages cross-route sticky routing", () => {
 - [ ] **Step 2: Run to verify failure**
 
 Run: `npx vitest run src/__tests__/messages-cross-route.test.ts`
-Expected: FAIL — options shape mismatch.
+Expected: FAIL (options shape mismatch).
 
-- [ ] **Step 3: Implement** — in `anthropic-routing.ts` rename/export:
+- [ ] **Step 3: Implement**: in `anthropic-routing.ts` rename/export:
 
 ```ts
 export function sendAnthropicNoEligibleResponse(
@@ -2898,8 +2898,8 @@ Key points:
 - Session key: `extractCodexSessionKey(req, req.body)` (resolves via `x-claude-code-session-id`; the Anthropic body has no `prompt_cache_key`).
 - Local `NoEligibleAccountError` → `sendAnthropicNoEligibleResponse(error, res, now())`; `EmptyPoolError` → existing Anthropic-envelope 503 `no_accounts`; refresh failure → existing Anthropic-envelope 401 (plus `selected.release()`, `errorCount++`, `healthy = false`).
 - `path: "/v1/messages"` on activity entries.
-- Usage: pass an `onUsage` callback into `sendOpenAIAsAnthropic` — thread it into `sendOpenAIStreamAsAnthropic` (invoke on the raw upstream event where `event.type === "response.completed"`, mapping `usage` with the same `usageFromResponseBody` guard — extract that helper from Task 8 into `openai-responses-collect.ts` as `export function usageFromResponseBody(body: unknown): CodexUsageTotals | undefined` and import it in both ingress files) and into the non-stream JSON branch (`usageFromResponseBody(json)`); the collected-stream branch reuses the totals from `collectOpenAIStreamAsAnthropicMessage`'s parsed usage the same way.
-- The `applyCodexUsage` helper also moves to a shared location: export it from `responses-server.ts` or duplicate it — **prefer a small shared module**: put `applyCodexUsage(entry, usage)` next to `usageFromResponseBody` in `openai-responses-collect.ts`? No — that file is protocol-layer and must not import `stats`. Put `applyCodexUsage` in `src/proxy/stats.ts` (it mutates a `LogEntry` and the `stats` singleton, which is exactly that module's business):
+- Usage: pass an `onUsage` callback into `sendOpenAIAsAnthropic`: thread it into `sendOpenAIStreamAsAnthropic` (invoke on the raw upstream event where `event.type === "response.completed"`, mapping `usage` with the same `usageFromResponseBody` guard. Extract that helper from Task 8 into `openai-responses-collect.ts` as `export function usageFromResponseBody(body: unknown): CodexUsageTotals | undefined` and import it in both ingress files) and into the non-stream JSON branch (`usageFromResponseBody(json)`); the collected-stream branch reuses the totals from `collectOpenAIStreamAsAnthropicMessage`'s parsed usage the same way.
+- The `applyCodexUsage` helper also moves to a shared location: export it from `responses-server.ts` or duplicate it. **Prefer a small shared module**: put `applyCodexUsage(entry, usage)` next to `usageFromResponseBody` in `openai-responses-collect.ts`? No, that file is protocol-layer and must not import `stats`. Put `applyCodexUsage` in `src/proxy/stats.ts` (it mutates a `LogEntry` and the `stats` singleton, which is exactly that module's business):
 
 ```ts
 // stats.ts
@@ -2980,7 +2980,7 @@ export function createHealthAccountViews(
 ): HealthAccountView[];
 ```
 
-- [ ] **Step 1: Write the failing tests** — extend `src/__tests__/server-health-accounts.test.ts` (follow its existing patterns for calling `createHealthAccountViews` / `publicOpenAIAccountView` indirectly):
+- [ ] **Step 1: Write the failing tests**: extend `src/__tests__/server-health-accounts.test.ts` (follow its existing patterns for calling `createHealthAccountViews` / `publicOpenAIAccountView` indirectly):
 
 ```ts
 it("reports real OpenAI counters, buckets, credits, and cooldowns in the health view", () => {
@@ -3021,7 +3021,7 @@ it("never exposes tokens or raw header values in the OpenAI health view", () => 
 - [ ] **Step 2: Run to verify failure**
 
 Run: `npx vitest run src/__tests__/server-health-accounts.test.ts`
-Expected: FAIL — no `codexRateLimits`, zeros everywhere.
+Expected: FAIL (no `codexRateLimits`, zeros everywhere).
 
 - [ ] **Step 3: Implement in `server.ts`**
 
@@ -3042,11 +3042,11 @@ const resolveOpenAIRouting = (accountId: string) => ({
   cooldowns: openAIPool.getCooldownView(accountId),
 });
 openAIPool.onCapBypass = (a) => {
-  const msg = `all OpenAI accounts capped — routing to ${a.id}`;
+  const msg = `all OpenAI accounts capped, routing to ${a.id}`;
   stats.addLog({ ts: Date.now(), accountId: a.id, model: "-", type: "error", details: msg });
 };
 openAIPool.onCooldownExpired = (a) => {
-  stats.addLog({ ts: Date.now(), accountId: a.id, model: "-", type: "route", details: `${a.id} cooldown expired — rate limit cleared` });
+  stats.addLog({ ts: Date.now(), accountId: a.id, model: "-", type: "route", details: `${a.id} cooldown expired, rate limit cleared` });
 };
 ```
 
@@ -3212,15 +3212,15 @@ Rules for `getCodexCapacityRows`:
 - For each named bucket, emit one row per present window, label `` `${bucket.label} ${windowLabel}` `` where `windowLabel` is `"5h"` for 300 minutes, `"weekly"` for 10080, `` `${minutes/60}h` `` for other whole-hour values, `` `${minutes}m` `` otherwise, and `"5h"`/`"weekly"` as primary/secondary fallbacks when `windowMinutes` is 0.
 - Row state/color: bucket cooling (`cooldownUntilMs > now`) → `"bucket cooldown"`/yellow; `utilization >= 1` → `"exhausted"`/red; `>= 0.7` → `"available"`/yellow; else `"available"`/green. Include `utilization` and `resetAt` (when > 0).
 - A cooling bucket with no windows still emits one row (`state: "bucket cooldown"`, `resetAt` from `cooldownUntilMs / 1000`).
-- Append a global-cooldown row (`label: "cooldown"`, `state: "global"`, red) when `globalCooldownUntilMs` is in the future — same shape as `getAccountCapacityRows` does for Anthropic.
+- Append a global-cooldown row (`label: "cooldown"`, `state: "global"`, red) when `globalCooldownUntilMs` is in the future (same shape as `getAccountCapacityRows` does for Anthropic).
 
 `AccountRow` changes:
 - `providerTag` for OpenAI becomes `` ` [OpenAI${codex?.plan ? ` ${codex.plan}` : ""}]` ``.
 - Remove the `a.provider !== "openai_subscription"` guard around the sessions/streams line (line 1005) so OpenAI rows show `N active / M streams` too.
 - After the Anthropic bars block, add an OpenAI block: when `a.provider === "openai_subscription"` and the default bucket has any window, render `UtilBar label="5h"` (primary, `cap={s5}`) and `UtilBar label="weekly"` (secondary, `cap={w7}`), `isActive={false}`, plus a gray `credits …` text when `codex.credits` is present (`∞` when unlimited, the balance when present, `yes`/`no` otherwise).
-- `capacityRows` becomes `a.provider === "openai_subscription" ? getCodexCapacityRows(a.codexRateLimits, a.globalCooldownUntilMs) : getAccountCapacityRows(a)` — the existing row-rendering loop is reused untouched.
+- `capacityRows` becomes `a.provider === "openai_subscription" ? getCodexCapacityRows(a.codexRateLimits, a.globalCooldownUntilMs) : getAccountCapacityRows(a)`. The existing row-rendering loop is reused untouched.
 
-- [ ] **Step 1: Write the failing tests** — create `src/__tests__/dashboard-codex-rows.test.ts`:
+- [ ] **Step 1: Write the failing tests**: create `src/__tests__/dashboard-codex-rows.test.ts`:
 
 ```ts
 import { describe, expect, it } from "vitest";
@@ -3271,9 +3271,9 @@ describe("getCodexCapacityRows", () => {
 - [ ] **Step 2: Run to verify failure**
 
 Run: `npx vitest run src/__tests__/dashboard-codex-rows.test.ts`
-Expected: FAIL — `getCodexCapacityRows` not exported.
+Expected: FAIL (`getCodexCapacityRows` not exported).
 
-- [ ] **Step 3: Implement in `Dashboard.tsx`** — add the `CodexRateLimitsView` interface, `codexRateLimits?: CodexRateLimitsView` on `AccountStat`, the exported helper:
+- [ ] **Step 3: Implement in `Dashboard.tsx`**: add the `CodexRateLimitsView` interface, `codexRateLimits?: CodexRateLimitsView` on `AccountStat`, the exported helper:
 
 ```ts
 function codexWindowLabel(windowMinutes: number, fallback: "5h" | "weekly"): string {
@@ -3352,11 +3352,11 @@ git commit -m "feat: render OpenAI bucket bars, credits, and cooldowns on the da
 - Modify: `docs/session-routing.md`
 - Modify: `CHANGELOG.md`
 
-- [ ] **Step 1: Update `docs/session-routing.md`** — add an "OpenAI/Codex routing" section stating: affinity key resolution order (`session_id` header → `x-claude-code-session-id` → body `prompt_cache_key`; unscoped otherwise), 1h TTL / 10k cap / LRU identical to Anthropic, and the bucket model: Codex usage is bucket-based — a default account-level `codex` bucket (primary 5h / secondary weekly) shared by all models at model-specific burn rates, plus optional model-scoped metered buckets discovered dynamically from `x-codex-<limit>-*` header families (never configured); cooldowns are account-global or bucket-scoped via `x-codex-active-limit`; usage is derived from response headers only in this release (the `wham/usage` endpoint and `codex.rate_limits` stream events are future enhancements); credits are displayed but not used for selection.
+- [ ] **Step 1: Update `docs/session-routing.md`**: add an "OpenAI/Codex routing" section stating: affinity key resolution order (`session_id` header → `x-claude-code-session-id` → body `prompt_cache_key`; unscoped otherwise), 1h TTL / 10k cap / LRU identical to Anthropic, and the bucket model: Codex usage is bucket-based: a default account-level `codex` bucket (primary 5h / secondary weekly) shared by all models at model-specific burn rates, plus optional model-scoped metered buckets discovered dynamically from `x-codex-<limit>-*` header families (never configured); cooldowns are account-global or bucket-scoped via `x-codex-active-limit`; usage is derived from response headers only in this release (the `wham/usage` endpoint and `codex.rate_limits` stream events are future enhancements); credits are displayed but not used for selection.
 
-- [ ] **Step 2: Update `README.md`** — in the OpenAI/Codex feature description: sticky sessions per Codex conversation, load- and headroom-aware account selection, account-level 5h/weekly windows plus per-model buckets when reported, dashboard bars for OpenAI accounts, and the same user caps (`sessionLimitPercent`/`weeklyLimitPercent`) applying to the default bucket.
+- [ ] **Step 2: Update `README.md`**: in the OpenAI/Codex feature description: sticky sessions per Codex conversation, load- and headroom-aware account selection, account-level 5h/weekly windows plus per-model buckets when reported, dashboard bars for OpenAI accounts, and the same user caps (`sessionLimitPercent`/`weeklyLimitPercent`) applying to the default bucket.
 
-- [ ] **Step 3: Update `CHANGELOG.md`** — new `## Unreleased` entry:
+- [ ] **Step 3: Update `CHANGELOG.md`**: new `## Unreleased` entry:
 
 ```markdown
 ## Unreleased
@@ -3377,7 +3377,7 @@ git commit -m "feat: render OpenAI bucket bars, credits, and cooldowns on the da
 - The stateless OpenAI round-robin picker was removed in favor of `OpenAITokenPool`.
 ```
 
-- [ ] **Step 4: Full suite, lint, build (docs shouldn't break anything — verify anyway)**
+- [ ] **Step 4: Full suite, lint, build (docs shouldn't break anything. Verify anyway)**
 
 Run: `npm test && npm run lint && npm run build`
 Expected: PASS.
@@ -3409,4 +3409,4 @@ git commit -m "docs: OpenAI/Codex sticky routing, bucket-based usage, and dashbo
 | Observability: activity entries, selection reasons, cooldown scopes | 8, 9, 10 |
 | Documentation | 12 |
 
-Out of scope (spec Non-Goals — do **not** implement): `wham/usage` polling, `codex.rate_limits` stream event parsing, credits-based selection, hardcoded model→bucket assumptions, persistence of bindings/cooldowns/snapshots/mappings across restarts, SSE modification, cross-account retry of partially delivered responses, any Anthropic behavior change beyond Task 1.
+Out of scope (spec Non-Goals: do **not** implement): `wham/usage` polling, `codex.rate_limits` stream event parsing, credits-based selection, hardcoded model→bucket assumptions, persistence of bindings/cooldowns/snapshots/mappings across restarts, SSE modification, cross-account retry of partially delivered responses, any Anthropic behavior change beyond Task 1.

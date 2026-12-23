@@ -5,7 +5,7 @@ import { ConfigFileError } from "../config/config-file-error.js";
 
 /**
  * Colour is stripped by chalk when the suite runs without a TTY, but a CI that
- * forces colour would wrap the text in escapes — assert on the text only.
+ * forces colour would wrap the text in escapes, so assert on the text only.
  */
 function text(value: string | undefined): string {
   return (value ?? "").replace(/\x1b\[[0-9;]*m/g, "");
@@ -40,10 +40,10 @@ describe("describeExpectedCliError", () => {
 
   it("describes an unknown provider argument as one expected line", () => {
     const described = describeExpectedCliError(
-      new CliUsageError('Unknown provider "bing" — use claude, openai or grok'),
+      new CliUsageError('Unknown provider "bing": use claude, openai or grok'),
     );
 
-    expect(text(described?.message)).toBe('✗ Unknown provider "bing" — use claude, openai or grok');
+    expect(text(described?.message)).toBe('✗ Unknown provider "bing": use claude, openai or grok');
     expect(described?.exitCode).toBe(1);
   });
 

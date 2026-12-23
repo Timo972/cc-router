@@ -171,10 +171,10 @@ describe("dashboard Ctrl+R account reset", () => {
       await dash.press("y");
       await dash.waitUntil(() => expect(dash.lastFrame()).toContain("Reset outcome unknown"));
       offline = true;
-      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("Retrying every"));
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("disconnected, retrying"));
       offline = false;
-      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("[R] reload"));
-      await dash.press("\t");
+      // The live view stays mounted through the outage, so ACCOUNTS keeps focus.
+      await dash.waitUntil(() => expect(dash.lastFrame()).not.toContain("disconnected"));
       await dash.press("\u0012");
       await dash.press("y");
       await dash.waitUntil(() => expect(ids).toHaveLength(2));
@@ -217,10 +217,10 @@ it("keeps in-flight redemption ownership through a health reconnect", async () =
     await dash.press("y");
     await dash.waitUntil(() => expect(requests).toBe(1));
     offline = true;
-    await dash.waitUntil(() => expect(dash.lastFrame()).toContain("Retrying every"));
+    await dash.waitUntil(() => expect(dash.lastFrame()).toContain("disconnected, retrying"));
     offline = false;
-    await dash.waitUntil(() => expect(dash.lastFrame()).toContain("[R] reload"));
-    await dash.press("\t");
+    // The live view stays mounted through the outage, so ACCOUNTS keeps focus.
+    await dash.waitUntil(() => expect(dash.lastFrame()).not.toContain("disconnected"));
     await dash.press("\u0012");
     await dash.waitUntil(() => expect(dash.lastFrame()).toContain("Reset already running"));
     await dash.press("y");
@@ -448,7 +448,7 @@ describe("dashboard Ctrl+R Claude limit reset", () => {
 
   it.each([
     [{ code: "already_used", replay: false }, "Reset already used elsewhere for claude-1 · nothing spent now"],
-    [{ code: "not_limited", replay: true }, "claude-1 is not at a limit · an earlier attempt may have used a reset — check rst"],
+    [{ code: "not_limited", replay: true }, "claude-1 is not at a limit · an earlier attempt may have used a reset. Check rst"],
   ])("words %j by whether the router replayed the request id", async (reset, text) => {
     const dash = renderDashboard(claudeHealth(), {}, { rows: 40, columns: 240 });
     try {

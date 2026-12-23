@@ -13,14 +13,14 @@ round-robin forwarder shared by both `/v1/responses` (Codex CLI) and the
 `/v1/messages` OpenAI cross-route branch. It never reads a session identifier,
 never inspects upstream rate-limit headers, takes no action on a `429` (the
 response is piped through and the account is left untouched), does not track
-per-account usage or counters, and reports hardcoded zeros to the health view —
+per-account usage or counters, and reports hardcoded zeros to the health view,
 so the dashboard shows only an `[OpenAI]` tag with no bars, no counts, and no
 limits.
 
 The goal is to bring the OpenAI/Codex path to Anthropic-level behavior:
 cache-aware sticky session routing, load- and headroom-aware selection,
 per-account bucket-level usage tracking with cooldowns, and a live dashboard
-display — adapted to how the Codex backend actually reports limits.
+display, adapted to how the Codex backend actually reports limits.
 
 ## How Codex limits differ from Anthropic (the key constraint)
 
@@ -29,7 +29,7 @@ Anthropic exposes per-model weekly windows (Sonnet vs Opus) plus a unified
 **bucket-based** (verified against the Codex CLI's own parser,
 `codex-rs/codex-api/src/rate_limits.rs`):
 
-- Every account has a **default `codex` bucket** — the shared agentic pool —
+- Every account has a **default `codex` bucket** (the shared agentic pool)
   with a **primary** (5-hour) and a **secondary** (weekly) rolling window. All
   models drain this bucket at model-specific credit rates (GPT-5.6 Sol burns
   roughly 2x Terra and 5x Luna per token), which is why per-model message
@@ -63,10 +63,10 @@ Consequences that shape the whole design:
   requested model when one is known.
 - Cooldowns are **bucket-scoped when the backend identifies the bucket**: a
   `429` whose `x-codex-active-limit` names a model-scoped bucket cools only
-  that bucket (and the models mapped to it); a `429` for the default bucket —
-  or with no active-limit header — cools the whole account.
-- Codex **does** have an overage concept — credits, reported via
-  `x-codex-credits-*` headers — the analog of Anthropic paid extra-usage.
+  that bucket (and the models mapped to it); a `429` for the default bucket
+  (or with no active-limit header) cools the whole account.
+- Codex **does** have an overage concept: credits, reported via
+  `x-codex-credits-*` headers, the analog of Anthropic paid extra-usage.
   This design parses and displays credits but does not use them in selection
   (future enhancement).
 - The OpenAI pool is still simpler than its Anthropic sibling (no
@@ -82,8 +82,8 @@ Consequences that shape the whole design:
   headroom (the default account bucket, plus the model-scoped bucket matching
   the requested model when one is known).
 - Move a session only when its account cannot serve it.
-- Parse every `x-codex-*` rate-limit header family on every response — the
-  default bucket plus any named metered buckets, discovered dynamically — and
+- Parse every `x-codex-*` rate-limit header family on every response (the
+  default bucket plus any named metered buckets, discovered dynamically) and
   maintain a per-account, per-bucket in-memory usage snapshot, including a
   learned model-to-bucket mapping.
 - On `429`, set a cooldown scoped by `x-codex-active-limit` (bucket-scoped
@@ -126,25 +126,25 @@ Consequences that shape the whole design:
 Keep the existing two-layer split and add a Codex-specific pool underneath a
 reused session layer:
 
-- **Generic session/lease layer** — `SessionRouter` and `lease-lifecycle.ts`
+- **Generic session/lease layer**: `SessionRouter` and `lease-lifecycle.ts`
   are already provider-neutral (`lease-lifecycle.ts` is typed over
   `TAccount extends { id: string }`). Extract a minimal `AccountPool` interface
   that `SessionRouter` depends on, then run a **second `SessionRouter`
   instance** for OpenAI with its own binding map. No cross-provider key
   collisions; the proven affinity/TTL/LRU/generation-invalidation logic is
   reused unchanged.
-- **`OpenAITokenPool`** — a new pool that implements the same `AccountPool`
+- **`OpenAITokenPool`**: a new pool that implements the same `AccountPool`
   interface as the Anthropic `TokenPool` but encodes Codex-specific eligibility
   and the bucket headroom model (default primary/secondary windows plus any
   named metered buckets). Simpler than the Anthropic pool (no extra-usage
   selection tier, no ambiguous-cooldown reconciliation; cooldowns are
   account-global or bucket-scoped).
-- **Anthropic path unchanged** — its `TokenPool` and `SessionRouter` usage are
+- **Anthropic path unchanged**: its `TokenPool` and `SessionRouter` usage are
   untouched aside from `SessionRouter` now depending on the extracted
   `AccountPool` interface (which `TokenPool` already satisfies structurally).
 
-Both OpenAI ingress paths — `/v1/responses` and the `/v1/messages` OpenAI
-branch — route through the same OpenAI `SessionRouter` + `OpenAITokenPool`,
+Both OpenAI ingress paths (`/v1/responses` and the `/v1/messages` OpenAI
+branch) route through the same OpenAI `SessionRouter` + `OpenAITokenPool`,
 replacing the shared round-robin picker.
 
 ## Routing Model
@@ -156,7 +156,7 @@ in priority order:
 
 1. the inbound Codex `session_id` header (`/v1/responses`);
 2. the `x-claude-code-session-id` header (`/v1/messages` cross-routing);
-3. the request body `prompt_cache_key` (Codex thread id — stable per
+3. the request body `prompt_cache_key` (Codex thread id, stable per
    conversation);
 4. otherwise the request is **unscoped**: load-aware selection with no binding.
 
@@ -189,9 +189,9 @@ selection input in this design):
 
 Headroom is the lower-is-better value
 `max(primaryUtil / configuredSessionCap, secondaryUtil / configuredWeeklyCap)`
-over the default bucket — joined by `max(bucketPrimaryUtil,
+over the default bucket (joined by `max(bucketPrimaryUtil,
 bucketSecondaryUtil)` for the model-scoped bucket matching the requested
-model, when the account has learned one — with utilization normalized to
+model, when the account has learned one), with utilization normalized to
 `0..1`. User caps apply to the default bucket only; named buckets cap at
 100%. A zero cap makes the account ineligible; missing utilization starts at
 zero. The chosen account is bound before
@@ -220,7 +220,7 @@ For a request, an OpenAI account is hard-eligible only when all hold:
    the bucket has no active cooldown and both of its windows are below 100%.
 
 Requests whose model has no learned bucket mapping are judged on the default
-bucket alone — new or unmapped models never make an account ineligible.
+bucket alone: new or unmapped models never make an account ineligible.
 
 After hard eligibility, apply user caps (`sessionLimitPercent`,
 `weeklyLimitPercent`) exactly as Anthropic does: prefer accounts within caps; if
@@ -267,9 +267,9 @@ Bucket discovery is dynamic, mirroring the Codex CLI parser
 default `codex` bucket, and every `x-codex-<limit>-*` family is a named
 bucket whose id is normalized to lowercase with `-` mapped to `_`. Per
 bucket, read `-{primary,secondary}-used-percent`, `-window-minutes`, and the
-reset — `-reset-at` (Unix seconds, current scheme) preferred, with
-`-reset-after-seconds` (relative, seen in earlier live captures) as fallback
-— plus `x-codex-<limit>-limit-name`. Credits come from
+reset (`-reset-at` (Unix seconds, current scheme) preferred, with
+`-reset-after-seconds` (relative, seen in earlier live captures) as fallback),
+plus `x-codex-<limit>-limit-name`. Credits come from
 `x-codex-credits-{has-credits,unlimited,balance}`.
 
 Parsing tolerates missing, malformed, negative, and over-100 values without
@@ -289,7 +289,7 @@ learned two ways and never configured:
 - a bucket's `limitName` equals a requested model slug
   (case-insensitively, e.g. `gpt-5.6-sol`);
 - a usage-limit `429` arrives with `x-codex-active-limit` naming a
-  non-default bucket — the request's model maps to that bucket.
+  non-default bucket: the request's model maps to that bucket.
 
 The map is bounded, evicts with the bucket, and is used only to pick which
 bucket (beyond the default) gates eligibility, headroom, and cooldown scope
@@ -315,7 +315,7 @@ On a `429`, the cooldown scope comes from `x-codex-active-limit`:
 On `401` and `5xx` overload the cooldown is always account-global. For `429`
 and overload alike the duration is the greatest trustworthy future value
 among: numeric `Retry-After`, HTTP-date `Retry-After`, the affected bucket's
-`x-codex-*` reset, and the snapshot reset — counting only windows actually
+`x-codex-*` reset, and the snapshot reset, counting only windows actually
 reported exhausted. A `429` with nothing exhausted falls back further, to the
 soonest known future window reset, because a quota reset is precisely what it
 is waiting for; an overload does not, because a window resetting hours from
@@ -352,8 +352,8 @@ Both `responses-server.ts` and the `messages-cross-route.ts` OpenAI branch:
    (and update the model-to-bucket map);
 6. on `401`/`429`/overload, set the cooldown at its resolved scope
    (bucket-scoped via `x-codex-active-limit`, else account-global) and
-   invalidate the binding when the scope applies to the session — the
-   upstream status, headers, and body are relayed unchanged;
+   invalidate the binding when the scope applies to the session (the
+   upstream status, headers, and body are relayed unchanged);
 7. attach one idempotent lease-release to every terminal path
    (`finish`/`close`/error) via `attachLeaseLifecycle`;
 8. on completion, increment `requestCount`/`errorCount`/`lastUsed`, capture
@@ -370,22 +370,22 @@ local response and make no upstream request:
 - empty pool -> existing `503` `no_accounts`.
 
 The local response releases no unacquired lease, creates no binding, and logs a
-bounded reason and requested model — never the session key.
+bounded reason and requested model, never the session key.
 
 ## Display
 
-- **Health payload** — replace the hardcoded `publicOpenAIAccountView` zeros
+- **Health payload**: replace the hardcoded `publicOpenAIAccountView` zeros
   with real data: `requestCount`, `errorCount`, `inFlightRequests`,
   `activeSessions`, `healthy`, `plan`, a public rate-limit view (every
   reported bucket's utilization/reset, keyed by limit id with its display
   label), a credits summary (`hasCredits`/`unlimited`/balance), and cooldown
   state (global expiry plus any bucket-scoped expiries). Tokens and raw
   headers are never exposed.
-- **Dashboard (`Dashboard.tsx`)** — render OpenAI account rows using the
+- **Dashboard (`Dashboard.tsx`)**: render OpenAI account rows using the
   existing `UtilBar` and `AccountRow` scaffolding: two bars labeled **5h** and
   **weekly** for the default bucket, plus one bar per reported named bucket
   labeled by its limit name (the model slug, e.g. `gpt-5.6-sol`, falling back
-  to the limit id) — the OpenAI analog of Anthropic's per-model capacity
+  to the limit id), the OpenAI analog of Anthropic's per-model capacity
   rows, rendered only when the backend reports them. Also the plan tag, a
   credits indicator when reported, `req`/`err`/in-flight/active-session
   counts, and cooldown indicators (global and per-bucket). The existing
@@ -431,7 +431,7 @@ bounded reason and requested model — never the session key.
 Health/account views add OpenAI in-flight and active-session counts, plan,
 credits, and all reported buckets. Route logs may record the non-sensitive
 selection reason (`sticky`, `new-session`, `unscoped`, `failover`), the
-requested model, and — on cooldown — the resolved scope and limit id, never
+requested model, and (on cooldown) the resolved scope and limit id, never
 the session key. Success and error requests are logged to recent activity (they are
 invisible today).
 
@@ -468,8 +468,8 @@ Integration tests (local fake Codex upstream, never live):
 
 - `/v1/responses` pins a session to one account across turns; a different
   session uses a separate idle account.
-- `x-codex-*` headers on a fake response — default family plus a named bucket
-  family with a model-slug `limit-name` — populate the account snapshot, the
+- `x-codex-*` headers on a fake response (default family plus a named bucket
+  family with a model-slug `limit-name`) populate the account snapshot, the
   model-to-bucket map, and the health payload.
 - A fake `429` without `x-codex-active-limit` sets a global cooldown,
   invalidates the binding, and is relayed byte-for-byte; the next request
@@ -496,17 +496,17 @@ pass.
 
 Update `README.md` (Codex sticky routing + usage), `docs/session-routing.md`
 (OpenAI affinity key resolution and bucket model), and `CHANGELOG.md`. State
-clearly that Codex usage is bucket-based — a default account-level bucket
+clearly that Codex usage is bucket-based (a default account-level bucket
 (primary 5h / secondary weekly) shared by all models at model-specific burn
 rates, plus optional model-scoped metered buckets discovered from live
-responses — that cooldowns are account-global or bucket-scoped via
+responses), that cooldowns are account-global or bucket-scoped via
 `x-codex-active-limit`, and that usage is derived from response headers only
 in this release.
 
 ## References
 
 - Codex CLI header/bucket parser (authoritative for the scheme):
-  `openai/codex` — `codex-rs/codex-api/src/rate_limits.rs`
+  `openai/codex`: `codex-rs/codex-api/src/rate_limits.rs`
   (`parse_all_rate_limits`, dynamic `x-<limit>-primary-used-percent`
   discovery, `x-codex-<limit>-limit-name`, fixture limit name
   `gpt-5.2-codex-sonic`).

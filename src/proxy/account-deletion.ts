@@ -13,7 +13,7 @@ export class AccountDeletionConflictError extends Error {
 
 export class LastAccountDeletionError extends Error {
   constructor() {
-    super("Cannot remove the last account — at least one must remain");
+    super("Cannot remove the last account: at least one must remain");
     this.name = "LastAccountDeletionError";
   }
 }
@@ -96,7 +96,7 @@ export function deleteOpenAIAccountTransaction<
   const index = options.accounts.indexOf(account);
   if (index < 0) throw new AccountDeletionConflictError(options.id);
   options.accounts.splice(index, 1);
-  // Only after the account is out of the live array — mirrors the Anthropic
+  // Only after the account is out of the live array. This mirrors the Anthropic
   // transaction, which removes pool state and then invalidates bindings.
   options.forgetAccount?.(account);
   options.invalidateAccount?.(options.id);

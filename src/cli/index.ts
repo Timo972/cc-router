@@ -14,7 +14,8 @@ import { registerTelemetry } from "./cmd-telemetry.js";
 import { registerLogs } from "./cmd-logs.js";
 import { registerModels } from "./cmd-models.js";
 import { registerCliTargets } from "./cmd-cli-targets.js";
-import { getCurrentVersion, checkForUpdate, printUpdateBanner } from "../utils/self-update.js";
+import { getCurrentVersion, checkForUpdate } from "../utils/self-update.js";
+import { printUpdateBannerToStderr, shouldShowUpdateBanner } from "./update-banner.js";
 import { recordApplicationStart, shutdownTelemetryWithin } from "../telemetry/facade.js";
 import { isTelemetryTracingActive } from "../telemetry/runtime.js";
 import { describeExpectedCliError } from "./cli-errors.js";
@@ -66,12 +67,13 @@ registerClient(program);
 registerTelemetry(program);
 registerLogs(program);
 
-// Background update check — fires on every CLI invocation, uses 6h disk cache
-// so it's essentially free after the first check. Notify on process exit.
-if (!process.env["NO_UPDATE_NOTIFIER"] && !process.env["CI"]) {
+// Background update check: fires on interactive CLI invocations and uses a 6h
+// disk cache, so it's essentially free after the first check. Notify on
+// process exit, on stderr, and never into piped or --json output.
+if (shouldShowUpdateBanner(process.argv, process.env, process.stdout.isTTY)) {
   checkForUpdate().then((check) => {
     if (check.updateAvailable) {
-      process.on("exit", () => printUpdateBanner(check));
+      process.on("exit", () => printUpdateBannerToStderr(check));
     }
   }).catch(() => { /* silent */ });
 }

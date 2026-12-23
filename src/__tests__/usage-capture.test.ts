@@ -32,7 +32,7 @@ function feed(capture: { write(chunk: Buffer): void; end(): void }, body: Buffer
   capture.end();
 }
 
-/** Decompression is stream-based and asynchronous — poll rather than sleep
+/** Decompression is stream-based and asynchronous, so poll rather than sleep
  *  a fixed interval, which flaked on slow CI runners. */
 async function settled(assertion: () => void): Promise<void> {
   await vi.waitFor(assertion, { timeout: 5_000, interval: 10 });
@@ -51,7 +51,7 @@ describe("createAnthropicUsageCapture", () => {
 
   it("parses usage from a gzip-compressed SSE stream", async () => {
     // The whole point of this module: the proxy is byte-transparent, so the
-    // client's accept-encoding makes upstream compress — and before this
+    // client's accept-encoding makes upstream compress, and before this
     // existed, every compressed response silently lost its usage attribution
     // (no cache rate on any Anthropic activity row).
     const { capture, onInputUsage, onOutputUsage } = harness("text/event-stream; charset=utf-8", "gzip");
@@ -99,7 +99,7 @@ describe("createAnthropicUsageCapture", () => {
   it("survives corrupt compressed bytes without throwing or reporting usage", async () => {
     const { capture, onInputUsage, onOutputUsage } = harness("text/event-stream", "gzip");
     feed(capture!, Buffer.from("definitely not gzip"));
-    // Absence cannot be polled for — give the decoder ample time to have
+    // Absence cannot be polled for, so give the decoder ample time to have
     // errored before judging that nothing was reported.
     await new Promise(resolve => setTimeout(resolve, 100));
 

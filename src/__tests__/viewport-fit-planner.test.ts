@@ -40,7 +40,7 @@ describe("planViewportFit", () => {
     const shrink = planViewportFit(2, lists, mem);
     expect(shrink.logs).toBeLessThan(8);
     expect(mem.denials["logs"]).toMatchObject({ to: 8, slack: 6 });
-    // Same slack again: the denied target must not be retried — the next
+    // Same slack again: the denied target must not be retried. The next
     // attempt steps DOWN from the denied target instead.
     lists[0].current = shrink.logs!;
     const retry = planViewportFit(-4, lists, mem);
@@ -60,7 +60,7 @@ describe("planViewportFit", () => {
 
   it("converges without cycling for multi-line rows in every list", () => {
     // Simulation: real per-row line heights, including the three reported
-    // oscillation shapes — a tall account below short ones, wrapped activity
+    // oscillation shapes: a tall account below short ones, wrapped activity
     // rows, and 3-line wrapped model rows. The planner must reach a fixpoint
     // in a bounded number of steps for every budget.
     const logHeights = Array.from({ length: 20 }, (_, i) => (i % 5 === 4 ? 4 : 1));
@@ -108,7 +108,7 @@ describe("planViewportFit priority rebalancing", () => {
   it("reclaims budget from lower-priority lists when slack alone cannot fund a growth", () => {
     // Accounts (higher grow priority) sit below max while logs have absorbed
     // all the slack. Waiting for slack to reappear on its own would leave
-    // the account list collapsed forever — the planner funds the growth by
+    // the account list collapsed forever, so the planner funds the growth by
     // shrinking logs in the same step.
     const lists: FitList[] = [
       { key: "logs", current: 12, min: 3, max: 20, avgRow: 1 },
@@ -133,7 +133,7 @@ describe("planViewportFit priority rebalancing", () => {
 });
 
 describe("planViewportFit denial expiry", () => {
-  it("retries a denied growth after the denial's TTL — row geometry may have changed", () => {
+  it("retries a denied growth after the denial's TTL, as row geometry may have changed", () => {
     const lists: FitList[] = [{ key: "logs", current: 5, min: 3, max: 20, avgRow: 1 }];
     const mem = memory();
     expect(planViewportFit(-4, lists, mem, 1_000)).toEqual({ logs: 8 });
@@ -152,7 +152,7 @@ describe("planViewportFit denial expiry", () => {
 });
 
 describe("planViewportFit backoff persistence", () => {
-  it("escalates the TTL across expiries — the count must survive the geometry constraint lapsing", () => {
+  it("escalates the TTL across expiries: the count must survive the geometry constraint lapsing", () => {
     const lists: FitList[] = [{ key: "logs", current: 5, min: 3, max: 20, avgRow: 1 }];
     const mem = memory();
     // Grow, overflow, deny: count 1, base TTL.
@@ -162,7 +162,7 @@ describe("planViewportFit backoff persistence", () => {
     expect(mem.denials["logs"]).toMatchObject({ count: 1 });
     lists[0].current = 5;
     // Past expiry the full growth is retried; when it overflows AGAIN the
-    // re-denial must continue the backoff, not restart it — otherwise a
+    // re-denial must continue the backoff, not restart it. Otherwise a
     // permanently tall hidden row is probed at the base TTL forever.
     planViewportFit(-4, lists, mem, 3_000);
     lists[0].current = 8;
@@ -186,7 +186,7 @@ describe("planViewportFit backoff persistence", () => {
 
   it("keeps the denial frontier monotonically decreasing while active", () => {
     // The P1 concern from review round seven: alternating rejected targets
-    // ping-ponging the frontier. Within an active window this cannot happen —
+    // ping-ponging the frontier. Within an active window this cannot happen:
     // every attempt is clamped below the standing denial, so each re-denial
     // carries a strictly lower target.
     const lists: FitList[] = [{ key: "logs", current: 3, min: 3, max: 20, avgRow: 1 }];

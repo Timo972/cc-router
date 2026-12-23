@@ -22,7 +22,7 @@ export function legendGlyph(item: ChartLegend, index: number, models: boolean): 
   return ({ anthropic_subscription: "█", openai_subscription: "▓", xai_subscription: "▒" } as Record<string, string>)[item.provider] ?? "░";
 }
 export function formatTokens(value: number): string {
-  if (!Number.isFinite(value) || value < 0) return "—";
+  if (!Number.isFinite(value) || value < 0) return "-";
   for (const [scale, suffix] of [[1e12, "T"], [1e9, "B"], [1e6, "M"], [1e3, "K"]] as const) {
     if (value >= scale) return `${(value / scale).toFixed(value / scale >= 100 ? 0 : 1).replace(/\.0$/, "")}${suffix}`;
   }

@@ -23,6 +23,37 @@ The effective state is:
 persisted enabled  AND  DO_NOT_TRACK != "1"  AND  CC_ROUTER_TELEMETRY != "0"
 ```
 
+There is no prompt and no notice in the terminal. The first command you run on
+a fresh installation (anything but `--help` or `--version`) creates the
+installation ID and sends one `app.first_start` event when it finishes. A
+running proxy then sends the events, traces and diagnostics listed below.
+
+### Turning it off
+
+To turn it off for good:
+
+```bash
+cc-router telemetry off
+cc-router telemetry status   # Status: disabled (persisted), Active: no
+```
+
+To turn it off for one shell session, set `CC_ROUTER_TELEMETRY=0` (or
+`DO_NOT_TRACK=1`) before you run cc-router:
+
+| Shell | Command |
+|---|---|
+| bash / zsh | `export CC_ROUTER_TELEMETRY=0` |
+| PowerShell | `$env:CC_ROUTER_TELEMETRY = "0"` |
+| cmd | `set CC_ROUTER_TELEMETRY=0` |
+
+Put the line in your shell profile (`~/.bashrc`, `~/.zshrc`, `$PROFILE`) to keep
+it. A proxy started with `cc-router start` in the background inherits the
+variable from that shell; the auto-start service does not, so use
+`cc-router telemetry off` for it. To keep even the first `app.first_start`
+event from leaving the machine, set the variable before your first cc-router
+command, or make `cc-router telemetry off` that first command: the queued event
+is then discarded together with the opt-out.
+
 `cc-router telemetry off` persists the choice, emits no opt-out beacon, and
 records a new *consent generation*. A running daemon re-reads the state before
 every capture and every export; once it observes a different generation it
@@ -76,9 +107,9 @@ attempt's random diagnostic ID.
 
 ### Log records
 
-- `account.setup.diagnostic` — provider, method, stage, optional reason and
+- `account.setup.diagnostic`: provider, method, stage, optional reason and
   outcome, exact HTTP status, duration bucket, diagnostic ID.
-- `runtime.failure` — operation, provider, reason, outcome, exact HTTP status,
+- `runtime.failure`: operation, provider, reason, outcome, exact HTTP status,
   bounded attempt / pool-size / concurrency / duration values, optional
   diagnostic ID.
 
@@ -92,7 +123,7 @@ Operations: `proxy.request`, `provider.inference`, `oauth.refresh`,
 `provider.usage_refresh`, `model.discovery`.
 
 A span may carry only: operation, trace/span/parent IDs, kind, start time,
-duration, status, and these attributes — HTTP method and status code, provider
+duration, status, and these attributes: HTTP method and status code, provider
 (`anthropic`/`openai`/`other`), route (`messages`/`responses`/`other`), model
 family (`fable`/`sonnet`/`opus`/`haiku`/`codex`/`other`), request source
 (`cli`/`desktop`/`api`/`other`), runtime mode, streaming flag, stream outcome,
@@ -163,7 +194,7 @@ response headers, URLs, query strings, peer addresses; account IDs or names,
 Claude session IDs, user IDs, emails, usernames; hostnames, home or working
 directories, absolute paths, command lines, PIDs, environment variables;
 raw exception messages, cause chains, custom error properties, or arbitrary
-attributes — raw, encoded, or hashed.
+attributes (raw, encoded, or hashed).
 
 Telemetry failures are swallowed at the telemetry boundary and never change
 proxy responses, streamed bytes, retry behavior, exit codes, or crash

@@ -41,9 +41,13 @@ export interface OpenAICooldownView {
 export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
   private readonly inFlight = new Map<string, number>();
   private readonly cooldowns = new Map<OpenAIAccount, OpenAICooldowns>();
+  /** Accounts already announced through `onCapBypass` during their current
+   *  stretch past a user cap; cleared once the account is seen under it. */
+  private readonly capBypassAnnounced = new WeakSet<OpenAIAccount>();
   private readonly now: () => number;
   private currentIndex = 0;
 
+  /** Fires once per account and stretch past its cap, not on every request. */
   public onCapBypass?: (account: OpenAIAccount) => void;
   public onCooldownExpired?: (account: OpenAIAccount) => void;
 
@@ -59,7 +63,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     context?: RouteContext,
   ): AccountLease<OpenAIAccount> {
     if (this.accounts.length === 0) {
-      throw new EmptyPoolError("OpenAI token pool is empty — add an account first");
+      throw new EmptyPoolError("OpenAI token pool is empty. Add an account first");
     }
 
     this.sweepExpiredCooldowns();
@@ -80,7 +84,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     if (hardEligible.length > 0) {
       const account = this.selectEligible(hardEligible, activeSessions, context);
       this.advanceCursor(account);
-      this.onCapBypass?.(account);
+      this.announceCapBypass(account);
       return this.createLease(account, true);
     }
 
@@ -95,14 +99,36 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     );
   }
 
+  /**
+   * Acquire a specific account for an existing sticky session. A capped
+   * account keeps its session while no account is within its caps, for the
+   * reason given at `TokenPool.tryAcquire`: moving would only land on another
+   * capped account and flip back and forth with utilization.
+   */
   tryAcquire(accountId: string, context?: RouteContext): AccountLease<OpenAIAccount> | null {
     const account = this.findById(accountId);
     if (!account) return null;
     const now = this.now();
     sweepCodexRateLimits(account, now, { isRetained: limitId => this.isBucketCoolingDown(account, limitId, now) });
     this.clearExpiredCooldownState(account);
-    if (this.hardBlock(account, context) || this.overUserCap(account)) return null;
-    return this.createLease(account, false);
+    if (this.hardBlock(account, context)) return null;
+    if (!this.overUserCap(account)) {
+      this.capBypassAnnounced.delete(account);
+      return this.createLease(account, false);
+    }
+    this.sweepExpiredCooldowns();
+    const anyWithinUserCaps = this.accounts.some(candidate =>
+      this.hardBlock(candidate, context) === null && !this.overUserCap(candidate));
+    if (anyWithinUserCaps) return null;
+    this.announceCapBypass(account);
+    return this.createLease(account, true);
+  }
+
+  /** Report a cap bypass once per account and stretch past its cap. */
+  private announceCapBypass(account: OpenAIAccount): void {
+    if (this.capBypassAnnounced.has(account)) return;
+    this.capBypassAnnounced.add(account);
+    this.onCapBypass?.(account);
   }
 
   getInFlight(accountId: string): number {
@@ -142,7 +168,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
    * `x-codex-active-limit` value an upstream 429 reports creates an entry that
    * can live for up to the trust horizon, so without a cap a buggy (or
    * hostile) upstream cycling fresh ids would grow this map with request
-   * volume — the bucket snapshots and model mappings are already capped, this
+   * volume. The bucket snapshots and model mappings are already capped, this
    * was the one unbounded piece of per-account state.
    *
    * Expired entries go first since they no longer block anything. If that is
@@ -209,7 +235,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
   }
 
   /**
-   * The account-wide (global-scope) cooldown expiry only — never a
+   * The account-wide (global-scope) cooldown expiry only, never a
    * bucket-scoped one. A niche model bucket's cooldown must not make the
    * whole account appear busy, and a long global cooldown must not be
    * reported as "recovering soon" just because some unrelated bucket
@@ -228,7 +254,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     const now = this.now();
     for (const account of this.accounts) {
       // Read cooldown retention before clearExpiredCooldownState (below)
-      // deletes any bucketUntil entry that just expired — a bucket must stay
+      // deletes any bucketUntil entry that just expired: a bucket must stay
       // retained through this exact sweep for as long as its cooldown is
       // still live at `now`, not react to the expiry the same call is about
       // to perform.
@@ -249,6 +275,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
         if (!exhausted) account.rateLimits.status = "ok";
       }
       if (windowRecovered || cooldownRecovered) this.onCooldownExpired?.(account);
+      if (!this.overUserCap(account)) this.capBypassAnnounced.delete(account);
     }
   }
 
@@ -258,7 +285,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
 
   /**
    * Change an account's id in place. The in-flight counter is keyed by id and
-   * must move with it — an open lease's release() re-reads `account.id`, so
+   * must move with it: an open lease's release() re-reads `account.id`, so
    * after a rename it decrements the NEW key, which would otherwise never
    * have been incremented. Cooldowns are keyed by the account object and
    * follow the rename untouched. Returns the renamed account, or null if the
@@ -310,7 +337,7 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     let hasIndefiniteBlocker = false;
     // Two separate questions. `blocked` decides whether this account can take
     // the request at all; `rateLimited` decides what a caller is told when no
-    // account can. Every blocker answers the first — only a spent quota
+    // account can. Every blocker answers the first. Only a spent quota
     // answers the second, because only that is something the caller can wait
     // out, and only that carries a `Retry-After` worth honouring.
     let blocked = false;

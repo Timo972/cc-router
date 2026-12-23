@@ -1,4 +1,4 @@
-import type { Command } from "commander";
+import { Option, type Command } from "commander";
 import { select, confirm, password as passwordPrompt } from "@inquirer/prompts";
 import chalk from "chalk";
 import { PROXY_PORT, LITELLM_PORT, ACCOUNTS_PATH } from "../config/paths.js";
@@ -11,10 +11,10 @@ import {
   type RunPreferences,
 } from "../config/manager.js";
 import { writeClaudeSettings } from "../utils/claude-config.js";
-import { checkForUpdate, performUpdate, PKG_NAME } from "../utils/self-update.js";
+import { checkForUpdate, manualUpdateCommand, performUpdate, restartArgv } from "../utils/self-update.js";
 import { launchDaemon, waitForHealth } from "../daemon/launcher.js";
 import { isProxyRunning, managesPidFile } from "../daemon/pid.js";
-import { installService } from "../daemon/service.js";
+import { installService, isServiceInstalled } from "../daemon/service.js";
 import { getLocalIPs } from "../utils/network.js";
 
 /**
@@ -37,19 +37,46 @@ export function registerStart(program: Command): void {
     .option("--litellm [url]", "Forward to LiteLLM instead of Anthropic directly")
     .option("--accounts <path>", "Path to accounts.json", ACCOUNTS_PATH)
     .option("--reconfigure", "Re-ask run preferences (forget saved preferences)")
+    .option("--autostart", "Also start automatically after a reboot (saved for next time)")
+    // Internal: what the Windows Run key runs at login (see service.ts).
+    .addOption(new Option("--background-service").hideHelp())
     .action(async (opts: {
       foreground?: boolean;
       port: string;
       litellm?: string | boolean;
       accounts: string;
       reconfigure?: boolean;
+      autostart?: boolean;
+      backgroundService?: boolean;
     }) => {
+      // Windows login: hand off to the detached, windowless daemon (output in
+      // the log file) and exit at once. No prompts: nobody is at this console,
+      // and nothing waits for the proxy to answer.
+      if (opts.backgroundService) {
+        const launched = await launchDaemon({
+          port: parseInt(opts.port, 10),
+          accountsPath: opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined,
+          quickHandoff: true,
+        });
+        if (!launched) process.exitCode = 1;
+        return;
+      }
+
       // ── Step 0: Check for updates ──────────────────────────────────────────
       await maybeUpdate();
 
       // ── Step 1: Ensure accounts exist ──────────────────────────────────────
       if (!accountsFileExists(opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined)) {
         console.log(chalk.yellow("\n  No accounts configured yet.\n"));
+        // Nobody can answer the wizard prompt (a container, CI, a script):
+        // it hit the closed stdin, said "Cancelled." and exited 130, and a
+        // restart policy looped on that without saying what was missing.
+        if (process.stdin.isTTY !== true) {
+          console.log(chalk.gray("  Run 'cc-router setup' in a terminal to add accounts, then start again."));
+          console.log(chalk.gray("  For Docker: run it on the host, which mounts accounts.json into the container.\n"));
+          process.exitCode = 1;
+          return;
+        }
         const runSetup = await confirm({
           message: "Run the setup wizard now?",
           default: true,
@@ -77,6 +104,15 @@ export function registerStart(program: Command): void {
         return;
       }
 
+      // No terminal to answer the run-mode questions (Docker, CI, scripts):
+      // run in the foreground with defaults instead of failing on a prompt.
+      // --autostart answers the run-mode question itself.
+      if ((!cfg.runPreferences || opts.reconfigure) && !opts.autostart && !canPromptForRunPreferences()) {
+        console.log(chalk.gray("  No terminal to ask how to run: starting in the foreground (run 'cc-router start' in a terminal to choose)."));
+        await startForeground(opts);
+        return;
+      }
+
       // --reconfigure: forget saved preferences
       if (opts.reconfigure) {
         delete cfg.runPreferences;
@@ -86,9 +122,17 @@ export function registerStart(program: Command): void {
       let prefs = cfg.runPreferences;
 
       if (!prefs) {
-        // First time — ask the user
-        prefs = await askRunPreferences();
+        // First time: ask the user. With --autostart in a script nobody can
+        // answer, so take the defaults and leave Claude Code's settings alone.
+        prefs = canPromptForRunPreferences()
+          ? await askRunPreferences()
+          : { mode: "service", serverMode: false, port: PROXY_PORT, configureClaudeCode: false };
         cfg.runPreferences = prefs;
+        writeConfig(cfg);
+      }
+
+      if (opts.autostart && prefs.mode !== "service") {
+        prefs.mode = "service";
         writeConfig(cfg);
       }
 
@@ -116,7 +160,7 @@ export function registerStart(program: Command): void {
       }
 
       if (prefs.mode === "service") {
-        await installService(prefs.serverMode);
+        await installService(prefs.serverMode, port);
         // Installing the service is not the same as the proxy being up: if
         // launchd rejects the load, `installService` only warns. Verify, so a
         // failed start is not reported as a success.
@@ -125,19 +169,27 @@ export function registerStart(program: Command): void {
           console.log(chalk.green(`✓ CC-Router running on port ${port}`));
         } else {
           console.log(chalk.yellow(`\n⚠ Service configured, but nothing answered on port ${port} within ${Math.round(SERVICE_HEALTH_TIMEOUT_MS / 1000)}s.`));
-          console.log(chalk.gray(`  It may still come up — check: cc-router status`));
+          console.log(chalk.gray(`  It may still come up. Check: cc-router status`));
           console.log(chalk.gray(`  If it does not: cc-router logs, then try again: cc-router start`));
           process.exitCode = 1;
           return;
         }
       } else {
         // background mode
-        await launchDaemon({
+        const launched = await launchDaemon({
           port,
           litellmUrl,
           accountsPath: opts.accounts !== ACCOUNTS_PATH ? opts.accounts : undefined,
           serverMode: prefs.serverMode,
         });
+        // Not up (busy port, another instance): fail, so `start && claude` stops.
+        if (!launched) {
+          process.exitCode = 1;
+          return;
+        }
+        if (!isServiceInstalled()) {
+          console.log(chalk.gray("  It will not start by itself after a reboot. To change that: cc-router start --autostart"));
+        }
       }
 
       // ── Step 6: Print server mode instructions ─────────────────────────────
@@ -155,7 +207,7 @@ async function askRunPreferences(): Promise<RunPreferences> {
   const mode = await select({
     message: "How do you want to run CC-Router?",
     choices: [
-      { name: "In the background  (recommended — runs silently, auto-restarts)", value: "background" as const },
+      { name: "In the background  (recommended, runs silently, auto-restarts)", value: "background" as const },
       { name: "In the foreground  (stays in this terminal, Ctrl+C to stop)", value: "foreground" as const },
     ],
   });
@@ -197,7 +249,7 @@ async function askRunPreferences(): Promise<RunPreferences> {
 
 async function maybeSetupPassword(cfg: ReturnType<typeof readConfig>): Promise<void> {
   console.log(chalk.yellow(
-    "\n  Server mode binds the proxy to the network. A password is REQUIRED —" +
+    "\n  Server mode binds the proxy to the network. A password is REQUIRED:" +
     "\n  without it, anyone who can reach the port could use your accounts.\n",
   ));
 
@@ -223,7 +275,7 @@ async function maybeSetupPassword(cfg: ReturnType<typeof readConfig>): Promise<v
   const secret = generateProxySecret();
   cfg.proxySecret = secret;
   writeConfig(cfg);
-  console.log(chalk.yellow("\n  *** Save this password — you cannot recover it later ***"));
+  console.log(chalk.yellow("\n  *** Save this password. You cannot recover it later ***"));
   console.log("      " + chalk.bold(secret));
   console.log(chalk.gray("  Clients will need this to connect.\n"));
 }
@@ -232,7 +284,7 @@ async function ensureClaudeCodeConfigured(
   prefs: RunPreferences,
   cfg: ReturnType<typeof readConfig>,
 ): Promise<void> {
-  // Skip if user opted out (server mode always skips — clients configure themselves)
+  // Skip if user opted out (server mode always skips: clients configure themselves)
   if (prefs.configureClaudeCode === false || prefs.serverMode) return;
 
   try {
@@ -265,6 +317,13 @@ export function canPromptForUpdate(
   return stdinIsTTY === true && !managesPidFile(env);
 }
 
+/** The run-mode questions need someone at the keyboard. */
+export function canPromptForRunPreferences(
+  stdinIsTTY: boolean | undefined = process.stdin.isTTY,
+): boolean {
+  return stdinIsTTY === true;
+}
+
 async function maybeUpdate(): Promise<void> {
   if (!canPromptForUpdate()) return;
   let check;
@@ -278,7 +337,7 @@ async function maybeUpdate(): Promise<void> {
   // From here, errors should be visible
   if (check.diff === "major") {
     console.log(chalk.yellow(`\n  New major version available: v${check.current} → v${check.latest}`));
-    console.log(chalk.gray(`  Update manually: npm i -g ${PKG_NAME}@${check.latest}\n`));
+    console.log(chalk.gray(`  Update manually: ${manualUpdateCommand(check.latest)}\n`));
     return;
   }
 
@@ -294,7 +353,8 @@ async function maybeUpdate(): Promise<void> {
     if (ok) {
       console.log(chalk.green("  ✓ Updated. Restarting with new version...\n"));
       const { spawn } = await import("child_process");
-      const child = spawn(process.execPath, process.argv.slice(1), {
+      const { existsSync } = await import("fs");
+      const child = spawn(process.execPath, restartArgv(process.argv, existsSync), {
         stdio: "inherit",
         env: process.env,
       });
@@ -318,7 +378,7 @@ function printServerModeInstructions(port: number, secret?: string): void {
   const ip = ips[0] ?? "<your-ip>";
 
   console.log(chalk.bold.cyan(`\n  ┌${"─".repeat(56)}┐`));
-  console.log(chalk.bold.cyan(`  │  Server mode active — clients can connect with:      │`));
+  console.log(chalk.bold.cyan(`  │  Server mode active. Clients can connect with:       │`));
   console.log(chalk.bold.cyan(`  ├${"─".repeat(56)}┤`));
   console.log(chalk.cyan(`  │                                                        │`));
   console.log(chalk.cyan(`  │  ${chalk.white(`cc-router client connect http://${ip}:${port}`)}${" ".repeat(Math.max(0, 38 - ip.length - String(port).length))}│`));
@@ -341,7 +401,7 @@ function printServerModeInstructions(port: number, secret?: string): void {
 
   // Plaintext-HTTP warning: the proxy speaks HTTP only. Over a non-loopback
   // link the proxy secret and every prompt/response travel in the clear.
-  console.log(chalk.yellow.bold("  ⚠ This link is plain HTTP — not encrypted."));
+  console.log(chalk.yellow.bold("  ⚠ This link is plain HTTP, not encrypted."));
   console.log(chalk.yellow(
     `    The password above and all prompts/responses are sent in cleartext and\n` +
     `    can be read by anyone on the network path. For anything beyond a trusted\n` +

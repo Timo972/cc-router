@@ -33,7 +33,7 @@ vi.mock("../providers/openai/device-oauth.js", async importOriginal => ({
   loginOpenAIWithDeviceCode: openai.loginOpenAIWithDeviceCode,
 }));
 
-// The attempt itself stays real — only its construction is observed, so the
+// The attempt itself stays real. Only its construction is observed, so the
 // method name that reaches telemetry is the one the flow actually chose.
 const telemetry = vi.hoisted(() => ({ createSetupAttempt: vi.fn() }));
 vi.mock("../telemetry/setup-diagnostics.js", async importOriginal => {
@@ -118,10 +118,10 @@ describe("collectClaudeAccount", () => {
 
 /**
  * A cancelled browser sign-in is one account the operator chose not to add, not
- * a reason to lose the accounts collected before it — the wizard persists only
+ * a reason to lose the accounts collected before it: the wizard persists only
  * after its loop, so a throw here would take the whole run down with it.
  */
-describe("collectClaudeAccount — an expected sign-in failure skips the account", () => {
+describe("collectClaudeAccount: an expected sign-in failure skips the account", () => {
   beforeEach(() => { vi.spyOn(console, "log").mockImplementation(() => {}); });
   afterEach(() => { vi.restoreAllMocks(); });
 
@@ -170,7 +170,7 @@ describe("collectClaudeAccount — an expected sign-in failure skips the account
   });
 });
 
-describe("collectClaudeAccount — which methods the picker offers", () => {
+describe("collectClaudeAccount: which methods the picker offers", () => {
   it('offer "login" lists only the two browser methods, sign-in first', async () => {
     prompts.select.mockResolvedValue("cli_login");
     cli.loginWithClaudeCli.mockResolvedValue({ ...TOKENS });
@@ -194,7 +194,7 @@ describe("collectClaudeAccount — which methods the picker offers", () => {
   });
 });
 
-describe("collectClaudeAccount — telemetry method names", () => {
+describe("collectClaudeAccount: telemetry method names", () => {
   const MAPPING: Array<[ClaudeMethod, SetupMethod]> = [
     ["cli_login", "claude_cli_login"],
     ["setup_token", "claude_setup_token"],

@@ -69,7 +69,7 @@ describe("boundedWait", () => {
     let reject!: (error: Error) => void;
     const work = new Promise<string>((_, rej) => { reject = rej; });
     expect(await boundedWait(work, 10, "fallback")).toBe("fallback");
-    // A late rejection must not surface as an unhandled rejection — vitest
+    // A late rejection must not surface as an unhandled rejection: vitest
     // fails the run if one escapes.
     reject(new Error("late failure"));
     await new Promise(resolve => setImmediate(resolve));

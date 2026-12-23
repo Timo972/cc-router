@@ -9,7 +9,7 @@ import type { Transform } from "node:stream";
  * byte-transparent proxy.
  *
  * The proxy forwards upstream bytes untouched, and the client's own
- * `accept-encoding` makes upstream compress — so the observability tap has
+ * `accept-encoding` makes upstream compress, so the observability tap has
  * to decompress its OWN copy of the stream. Before this existed the parser
  * simply skipped compressed responses "safely", which in practice meant
  * every Anthropic activity row lost its usage attribution (no cache rate,
@@ -48,7 +48,7 @@ export interface AnthropicUsageCapture {
 }
 
 /** Non-streaming bodies are buffered for one parse at end-of-stream; a body
- *  past this size stops being buffered (usage is best-effort diagnostics —
+ *  past this size stops being buffered (usage is best-effort diagnostics:
  *  unbounded buffering of a pathological body is not worth it). */
 const MAX_JSON_BODY_BYTES = 20 * 1024 * 1024;
 
@@ -137,11 +137,11 @@ export function createAnthropicUsageCapture(
           die();
           return;
         }
-        // Everything of interest has been seen — stop paying for the rest of
+        // Everything of interest has been seen. Stop paying for the rest of
         // the stream (and free the decompressor's zlib state), unless the
         // caller also wants the terminal event.
         if (gotInput && gotOutput && !options.onMessageStop) die();
-      } catch { /* partial JSON across chunk boundary — next chunk completes it */ }
+      } catch { /* partial JSON across chunk boundary: next chunk completes it */ }
     }
   };
 
@@ -190,7 +190,7 @@ export function createAnthropicUsageCapture(
 
   decoder.on("data", (chunk: Buffer) => consume(chunk));
   decoder.on("end", () => finish());
-  // Corrupt or truncated compressed data — the capture just stops; the
+  // Corrupt or truncated compressed data: the capture just stops; the
   // proxied bytes were never ours to begin with.
   decoder.on("error", () => die());
   let ending = false;

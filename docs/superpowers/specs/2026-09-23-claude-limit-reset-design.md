@@ -1,4 +1,4 @@
-# Claude usage-limit reset — design
+# Claude usage-limit reset: design
 
 Status: draft for review · 2026-09-23
 
@@ -120,7 +120,7 @@ the Claude Code User-Agent.
 
 ## Design
 
-### 1. Usage fetch and parse — `src/providers/anthropic/usage.ts`
+### 1. Usage fetch and parse: `src/providers/anthropic/usage.ts`
 
 - The endpoint becomes `…/api/oauth/usage?cedar_ember=1`.
 - Headers gain `user-agent: claude-cli/${CLAUDE_CODE_UA_VERSION} (external, cli)`.
@@ -156,7 +156,7 @@ the Claude Code User-Agent.
   state is re-fetched on start like every other usage field; nothing is
   persisted.
 
-### 2. Claim — `src/providers/anthropic/usage-reset.ts` (new)
+### 2. Claim: `src/providers/anthropic/usage-reset.ts` (new)
 
 ```ts
 export type ClaudeResetCode = "reset" | "already_used" | "not_limited" | "cooldown" | "ineligible" | "unavailable";
@@ -179,7 +179,7 @@ export async function consumeClaudeLimitReset(
   unparseable). This throws the same error as the ChatGPT path; the route turns
   it into a 502 and the caller retries with the **same** request id.
 
-### 3. Route — generalize `src/proxy/account-usage-reset.ts`
+### 3. Route: generalize `src/proxy/account-usage-reset.ts`
 
 `POST /cc-router/accounts/:id/reset-usage` stays the single endpoint.
 
@@ -218,7 +218,7 @@ export async function consumeClaudeLimitReset(
 - **Response.** `{ reset: { provider, code, usageRefreshed, resetsLeft? } }`.
   The existing `CodexResetCode` responses gain `provider: "openai"`.
 
-### 4. Public API — `server.ts` public mapping and `src/ui/accountsApi.ts`
+### 4. Public API: `server.ts` public mapping and `src/ui/accountsApi.ts`
 
 `publicUsageSnapshot` adds:
 
@@ -235,16 +235,16 @@ limitResets?: {
 
 `accountsApi.resetUsage` accepts both code sets, keyed by `provider`.
 
-### 5. Dashboard — `src/ui/Dashboard.tsx`
+### 5. Dashboard: `src/ui/Dashboard.tsx`
 
 - **`rst` column** (`resetCreditsColumnLabel`) for Claude:
   - `available` when the account is eligible.
-  - `—` when there is no status block or the account is ineligible.
-  - Grok stays `—`.
+  - `-` when there is no status block or the account is ineligible.
+  - Grok stays `-`.
 - **`Ctrl+R`** is allowed for Claude accounts when
   `available > 0 && usableNow`, or when a pending retry id exists.
   - Ineligible: the banner states the reason. For `cli_version`: "Claude Code
-    version too old for resets — update cc-router".
+    version too old for resets. Update cc-router".
   - Usable only at a limit and the account isn't at one: "Reset only usable at
     a limit".
 - **Confirmation line:**
@@ -276,7 +276,7 @@ limitResets?: {
 | Upstream 401/403 | no | 503 | same |
 | Upstream result parsed | per `code` | 200 | per-code banner |
 | Network / timeout / 429 / 5xx / unparseable | unknown | 502 | red "outcome unknown; Ctrl+R retries the same redemption" |
-| Refresh after spend fails | yes | 200, `usageRefreshed: false` | "— usage refresh failed; reload with R" |
+| Refresh after spend fails | yes | 200, `usageRefreshed: false` | "(usage refresh failed; reload with R)" |
 
 ## Testing
 
