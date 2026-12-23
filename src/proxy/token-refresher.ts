@@ -51,6 +51,15 @@ const UNKNOWN_LIFETIME_MS = REFRESH_BUFFER_MS - ACCESS_TOKEN_EXPIRY_SKEW_MS;
 export const MIN_UPSTREAM_401_REFRESH_INTERVAL_MS = 60_000;
 
 /**
+ * A token inside the refresh window is not refreshed again this soon after a
+ * successful refresh. A token granted for less than the window (or without a
+ * usable `expires_in`) is due from the start, so every request used to rotate
+ * it. One minute shorter than the loop's interval, so the next check still
+ * renews it.
+ */
+const MIN_REFRESH_INTERVAL_MS = CHECK_INTERVAL_MS - 60_000;
+
+/**
  * When the refresh fetch is given up, response headers and body together.
  * Generous on purpose: the server rotates the refresh token before it
  * answers, so an answer given up on costs the account its sign-in. No caller
@@ -283,7 +292,8 @@ function inRefreshBackoff(account: Account, now: number = Date.now()): boolean {
 }
 
 export interface NeedsRefreshOptions {
-  /** Skip the pause after a transient failure, for a refresh the operator asked for. */
+  /** Skip the pauses after a transient failure and after a successful refresh,
+   *  for a refresh the operator asked for. */
   ignoreBackoff?: boolean;
 }
 
@@ -305,7 +315,9 @@ export function needsRefresh(account: Account, options: NeedsRefreshOptions = {}
   // has nothing to fall back on, so it is always due.
   if (!account.healthy || account.tokens.expiresAt <= now) return true;
   if (!options.ignoreBackoff && inRefreshBackoff(account, now)) return false;
-  return accessTokenRejected(account) || (account.tokens.expiresAt - now) < REFRESH_BUFFER_MS;
+  if (accessTokenNeedsReplacement(account, now)) return true;
+  if (account.tokens.expiresAt - now >= REFRESH_BUFFER_MS) return false;
+  return options.ignoreBackoff === true || now - account.lastRefresh >= MIN_REFRESH_INTERVAL_MS;
 }
 
 /**

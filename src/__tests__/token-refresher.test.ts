@@ -7,6 +7,7 @@ import {
   accessTokenNeedsReplacement,
   ANTHROPIC_REFRESH_TIMEOUT_MS,
   hasPendingAnthropicCredentialWrite,
+  MIN_UPSTREAM_401_REFRESH_INTERVAL_MS,
   needsRefresh,
   refreshAccountsOnce,
   refreshAccountIfCurrent,
@@ -993,6 +994,85 @@ describe("a token endpoint that answers late", () => {
     expect(pool.findById(account.id)).toBe(added);
     expect(added?.tokens.refreshToken).toBe("sk-ant-ort01-SIGNED-IN");
     expect(saved).toEqual(["sk-ant-ort01-SIGNED-IN"]);
+  });
+});
+
+// ─── minimum interval after a successful refresh ─────────────────────────────
+
+describe("minimum interval after a successful refresh", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    let rotations = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => {
+      rotations++;
+      return refreshPayloadResponse({
+        access_token: `sk-ant-oat01-${rotations}`,
+        refresh_token: `sk-ant-ort01-${rotations}`,
+      });
+    }));
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    vi.spyOn(console, "log").mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  /** What the request middleware does with the account of each request. */
+  async function sendRequest(account: Account, pool: TokenPool): Promise<void> {
+    if (needsRefresh(account)) await refreshAccountIfCurrent(account, pool, { persist: vi.fn() });
+  }
+
+  it("rotates once for ten requests when the endpoint sends no usable expires_in", async () => {
+    const account = makePoolAccount(Date.now() + 5 * 60_000);
+    const pool = new TokenPool([account]);
+
+    for (let i = 0; i < 10; i++) {
+      await sendRequest(account, pool);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+
+    // The loop's next check still renews the token, before any request has to
+    // wait for a new one.
+    await vi.advanceTimersByTimeAsync(5 * 60_000 - 11_000);
+    expect(accessTokenNeedsReplacement(account)).toBe(false);
+    expect(await refreshAccountsOnce([account], { persist: vi.fn() })).toEqual({ failed: 0 });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not hold back a refresh the operator asked for", async () => {
+    const account = makePoolAccount(Date.now() + 5 * 60_000);
+    await refreshAccountsOnce([account], { persist: vi.fn() });
+    expect(needsRefresh(account)).toBe(false);
+
+    expect(needsRefresh(account, { ignoreBackoff: true })).toBe(true);
+    await refreshAccountsOnce([account], { persist: vi.fn(), ignoreBackoff: true });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not hold back the refresh of a token Anthropic answered with 401", async () => {
+    const account = makePoolAccount(Date.now() + 5 * 60_000);
+    const pool = new TokenPool([account]);
+    await refreshAccountsOnce([account], { persist: vi.fn() });
+
+    await vi.advanceTimersByTimeAsync(MIN_UPSTREAM_401_REFRESH_INTERVAL_MS);
+    expect(needsRefresh(account)).toBe(false);
+    expect(await refreshAfterUpstream401(account, pool, { persist: vi.fn() })).toBe(true);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(account.tokens.accessToken).toBe("sk-ant-oat01-2");
+  });
+
+  it("does not hold back the refresh of a token that is about to expire", async () => {
+    const account = makePoolAccount(Date.now() - 1_000);
+    vi.mocked(fetch).mockResolvedValueOnce(refreshPayloadResponseFor(120));
+    await refreshAccountsOnce([account], { persist: vi.fn() });
+    expect(needsRefresh(account)).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(needsRefresh(account)).toBe(true);
   });
 });
 
