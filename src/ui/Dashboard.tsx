@@ -1206,10 +1206,26 @@ function LiveDashboard({
   const logWindowTop = followScrollWindow(logScrollTop, selectedLogIndex, logs.length, logVisible);
 
 
-  const selectedAccountIndex = selectedAccountId !== null
-    ? Math.max(0, orderedAccounts.findIndex(a => a.id === selectedAccountId))
-    : 0;
+  // A poll never moves the highlight to another account. While the selected
+  // account is not listed (removed or renamed elsewhere, or missing from one
+  // poll) no row is highlighted and the account keys do nothing, until it
+  // comes back or an arrow key picks another row. A highlight that moves by
+  // itself puts the next key press on an account the user did not choose.
+  const selectedAccountIndex = orderedAccounts.findIndex(a => a.id === selectedAccountId);
   const selectedAccount = orderedAccounts[selectedAccountIndex] ?? null;
+  const noAccountHighlighted = orderedAccounts.length > 0 && selectedAccount === null;
+  const noAccountHighlightedText = selectedAccountId === null
+    ? "No account selected"
+    : `${selectedAccountId} is no longer listed`;
+  // Where the selection was last listed. While it is missing, the account
+  // window stays there and the arrow keys continue from there.
+  const lastAccountIndexRef = useRef(0);
+  // The accounts on screen, for work that settles after its key press.
+  const orderedAccountsRef = useRef(orderedAccounts);
+  useEffect(() => {
+    if (selectedAccountIndex >= 0) lastAccountIndexRef.current = selectedAccountIndex;
+    orderedAccountsRef.current = orderedAccounts;
+  });
   const resetTargetAccount = resetTarget ? orderedAccounts.find(a => a.id === resetTarget) : undefined;
   const resetTargetClaudeResets = resetTargetAccount && isClaudeAccount(resetTargetAccount)
     ? resetTargetAccount.rateLimits?.usage?.limitResets
@@ -1220,24 +1236,17 @@ function LiveDashboard({
   const selectedAccountInfo = selectedAccount
     ? accountInfo[`${selectedAccount.provider ?? "anthropic_subscription"}:${selectedAccount.id}`]
     : undefined;
-  // Pin the highlighted row by id while ACCOUNTS has focus. Until an arrow
-  // key moves it, the selection is "row 0", and rows re-sort whenever an
-  // account enters or leaves its limit or the fleet changes: unpinned, the
-  // selection could slide to another account between seeing a row and
-  // pressing a key on it.
-  const selectedAccountShownId = selectedAccount?.id ?? null;
-  useEffect(() => {
-    if (focus === "accounts" && selectedAccountShownId !== null && selectedAccountShownId !== selectedAccountId) {
-      setSelectedAccountId(selectedAccountShownId);
-    }
-  }, [focus, selectedAccountShownId, selectedAccountId]);
-
   // Same follow-scroll for the accounts window: when the fitting controller
   // shrinks the list below the fleet size, the selected account must stay on
   // screen — account actions (caps, toggle, delete confirmation) target the
   // selection, and acting on an invisible account is how a wrong one dies.
   const [accountScrollTop, setAccountScrollTop] = useState(0);
-  const accountWindowTop = followScrollWindow(accountScrollTop, selectedAccountIndex, orderedAccounts.length, shownAccounts);
+  const accountWindowTop = followScrollWindow(
+    accountScrollTop,
+    selectedAccountIndex >= 0 ? selectedAccountIndex : Math.min(lastAccountIndexRef.current, Math.max(0, orderedAccounts.length - 1)),
+    orderedAccounts.length,
+    shownAccounts,
+  );
 
   const [modelsStatus, setModelsStatus] = useState<ModelsStatus | null>(null);
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null);
@@ -1345,12 +1354,16 @@ function LiveDashboard({
     }
   }, [api, showBanner]);
 
-  /** `neighbourId`: the row to select once the account is gone. */
-  const doDelete = useCallback(async (id: string, neighbourId: string | null) => {
+  const doDelete = useCallback(async (id: string) => {
     try {
       await api.remove(id);
       showBanner(`Removed ${id}`, "yellow");
-      setSelectedAccountId(neighbourId);
+      // Select the row that takes its place, but only if the user is still on
+      // the deleted account: the request can take seconds, and a selection
+      // they moved meanwhile is theirs.
+      const rest = orderedAccountsRef.current.filter(a => a.id !== id);
+      const neighbour = rest[Math.min(lastAccountIndexRef.current, rest.length - 1)];
+      setSelectedAccountId(current => current === id ? neighbour?.id ?? null : current);
     } catch (err) {
       showBanner(`Error: ${errMsg(err)}`, "red");
     }
@@ -1557,6 +1570,22 @@ function LiveDashboard({
   }, [api, onRefreshAll, resetSession, showBanner]);
 
   // ── Keyboard handler ──────────────────────────────────────────────────────
+  const selectAccountAt = (index: number) => {
+    const next = Math.max(0, Math.min(index, orderedAccounts.length - 1));
+    const account = orderedAccounts[next];
+    if (!account) return;
+    setSelectedAccountId(account.id);
+    setAccountScrollTop(followScrollWindow(accountWindowTop, next, orderedAccounts.length, shownAccounts));
+  };
+  const focusAccounts = () => {
+    setFocus("accounts");
+    if (!selectedAccount) selectAccountAt(lastAccountIndexRef.current);
+  };
+  /** Refuse an account key while no row is highlighted. */
+  const refuseWithoutHighlight = () => {
+    showBanner(`${noAccountHighlightedText}; nothing done. Pick an account with ↑/↓`, "yellow");
+  };
+
   useInput((input, key) => {
     // ── Text editing mode (w / s) ───────────────────────────────────────
     if (mode === "editSession" || mode === "editWeekly") {
@@ -1613,13 +1642,11 @@ function LiveDashboard({
       setMode("view");
       setActionTarget(null);
       if (input === "y" || input === "Y") {
-        const index = actionTarget === null ? -1 : orderedAccounts.findIndex(a => a.id === actionTarget);
-        if (actionTarget === null || index < 0) {
+        if (actionTarget === null || !orderedAccounts.some(a => a.id === actionTarget)) {
           showBanner(`${actionTarget ?? "The account"} is no longer listed; nothing deleted`, "yellow");
           return;
         }
-        const neighbour = orderedAccounts[index + 1] ?? orderedAccounts[index - 1];
-        void doDelete(actionTarget, neighbour?.id ?? null);
+        void doDelete(actionTarget);
       } else {
         showBanner("Delete cancelled", "gray");
       }
@@ -1650,7 +1677,9 @@ function LiveDashboard({
     // Intercept Ctrl+R before model refresh so it only acts on account focus.
     // Ink exposes the standard DC2 control character as input r + key.ctrl.
     if (input === "r" && key.ctrl) {
-      if (focus !== "accounts" || !selectedAccount) return;
+      if (focus !== "accounts") return;
+      if (noAccountHighlighted) { refuseWithoutHighlight(); return; }
+      if (!selectedAccount) return;
       if (resetSession.inFlight) { showBanner("Reset already running", "yellow"); return; }
       // A pending id means an earlier attempt's outcome is unknown: let the
       // retry through so the router can deduplicate it under the same id.
@@ -1670,6 +1699,7 @@ function LiveDashboard({
     }
 
     if (input === "R") {
+      if (focus === "accounts" && noAccountHighlighted) { refuseWithoutHighlight(); return; }
       if (focus === "accounts" && selectedAccount) void doRefreshSelected();
       else void doRefreshAll();
       return;
@@ -1677,8 +1707,8 @@ function LiveDashboard({
 
     if (key.tab) {
       // Compact view hides the activity list, so skip "logs" in the cycle.
-      if (compact) { setFocus(f => f === "models" ? "accounts" : "models"); return; }
-      setFocus(f => f === "logs" ? "accounts" : f === "accounts" ? "models" : "logs");
+      if (focus === (compact ? "models" : "logs")) focusAccounts();
+      else setFocus(compact || focus === "accounts" ? "models" : "logs");
       return;
     }
 
@@ -1697,18 +1727,12 @@ function LiveDashboard({
     }
 
     if (focus === "accounts") {
-      if (key.upArrow) {
-        const next = Math.max(0, selectedAccountIndex - 1);
-        setSelectedAccountId(orderedAccounts[next]?.id ?? null);
-        setAccountScrollTop(followScrollWindow(accountWindowTop, next, orderedAccounts.length, shownAccounts));
-      }
-      if (key.downArrow) {
-        const next = Math.min(orderedAccounts.length - 1, selectedAccountIndex + 1);
-        setSelectedAccountId(orderedAccounts[next]?.id ?? null);
-        setAccountScrollTop(followScrollWindow(accountWindowTop, next, orderedAccounts.length, shownAccounts));
-      }
+      // The row that took a missing selection's place is one step down.
+      if (key.upArrow) selectAccountAt((selectedAccount ? selectedAccountIndex : lastAccountIndexRef.current) - 1);
+      if (key.downArrow) selectAccountAt(selectedAccount ? selectedAccountIndex + 1 : lastAccountIndexRef.current);
 
       // Account actions (only when focus = accounts)
+      if (noAccountHighlighted && /^[ewsdl]$/.test(input)) { refuseWithoutHighlight(); return; }
       if (input === "e") { if (selectedAccount) void doToggleEnabled(selectedAccount); return; }
       if (input === "a") { doToggleProvider("anthropic_subscription"); return; }
       if (input === "o") { doToggleProvider("openai_subscription"); return; }
@@ -1792,7 +1816,7 @@ function LiveDashboard({
     if (input === "z") {
       const next = !compact;
       setCompact(next);
-      if (next && focus === "logs") setFocus("accounts");
+      if (next && focus === "logs") focusAccounts();
       showBanner(next ? "Compact on — activity & totals hidden" : "Compact off", "cyan");
       return;
     }
@@ -1966,6 +1990,9 @@ function LiveDashboard({
             narrow={terminalColumns > 0 && terminalColumns < NARROW_COLUMNS}
           />
         </Box>
+        {focus === "accounts" && noAccountHighlighted && (
+          <Text color="yellow" wrap="truncate-end">{`  ${noAccountHighlightedText} · ↑/↓ selects an account`}</Text>
+        )}
         {focus === "accounts" && selectedAccount && (
           <Text color="gray" wrap="truncate-end">
             {"  "}{[selectedAccount.tokenOnly ? "token-only" : "", formatAccountInfo(selectedAccountInfo)].filter(Boolean).join(" · ")}

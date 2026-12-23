@@ -137,6 +137,12 @@ With **ACCOUNTS** focused:
 | `l` | Re-authenticate the selected account (Claude or ChatGPT) — the dashboard hands over to the sign-in flow and returns afterwards |
 | `Ctrl+R` | Redeem one banked usage-limit reset (ChatGPT and Claude accounts) |
 
+When the selected account disappears from the list, for example because it was
+removed or renamed from another terminal, no row is highlighted and the keys that
+act on the selected account do nothing. The highlight returns with the account, or
+`↑` / `↓` picks another one. After `d`, the next account is selected, unless you
+moved to another one in the meantime.
+
 With **MODELS** focused:
 
 | Key | Action |
