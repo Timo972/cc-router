@@ -8,6 +8,17 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- `cc-router update` works on Windows (it crashed with `spawn EINVAL`) and
+  updates pnpm installs with pnpm, including the folder layout of pnpm 11 and
+  later. Those updates used to install a second copy with npm and report
+  success, while `cc-router` kept starting the old version.
+- `cc-router update` no longer guesses where to install when it is neither a
+  global npm nor a global pnpm install (bun, a project folder, npx, a
+  checkout). It installs nothing and says how to update instead.
+- "Update available" is no longer shown right after a successful update.
+
 ---
 
 ## [0.13.1] — 2026-11-06

@@ -11,7 +11,7 @@ import {
   type RunPreferences,
 } from "../config/manager.js";
 import { writeClaudeSettings } from "../utils/claude-config.js";
-import { checkForUpdate, performUpdate, PKG_NAME } from "../utils/self-update.js";
+import { checkForUpdate, manualUpdateCommand, performUpdate, restartArgv } from "../utils/self-update.js";
 import { launchDaemon, waitForHealth } from "../daemon/launcher.js";
 import { isProxyRunning, managesPidFile } from "../daemon/pid.js";
 import { installService } from "../daemon/service.js";
@@ -278,7 +278,7 @@ async function maybeUpdate(): Promise<void> {
   // From here, errors should be visible
   if (check.diff === "major") {
     console.log(chalk.yellow(`\n  New major version available: v${check.current} → v${check.latest}`));
-    console.log(chalk.gray(`  Update manually: npm i -g ${PKG_NAME}@${check.latest}\n`));
+    console.log(chalk.gray(`  Update manually: ${manualUpdateCommand(check.latest)}\n`));
     return;
   }
 
@@ -294,7 +294,7 @@ async function maybeUpdate(): Promise<void> {
     if (ok) {
       console.log(chalk.green("  ✓ Updated. Restarting with new version...\n"));
       const { spawn } = await import("child_process");
-      const child = spawn(process.execPath, process.argv.slice(1), {
+      const child = spawn(process.execPath, restartArgv(process.argv), {
         stdio: "inherit",
         env: process.env,
       });
