@@ -836,6 +836,9 @@ export interface DashboardProps {
   port: number;
   baseUrl?: string;
   authToken?: string;
+  /** `cc-router client` mode: the router belongs to another machine even when
+   *  its URL is a localhost one (an SSH tunnel, for example). */
+  clientMode?: boolean;
   /** Callback fired when the dashboard wants the outer shell to perform an
    *  action that can't run while Ink is rendering (e.g. OAuth flow). */
   onIntent?: (intent: DashboardIntent) => void;
@@ -845,7 +848,7 @@ export interface DashboardProps {
  *  but withheld account data, so it is running and refused the token. */
 interface ConnectError { message: string; secretRejected?: boolean }
 
-export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps) {
+export function Dashboard({ port, baseUrl, authToken, clientMode = false, onIntent }: DashboardProps) {
   const { exit } = useApp();
   const [data, setData] = useState<HealthData | null>(null);
   const [connectError, setConnectError] = useState<ConnectError | null>(null);
@@ -858,6 +861,7 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
   const resolvedBase = baseUrl
     ? baseUrl.replace(/\/+$/, "")
     : `http://localhost:${port}`;
+  const localDaemon = !clientMode && LOCAL_TARGET_RE.test(resolvedBase);
 
   const api = React.useMemo(
     () => createAccountsApi(resolvedBase, authToken),
@@ -955,7 +959,7 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
   // the models panel, scroll positions, typed caps and open confirmations.
   if (!data) {
     if (connectError) {
-      return <ErrorScreen error={connectError} baseUrl={resolvedBase} retries={retryCount} />;
+      return <ErrorScreen error={connectError} localDaemon={localDaemon} retries={retryCount} />;
     }
     return (
       <Box flexDirection="column" marginTop={1}>
@@ -969,6 +973,7 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
       data={data}
       port={port}
       baseUrl={resolvedBase}
+      localDaemon={localDaemon}
       lastUpdate={lastUpdate}
       api={api}
       modelsApi={modelsApi}
@@ -983,17 +988,21 @@ export function Dashboard({ port, baseUrl, authToken, onIntent }: DashboardProps
 
 // ─── Error screen ─────────────────────────────────────────────────────────────
 
-function ErrorScreen({ error, baseUrl, retries }: { error: ConnectError; baseUrl: string; retries: number }) {
+function ErrorScreen({ error, localDaemon, retries }: { error: ConnectError; localDaemon: boolean; retries: number }) {
   return (
     <Box flexDirection="column" marginY={1} marginX={2}>
       <Text color="red" bold>✗ {error.message}</Text>
       <Box marginTop={1} flexDirection="column">
         {!error.secretRejected ? (
-          <>
-            <Text color="yellow">Is the proxy running? Start it with:</Text>
-            <Text color="cyan">  cc-router start</Text>
-          </>
-        ) : LOCAL_TARGET_RE.test(baseUrl) ? (
+          localDaemon ? (
+            <>
+              <Text color="yellow">Is the proxy running? Start it with:</Text>
+              <Text color="cyan">  cc-router start</Text>
+            </>
+          ) : (
+            <Text color="yellow">Is the remote CC-Router running?</Text>
+          )
+        ) : localDaemon ? (
           // The dashboard just read the current secret from config, so the
           // daemon is the one still holding an old one.
           <>
@@ -1020,9 +1029,11 @@ function ErrorScreen({ error, baseUrl, retries }: { error: ConnectError; baseUrl
 // ─── Live dashboard ───────────────────────────────────────────────────────────
 
 function LiveDashboard({
-  data, port, baseUrl, lastUpdate, api, modelsApi, onIntent, onRefreshAll, resetSession, connectError = null, retries = 0,
+  data, port, baseUrl, localDaemon, lastUpdate, api, modelsApi, onIntent, onRefreshAll, resetSession, connectError = null, retries = 0,
 }: {
   data: HealthData; port: number; baseUrl: string; lastUpdate: number;
+  /** The router is this machine's daemon, so it can be restarted from here. */
+  localDaemon: boolean;
   api: AccountsApi; modelsApi: ModelsApi; onIntent?: (intent: DashboardIntent) => void;
   /** Re-read dashboard-side state (Grok snapshots, health) after a server reload. */
   onRefreshAll?: () => Promise<void>;
@@ -1901,11 +1912,14 @@ function LiveDashboard({
       )}
 
       {/* The live view outlives a failed poll; this line says that what is
-          shown is the last good data, and why the next poll may fail too. */}
+          shown is the last good data, and why the next poll may fail too. It
+          wraps: cut at the edge, 80 columns lost how old the data is. */}
       {connectError && (
-        <Text color="red" wrap="truncate-end">
+        <Text color="red">
           {` ✗ disconnected, retrying (${retries}): ${connectError.message}`}
-          {connectError.secretRejected ? " · if the password changed, quit and reopen cc-router status" : ""}
+          {!connectError.secretRejected ? ""
+            : localDaemon ? " · if the password changed, reopen cc-router status"
+            : " · check client.remoteSecret, then reopen cc-router status"}
           {` · data from ${Math.max(0, Math.round((Date.now() - lastUpdate) / 1000))}s ago`}
         </Text>
       )}
@@ -1927,7 +1941,7 @@ function LiveDashboard({
               : "daemon version unreported (older build)"}
             {` · dashboard v${DASHBOARD_VERSION}`}
           </Text>
-          {LOCAL_TARGET_RE.test(baseUrl) ? (
+          {localDaemon ? (
             <>
               <Text color="gray">  —  restart: </Text>
               <Text color="cyan">cc-router stop --keep-config && cc-router start</Text>

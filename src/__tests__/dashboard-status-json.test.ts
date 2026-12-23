@@ -3,6 +3,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerStatus } from "../cli/cmd-status.js";
 
 const config = vi.hoisted(() => ({ current: {} as Record<string, unknown> }));
+const inkRender = vi.hoisted(() => vi.fn((_element: { props: Record<string, unknown> }) => ({
+  waitUntilExit: () => Promise.resolve(),
+})));
+
+vi.mock("ink", async importOriginal => ({
+  ...await importOriginal<typeof import("ink")>(),
+  render: inkRender,
+}));
 
 vi.mock("../config/manager.js", async importOriginal => ({
   ...await importOriginal<typeof import("../config/manager.js")>(),
@@ -65,5 +73,21 @@ describe("cc-router status --json", () => {
     await run;
     expect(errors).toHaveLength(0);
     expect(JSON.parse(logs.join("\n"))).toMatchObject({ status: "ok", accounts: [] });
+  });
+});
+
+describe("cc-router status", () => {
+  it.each([
+    ["a client on a localhost tunnel", { client: { remoteUrl: "http://localhost:4000/", remoteSecret: "s" } }, "http://localhost:4000", true],
+    ["the local router", { proxySecret: "s" }, "http://localhost:3456", false],
+  ])("tells the dashboard whether the router is this machine's: %s", async (_name, current, baseUrl, clientMode) => {
+    config.current = current;
+    vi.spyOn(process.stdin, "resume").mockImplementation(() => process.stdin);
+    inkRender.mockClear();
+    const program = new Command();
+    registerStatus(program);
+    await program.parseAsync(["status"], { from: "user" });
+    expect(inkRender).toHaveBeenCalledTimes(1);
+    expect(inkRender.mock.calls[0]![0].props).toMatchObject({ baseUrl, authToken: "s", clientMode });
   });
 });

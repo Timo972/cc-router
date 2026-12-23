@@ -26,6 +26,9 @@ export interface StatusTarget {
   healthUrl: string;
   headers: Record<string, string>;
   authToken?: string;
+  /** The target comes from `client connect`, so it is another machine's router
+   *  even when its URL is a localhost one (a tunnel). */
+  clientMode: boolean;
 }
 
 export function resolveStatusTarget(port: number): StatusTarget {
@@ -39,6 +42,7 @@ export function resolveStatusTarget(port: number): StatusTarget {
       healthUrl: `${base}/cc-router/health`,
       headers,
       authToken: cfg.client.remoteSecret,
+      clientMode: true,
     };
   }
 
@@ -50,6 +54,7 @@ export function resolveStatusTarget(port: number): StatusTarget {
     healthUrl: `${base}/cc-router/health`,
     headers,
     authToken: cfg.proxySecret,
+    clientMode: false,
   };
 }
 
@@ -72,7 +77,7 @@ export function registerStatus(program: Command): void {
 }
 
 async function jsonOutput(port: number): Promise<void> {
-  const { baseUrl, healthUrl, headers } = resolveStatusTarget(port);
+  const { baseUrl, healthUrl, headers, clientMode } = resolveStatusTarget(port);
   // Reported after the try, so this exit is not caught as a connect failure.
   let secretRejected = false;
   try {
@@ -107,8 +112,7 @@ async function jsonOutput(port: number): Promise<void> {
     }
   } catch {
     console.error(chalk.red(`Cannot connect to proxy at ${healthUrl}`));
-    const cfg = readConfig();
-    if (cfg.client) {
+    if (clientMode) {
       console.error(chalk.gray("Is the remote CC-Router running?"));
     } else {
       console.error(chalk.gray("Is it running? Start with: cc-router start"));
@@ -117,7 +121,7 @@ async function jsonOutput(port: number): Promise<void> {
   }
   if (secretRejected) {
     console.error(chalk.red(`${baseUrl} answered but rejected the secret`));
-    console.error(chalk.gray(readConfig().client
+    console.error(chalk.gray(clientMode
       ? "Check client.remoteSecret: run cc-router client connect again with the router's secret."
       : "After configure --generate-password or --set-password, restart the daemon: cc-router stop --keep-config && cc-router start"));
     process.exit(1);
@@ -164,6 +168,7 @@ async function dashboardLoop(port: number): Promise<void> {
         port,
         baseUrl: target.baseUrl,
         authToken: target.authToken,
+        clientMode: target.clientMode,
         onIntent: (i: DashboardIntent) => { pendingIntent = i; },
       }),
       { exitOnCtrlC: true },

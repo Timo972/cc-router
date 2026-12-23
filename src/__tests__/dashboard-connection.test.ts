@@ -45,6 +45,8 @@ function health() {
   };
 }
 
+const ANSI = new RegExp(String.fromCharCode(27) + "\\[[0-9;]*m", "g");
+
 type Mode = "online" | "offline" | "rejected";
 
 /** Health answers by `mode()`; every other request is recorded and answered 204. */
@@ -89,7 +91,57 @@ describe("dashboard with a router that rejects the secret", () => {
   });
 });
 
+describe("dashboard in client mode on a localhost tunnel", () => {
+  const tunnel = { baseUrl: "http://localhost:3456", authToken: "wrong", clientMode: true };
+
+  it("points at client.remoteSecret instead of restarting the local daemon", async () => {
+    const dash = renderDashboard({ status: "ok" }, tunnel);
+    try {
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("rejected the secret"));
+      expect(dash.lastFrame()).toContain("Check client.remoteSecret");
+      expect(dash.lastFrame()).not.toContain("cc-router stop");
+    } finally { await dash.cleanup(); }
+  });
+
+  it("asks about the remote router when nothing answers, not about a local start", async () => {
+    const dash = renderDashboard(new TypeError("fetch failed"), tunnel);
+    try {
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("Cannot connect"));
+      expect(dash.lastFrame()).toContain("Is the remote CC-Router running?");
+      expect(dash.lastFrame()).not.toContain("cc-router start");
+    } finally { await dash.cleanup(); }
+  });
+
+  it("names client.remoteSecret on the live view when the secret stops working", async () => {
+    let mode: Mode = "online";
+    const dash = renderDashboard(health(), tunnel, { rows: 40, columns: 220 });
+    try {
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("[R] reload"));
+      routeFetch(() => mode);
+      mode = "rejected";
+      await dash.waitUntil(() => expect(dash.lastFrame()).toMatch(/rejected the secret · check client\.remoteSecret/));
+    } finally { await dash.cleanup(); }
+  }, 15_000);
+});
+
 describe("dashboard after losing the connection", () => {
+  it.each(["offline", "rejected"] as const)("still says how old the data is at 80 columns (%s)", async next => {
+    let mode: Mode = "online";
+    const dash = renderDashboard(health(), {}, { rows: 24, columns: 80 });
+    try {
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("[R] reload"));
+      routeFetch(() => mode);
+      mode = next;
+      // The line wraps, so join the frame before looking for it.
+      const text = () => dash.lastFrame().replace(ANSI, "").replace(/\s+/g, " ");
+      await dash.waitUntil(() => expect(text()).toMatch(/disconnected, retrying \(\d+\)/));
+      expect(text()).toMatch(/data from \d+s ago/);
+      expect(text()).toContain(next === "offline" ? "Cannot connect to http://localhost:3456" : "rejected the secret");
+      expect(dash.lastFrame().split("\n").length).toBeLessThanOrEqual(24);
+      expect(text()).toContain("max-1");
+    } finally { await dash.cleanup(); }
+  }, 15_000);
+
   it("keeps the live view, its focus and a half-typed cap through a failed poll", async () => {
     let mode: Mode = "online";
     const dash = renderDashboard(health(), {}, { rows: 40, columns: 220 });
