@@ -139,7 +139,7 @@ only to loopback names (see below), so give it a secret.
 ## Browser and DNS-rebinding protection
 
 Binding to loopback keeps other machines out, but not the web pages open in
-your own browser. Two checks run before any route:
+your own browser. Three checks run before any route:
 
 **Host check (only when no proxy secret is configured).** Every request must
 name `localhost`, `127.0.0.1` or `[::1]` in its `Host` header (any port, any
@@ -154,9 +154,28 @@ example `host.docker.internal` from a dev container, add it to
 { "allowedHosts": ["host.docker.internal"] }
 ```
 
-Entries are hostnames; a port or IPv6 brackets are ignored. With a proxy
-secret configured the Host check is off: LAN clients use LAN names, and the
-secret protects them.
+A proxy behind Caddy or `tailscale serve`, or one reached by a `*.local` name,
+needs its name there too. Entries are hostnames; a port or IPv6 brackets are
+ignored. The file is read at startup, so restart CC-Router after changing it.
+With a proxy secret configured the Host check is off: LAN clients use LAN names,
+and the secret protects them.
+
+**Origin check on `/v1/*` (only when no proxy secret is configured).** Inference
+runs on your accounts, so without a secret a web page on another site must not
+reach it. A request whose `Origin` hostname is neither loopback nor in
+`allowedHosts` gets `403`, its CORS preflight included, and so does one without
+an `Origin` that the browser marks `Sec-Fetch-Site: cross-site`. A web UI on
+another local port (`http://localhost:5173`) keeps working. For a browser
+extension or a desktop app with its own origin, add the part after `://` to
+`allowedHosts` (`chrome-extension://<id>` becomes `<id>`), or configure a proxy
+secret, which turns this check off. `Origin: null` (a page opened from disk)
+cannot be allowed and needs the secret.
+
+Claude Desktop requests can carry browser headers of their own. The
+[interceptor](claude-desktop.md) vouches for the ones it redirects with an
+`x-cc-router-interceptor` header, which CC-Router removes before forwarding. A
+web page cannot send that header: it would need a CORS preflight, and that is
+refused.
 
 **Cross-site check on `/cc-router/*` (always).** The management routes
 (accounts, refresh, usage reset, models, usage, health) refuse requests that a
@@ -164,22 +183,23 @@ browser marks as coming from another site: `Sec-Fetch-Site` other than
 `same-origin` or `none`, or an `Origin` whose hostname is not loopback or in
 `allowedHosts` (`Origin: null` included). Without it, any page could fire a
 body-less `fetch(..., { method: "POST", mode: "no-cors" })` at
-`http://localhost:3456/cc-router/refresh`. The terminal dashboard, the CLI,
-Claude Code, Codex and tools like curl send neither header and are not
-affected. `/v1/*` is left to the Host check and the proxy secret, because
-Claude Desktop traffic arriving through the interceptor can carry browser
-headers of its own.
+`http://localhost:3456/cc-router/refresh`.
+
+The terminal dashboard, the CLI, Claude Code, Codex, the SDKs outside a browser
+and tools like curl send neither header and are not affected by either check.
 
 Refused requests get `403` with an Anthropic-style error body on `/v1/*` and
 `{"error": "..."}` elsewhere.
 
 ## Forwarded requests
 
-Requests CC-Router does not handle itself (paths outside `/v1` and
+Requests under `/v1` are forwarded with the token of the account CC-Router
+picked. Requests it does not handle itself (paths outside `/v1` and
 `/cc-router`, for example the LiteLLM UI) are forwarded to `api.anthropic.com`
-or LiteLLM as they are. Before forwarding, CC-Router removes `Authorization`
-and `x-api-key` when they carry the proxy secret, so the secret never reaches a
-third party. Other credentials, such as a LiteLLM key, are forwarded as before.
+or LiteLLM as they are. Before forwarding either kind, CC-Router removes
+`Authorization` and `x-api-key` when they carry the proxy secret, so the secret
+never reaches a third party. Other credentials, such as a LiteLLM key, are
+forwarded as before.
 
 ---
 
@@ -191,6 +211,12 @@ is written to `~/.cc-router/interceptor/addon.py` with the secret embedded and
 mode `0600` (directory `0700`). The auto-start definitions (the macOS
 LaunchAgent plist, the systemd user unit, the Windows `Run` value) only carry
 the target URL, never the secret.
+
+Versions up to 0.13.1 also wrote the secret into those definitions, and updating
+the package does not touch installed ones. `cc-router client start-desktop`
+rewrites such an entry, and `cc-router client status` points it out until then.
+The values in `addon.py` win over the environment, so an old entry cannot bring
+back a secret that has changed since.
 
 `cc-router client stop-desktop` and `disconnect` stop the process named in
 `mitmdump.pid` only after checking that it still is mitmdump (`tasklist` on
@@ -232,6 +258,7 @@ In Docker mode, `accounts.json` is mounted from the host into the container. The
 | OpenAI refresh token rotation loss | Refreshes persist the rotated token immediately while preserving other providers |
 | DNS rebinding from a web page | Without a proxy secret only loopback `Host` names (plus `allowedHosts`) are served |
 | Cross-site requests from a web page | `/cc-router/*` refuses `Sec-Fetch-Site: cross-site`/`same-site` and a foreign `Origin` |
-| Proxy secret forwarded upstream | The catch-all proxy strips `Authorization`/`x-api-key` carrying the secret |
+| Inference started by a web page | Without a proxy secret `/v1/*` refuses a foreign `Origin` |
+| Proxy secret forwarded upstream | `Authorization`/`x-api-key` carrying the secret are removed before any request is proxied |
 | Proxy secret in world-readable service files | Only the `0600` interceptor addon holds it |
 | Stale `mitmdump.pid` naming another process | Process identity checked before it is signalled |

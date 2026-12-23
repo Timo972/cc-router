@@ -62,6 +62,20 @@ cc-router client stop-desktop    # Stop the interceptor (keep configuration)
 cc-router client disconnect      # Stop + remove all client config
 ```
 
+## After updating CC-Router
+
+An interceptor that is already set up keeps the redirect addon and the auto-start
+entry of the version that installed them. Run this once after an update:
+
+```bash
+cc-router client start-desktop
+```
+
+It writes the current addon, and it replaces an auto-start entry that contains
+the proxy secret, as versions up to 0.13.1 wrote it. A CC-Router that runs on the
+same machine without a proxy secret brings the addon up to date by itself when it
+starts.
+
 ## How it works under the hood
 
 ```text
@@ -90,4 +104,5 @@ interception uses:
 - **macOS: "provider rejected new flow"** — re-enable Mitmproxy Redirector in System Settings → General → Login Items & Extensions → Network Extensions, then restart mitmproxy.
 - **Windows: UAC prompt every start** — expected; mitmproxy's redirector needs admin at runtime.
 - **Linux: "eBPF program failed to load"** — check your kernel version with `uname -r`. You need ≥ 6.8.
+- **`403` with "Origin not allowed"**: the interceptor still runs the addon of an older version. Run `cc-router client start-desktop`.
 - **Chat shows "failed to connect"** — make sure CC-Router is reachable from the mitmproxy process. Run `curl http://localhost:3456/cc-router/health` to verify the proxy is up.
