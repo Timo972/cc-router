@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   resolveProxyPort: vi.fn(() => 4100),
   isProxyRunning: vi.fn(async (_port?: number) => true),
   stopDaemon: vi.fn(async (_port?: number): Promise<string> => "stopped"),
+  stopServiceJob: vi.fn(async () => {}),
 }));
 
 vi.mock("../daemon/proxy-port.js", () => ({ resolveProxyPort: mocks.resolveProxyPort }));
@@ -22,6 +23,7 @@ vi.mock("../daemon/launcher.js", () => ({
 vi.mock("../daemon/service.js", () => ({
   isServiceInstalled: () => false,
   uninstallService: async () => {},
+  stopServiceJob: mocks.stopServiceJob,
 }));
 vi.mock("../utils/claude-config.js", () => ({
   readClaudeProxySettings: () => ({}),
@@ -59,17 +61,46 @@ describe("commands follow the running proxy's port", () => {
     expect(mocks.stopDaemon).toHaveBeenCalledWith(4100);
   });
 
-  it("explains a refused shutdown instead of offering to kill the listener", async () => {
-    // A compose stack on the host: the listener is Docker's port forwarder.
-    mocks.stopDaemon.mockResolvedValueOnce("refused");
+  /** The output of `stop` when stopDaemon ends with `result`. */
+  async function stopOutput(result: string): Promise<string> {
+    mocks.stopDaemon.mockResolvedValueOnce(result);
     const lines: string[] = [];
     vi.mocked(console.log).mockImplementation((line?: unknown) => { lines.push(String(line)); });
     const program = new Command();
     registerStop(program);
-
     await program.parseAsync(["stop", "--keep-config"], { from: "user" });
+    return lines.join("\n");
+  }
 
-    const text = lines.join("\n");
+  it("stops a proxy that does not answer, instead of saying that none runs", async () => {
+    // Hung, or on a LAN address: `start` still refuses because of its lock,
+    // and sends the user to `stop`.
+    mocks.isProxyRunning.mockResolvedValueOnce(false);
+
+    expect(await stopOutput("stopped")).toContain("✓ Proxy process stopped");
+    expect(mocks.stopDaemon).toHaveBeenCalledWith(4100);
+  });
+
+  it("says that nothing runs only when nothing was found and nothing answers", async () => {
+    mocks.isProxyRunning.mockResolvedValueOnce(false);
+    expect(await stopOutput("not-found")).toContain("Proxy is not running.");
+
+    expect(await stopOutput("not-found")).toContain("hint 4100"); // it answers, but was not identified
+    mocks.isProxyRunning.mockResolvedValueOnce(false);
+    expect(await stopOutput("failed")).toContain("hint 4100");
+  });
+
+  it("keeps the service manager from restarting a proxy it had to kill", async () => {
+    expect(await stopOutput("killed")).toContain("was killed");
+    expect(mocks.stopServiceJob).toHaveBeenCalledTimes(1);
+
+    await stopOutput("stopped");
+    expect(mocks.stopServiceJob).toHaveBeenCalledTimes(1);
+  });
+
+  it("explains a refused shutdown instead of offering to kill the listener", async () => {
+    // A compose stack on the host: the listener is Docker's port forwarder.
+    const text = await stopOutput("refused");
     expect(text).toContain("refused a shutdown from this machine");
     expect(text).toContain("docker compose stop cc-router");
     expect(text).not.toContain("hint 4100");
