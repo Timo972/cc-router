@@ -27,8 +27,8 @@ cc-router status --json
 If you get "Cannot connect", start it:
 ```bash
 cc-router start
-# or as a background service:
-cc-router service install
+# or start it now and after every reboot:
+cc-router start --autostart
 ```
 
 ---
@@ -36,9 +36,9 @@ cc-router service install
 ## Port already in use (EADDRINUSE)
 
 `cc-router start --foreground` stops with
-`Error: listen EADDRINUSE: address already in use 127.0.0.1:3456`. A background
-start reports that the process started but is not responding, and
-`cc-router logs` shows the same error.
+`✗ Port 3456 is already in use by PID 1234 (EADDRINUSE).` The PID is missing when
+the system does not name it. A background start exits with code 1, and
+`cc-router logs` shows the same message.
 
 If the port belongs to a cc-router that is already running (`cc-router status`
 connects to it), use that one or stop it with `cc-router stop`. Otherwise find
@@ -74,9 +74,10 @@ cc-router configure codex --port 3457   # Codex CLI, if you use it
 cc-router status --port 3457
 ```
 
-`--port` applies to background and foreground runs; the auto-start service
-ignores it. To change the default port of every command, set `PORT` (see
-[environment variables](cli-reference.md#environment-variables)).
+With auto-start on, `start` remembers `--port` until you run
+`cc-router start --reconfigure`. Otherwise it applies to that one run, so pass it
+again the next time. `PORT` changes the default for most commands instead; see
+[environment variables](cli-reference.md#environment-variables).
 
 ---
 
@@ -246,8 +247,8 @@ The proxy is not set to auto-start. Either:
 # Option A: manual start after reboot
 cc-router start
 
-# Option B: install as system service (auto-start)
-cc-router service install
+# Option B: start the proxy now and after every reboot
+cc-router start --autostart
 ```
 
 ---

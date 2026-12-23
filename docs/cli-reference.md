@@ -2,7 +2,9 @@
 
 Every command also accepts `--help`, and `cc-router help <command>` does the
 same. `cc-router --version` prints the installed version. Commands that take
-`--port` default to `3456`, or to `$PORT` when it is set.
+`--port` default to `3456`, or to `$PORT` when it is set, with two exceptions:
+`status` finds the port of the running proxy by itself, and `cli claude start`
+and `cli codex start` use the port in the saved run preferences.
 
 ```text
 cc-router setup              Interactive wizard: extract tokens + configure Claude Code
@@ -11,7 +13,7 @@ cc-router setup --add        Add another account to an existing configuration
 cc-router start              Start proxy (asks preferences on first run, then remembers)
 cc-router start --foreground Run in the foreground (stays in terminal)
 cc-router start --reconfigure  Re-ask run preferences (background/service/server mode)
-cc-router start --port 3457  Listen on another port (background and foreground runs)
+cc-router start --port 3457  Listen on another port (remembered when auto-start is on)
 cc-router start --accounts <path>  Use another accounts.json (default ~/.cc-router/accounts.json)
 cc-router start --litellm    Start LiteLLM in Docker and forward through it (localhost:4000)
 cc-router start --litellm <url>  Forward through a LiteLLM that is already running at <url>
@@ -179,7 +181,7 @@ turns that off again. Restart the proxy after changing the setting.
 
 | Variable | Effect |
 |---|---|
-| `PORT` | Default port for `start` and for every command that takes `--port` (`3456` when unset). The auto-start service is launched by the OS, not from your shell, so a `PORT` set only in your shell does not reach it |
+| `PORT` | Default port for `start` and for the commands that take `--port` (`3456` when unset), except `cli claude start` and `cli codex start`, which use the port in the saved run preferences. With auto-start on, `start` writes the port into the service definition and remembers it, so the service keeps it although it does not see your shell's variables |
 | `HOST` | Address the proxy binds to. Unset, it listens on `127.0.0.1` and `::1` (localhost only); server mode sets `0.0.0.0`. Any non-loopback address needs a [proxy password](#proxy-password) |
 | `ACCOUNTS_PATH` | Path of `accounts.json` (default `~/.cc-router/accounts.json`); `start --accounts <path>` overrides it for one run. Usage history then defaults to a `usage/` directory next to it |
 | `CONFIG_PATH` | Path of `config.json` (default `~/.cc-router/config.json`): proxy password, run preferences, model routing, `autoUpdate`, `autoFailover`, client mode |
