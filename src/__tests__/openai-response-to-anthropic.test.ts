@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { openAIResponseToAnthropicMessage } from "../protocol/openai-response-to-anthropic.js";
+import { anthropicUsageForResponse, openAIResponseToAnthropicMessage } from "../protocol/openai-response-to-anthropic.js";
 import { createOpenAIStreamToAnthropicNormalizer } from "../protocol/openai-stream-to-anthropic.js";
 
 describe("openAIResponseToAnthropicMessage", () => {
@@ -32,8 +32,41 @@ describe("openAIResponseToAnthropicMessage", () => {
       stop_sequence: null,
       usage: {
         input_tokens: 12,
+        cache_creation_input_tokens: 0,
+        cache_read_input_tokens: 0,
         output_tokens: 3,
       },
+    });
+  });
+
+  it("splits OpenAI's input_tokens into Anthropic's three input fields without changing their sum", () => {
+    expect(anthropicUsageForResponse({
+      input_tokens: 12_000,
+      input_tokens_details: { cached_tokens: 4_000, cache_write_tokens: 7_000 },
+      output_tokens: 9,
+    })).toEqual({
+      input_tokens: 1_000,
+      cache_creation_input_tokens: 7_000,
+      cache_read_input_tokens: 4_000,
+      output_tokens: 9,
+    });
+    // Details that contradict the total must not push the sum past it.
+    expect(anthropicUsageForResponse({
+      input_tokens: 100,
+      input_tokens_details: { cached_tokens: 80, cache_write_tokens: 50 },
+      output_tokens: 1,
+    })).toEqual({
+      input_tokens: 0,
+      cache_creation_input_tokens: 20,
+      cache_read_input_tokens: 80,
+      output_tokens: 1,
+    });
+    // Responses types usage as nullable; clients of this route need numbers.
+    expect(anthropicUsageForResponse(null)).toEqual({
+      input_tokens: 0,
+      cache_creation_input_tokens: 0,
+      cache_read_input_tokens: 0,
+      output_tokens: 0,
     });
   });
 

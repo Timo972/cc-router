@@ -160,7 +160,8 @@ export interface CodexUsageTotals {
   outputTokens: number;
 }
 
-function usageNumber(value: unknown): number {
+/** A token count as reported, or 0 for anything that is not one. */
+export function usageNumber(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 

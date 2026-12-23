@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { createServer, request as httpRequest, type ClientRequest, type ServerResponse } from "http";
 import type { AddressInfo } from "net";
 import express from "express";
+import { mkdtempSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { join } from "path";
 import { ReadableStream } from "stream/web";
 import { mountMessagesCrossProviderRoute } from "../proxy/messages-cross-route.js";
 import type { MessagesCrossProviderRouteOptions } from "../proxy/messages-cross-route.js";
@@ -10,7 +13,8 @@ import { SessionRouter } from "../proxy/session-router.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { applyCodexRateLimits, createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
 import { parseCodexRateLimits } from "../providers/openai/usage.js";
-import type { LogEntry } from "../proxy/stats.js";
+import { stats, type LogEntry } from "../proxy/stats.js";
+import { startUsageRuntime } from "../usage/runtime.js";
 
 type ForwardOpenAI = (opts: { account: OpenAIAccount; body: OpenAIResponsesRequest; stream: boolean; signal?: AbortSignal }) => Promise<Response>;
 
@@ -236,7 +240,7 @@ describe("mountMessagesCrossProviderRoute", () => {
         content: [{ type: "text", text: "Done." }],
         stop_reason: "end_turn",
         stop_sequence: null,
-        usage: { input_tokens: 4, output_tokens: 2 },
+        usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 2 },
       });
       expect(forwardedBodies).toEqual([
         {
@@ -356,7 +360,7 @@ describe("mountMessagesCrossProviderRoute", () => {
         content: [{ type: "text", text: "Done." }],
         stop_reason: "end_turn",
         stop_sequence: null,
-        usage: { input_tokens: 4, output_tokens: 2 },
+        usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 2 },
       });
     });
   });
@@ -408,7 +412,7 @@ describe("mountMessagesCrossProviderRoute", () => {
         // Codex always streams.
         stop_reason: "max_tokens",
         stop_sequence: null,
-        usage: { input_tokens: 4, output_tokens: 2 },
+        usage: { input_tokens: 4, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 2 },
       });
     });
 
@@ -589,6 +593,70 @@ describe("mountMessagesCrossProviderRoute", () => {
       ]);
       for (const message of events) expect(message.data.type).toBe(message.event);
     });
+  });
+
+  it.each([true, false])("reports input, cache and output tokens the Anthropic way and accounts them once (stream: %s)", async stream => {
+    // OpenAI counts the 700 cached and 200 cache-written tokens inside its
+    // 1000 input tokens. Anthropic's input_tokens leaves both out, and a
+    // client adds the three fields up to get the size of its context.
+    const forward: ForwardOpenAI = async () => new Response(
+      "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5.5\"}}\n\n"
+      + "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hi\"}\n\n"
+      + `data: ${JSON.stringify({
+        type: "response.completed",
+        response: {
+          id: "resp_1",
+          model: "gpt-5.5",
+          usage: {
+            input_tokens: 1000,
+            input_tokens_details: { cached_tokens: 700, cache_write_tokens: 200 },
+            output_tokens: 50,
+            output_tokens_details: { reasoning_tokens: 30 },
+            total_tokens: 1050,
+          },
+        },
+      })}\n\n`,
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    );
+    const directory = mkdtempSync(join(tmpdir(), "cc-router-cross-usage-"));
+    const usageRuntime = startUsageRuntime(directory, [{ id: "openai-victor", provider: "openai_subscription" }]);
+    try {
+      const { app, activity } = mountWithPool([makeRuntimeAccount("openai-victor")], forward, { usageRuntime });
+      const before = {
+        input: stats.totalInputTokens, cacheRead: stats.totalCacheReadTokens, output: stats.totalOutputTokens,
+      };
+
+      await withServer(app, async baseUrl => {
+        const res = await postMessages(baseUrl, { stream });
+        const clientUsage = stream
+          ? readAsAnthropicSdk(await res.text()).find(message => message.event === "message_delta")?.data
+          : await res.json();
+
+        expect(clientUsage).toMatchObject({
+          usage: {
+            input_tokens: 100,
+            cache_creation_input_tokens: 200,
+            cache_read_input_tokens: 700,
+            output_tokens: 50,
+          },
+        });
+      });
+
+      // The router's own numbers come from the upstream event, once. It has no
+      // rate for OpenAI cache writes and keeps them with the uncached input.
+      expect(activity).toHaveLength(1);
+      expect(activity[0]).toMatchObject({ inputTokens: 300, cacheReadTokens: 700, outputTokens: 50 });
+      expect(stats.totalInputTokens - before.input).toBe(300);
+      expect(stats.totalCacheReadTokens - before.cacheRead).toBe(700);
+      expect(stats.totalOutputTokens - before.output).toBe(50);
+      expect(usageRuntime.snapshot().observations).toHaveLength(1);
+      expect(usageRuntime.snapshot().observations[0]).toMatchObject({
+        complete: true, tokens: { input: 300, cacheRead: 700, cacheWrite: 0, output: 50 },
+      });
+    } finally {
+      usageRuntime.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   it("relays an upstream response.failed mid-stream as an Anthropic error event", async () => {
@@ -808,7 +876,7 @@ describe("mountMessagesCrossProviderRoute", () => {
         content: [{ type: "tool_use", id: "call_1", name: "read_file", input: { path: "README.md" } }],
         stop_reason: "tool_use",
         stop_sequence: null,
-        usage: { input_tokens: 8, output_tokens: 4 },
+        usage: { input_tokens: 8, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 4 },
       });
     });
   });

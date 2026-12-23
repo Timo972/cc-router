@@ -37,7 +37,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: 0, output_tokens: 0 },
+          usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
         },
       },
       {
@@ -62,7 +62,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "end_turn", stop_sequence: null },
-        usage: { output_tokens: 2 },
+        usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 2 },
       },
       {
         type: "message_stop",
@@ -89,7 +89,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "max_tokens", stop_sequence: null },
-        usage: { output_tokens: 7 },
+        usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 7 },
       },
       { type: "message_stop" },
     ]);
@@ -123,7 +123,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "end_turn", stop_sequence: null },
-        usage: { output_tokens: 0 },
+        usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
       },
       { type: "message_stop" },
     ]);
@@ -183,7 +183,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: 0, output_tokens: 0 },
+          usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
         },
       },
       {
@@ -200,7 +200,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "tool_use", stop_sequence: null },
-        usage: { output_tokens: 4 },
+        usage: { input_tokens: 10, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 4 },
       },
       { type: "message_stop" },
     ]);
@@ -271,7 +271,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
           content: [],
           stop_reason: null,
           stop_sequence: null,
-          usage: { input_tokens: 0, output_tokens: 0 },
+          usage: { input_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 0 },
         },
       },
       { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
@@ -284,7 +284,7 @@ describe("openAIStreamEventToAnthropicEvents", () => {
       {
         type: "message_delta",
         delta: { stop_reason: "refusal", stop_sequence: null },
-        usage: { output_tokens: 6 },
+        usage: { input_tokens: 5, cache_creation_input_tokens: 0, cache_read_input_tokens: 0, output_tokens: 6 },
       },
       { type: "message_stop" },
     ]);

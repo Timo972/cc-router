@@ -1,6 +1,7 @@
-import { anthropicStopReasonForResponse } from "./openai-response-to-anthropic.js";
+import { anthropicStopReasonForResponse, anthropicUsageForResponse } from "./openai-response-to-anthropic.js";
 import { OpenAIProtocolError, parseOpenAIFunctionArguments } from "./openai-function-call.js";
 import { terminalResponsePayload } from "./openai-responses-collect.js";
+import type { OpenAIResponseUsage } from "./openai-responses-types.js";
 
 interface OpenAIStreamEventItem {
   id?: string;
@@ -31,10 +32,7 @@ interface OpenAIStreamEvent {
     model?: string;
     incomplete_details?: { reason?: string };
     error?: OpenAIStreamError;
-    usage?: {
-      input_tokens?: number;
-      output_tokens?: number;
-    };
+    usage?: OpenAIResponseUsage;
   };
 }
 
@@ -130,7 +128,9 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
               content: [],
               stop_reason: null,
               stop_sequence: null,
-              usage: { input_tokens: 0, output_tokens: 0 },
+              // OpenAI reports usage only with the terminal event, so the
+              // real numbers follow in message_delta.
+              usage: anthropicUsageForResponse(undefined),
             },
           },
         ];
@@ -265,7 +265,6 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
         if ([...blocks.values()].some(block => block.kind === "tool_use")) {
           throw new OpenAIProtocolError("OpenAI function call ended before completion");
         }
-        const usage = event.response?.usage ?? {};
         const prefix = [...blocks.keys()].flatMap(closeBlock);
         const stopReason = sawToolUse
           ? "tool_use"
@@ -280,7 +279,8 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
             // Same helper the collected-response translator uses, so an
             // incomplete turn reports the same stop reason on both paths.
             delta: { stop_reason: stopReason, stop_sequence: null },
-            usage: { output_tokens: usage.output_tokens ?? 0 },
+            // Cumulative totals that replace those of message_start.
+            usage: anthropicUsageForResponse(event.response?.usage),
           },
           { type: "message_stop" },
         ];
