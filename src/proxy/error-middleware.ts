@@ -72,9 +72,10 @@ export function createJsonErrorMiddleware(
     log(classified.status, `${req.method} ${req.path}: ${classified.status >= 500 ? describe(error) : classified.message}`);
 
     if (res.headersSent) {
-      // Part of the answer is already on the wire; all that is left is to
-      // finish it so the client is not left waiting.
-      if (!res.writableEnded) res.end();
+      // Part of the answer is already on the wire. Ending it would make the
+      // truncated answer look complete, a broken connection does not. Leases,
+      // usage capture and spans settle on the `close` this emits.
+      if (!res.writableEnded) res.destroy();
       return;
     }
 

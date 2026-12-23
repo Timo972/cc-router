@@ -645,7 +645,8 @@ export function mountMessagesCrossProviderRoute(
 /**
  * Express 4 drops the promise an async handler returns, so a throw inside one
  * is an unhandled rejection that ends the whole daemon. Answer it as an
- * Anthropic `api_error` instead (or just end a response already under way).
+ * Anthropic `api_error` instead, or break the connection of a response already
+ * under way: ending it would make a truncated answer look complete.
  */
 function answerFailuresAsAnthropicErrors(
   handler: (req: Request, res: Response, next: NextFunction) => Promise<void>,
@@ -654,7 +655,7 @@ function answerFailuresAsAnthropicErrors(
     handler(req, res, next).catch((error: unknown) => {
       logError("proxy", 500, `${req.path} (OpenAI route) failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
       if (res.headersSent) {
-        if (!res.writableEnded) res.end();
+        if (!res.writableEnded) res.destroy();
         return;
       }
       res.status(500).json({

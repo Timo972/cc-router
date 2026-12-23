@@ -19,8 +19,11 @@ function appWithRoutes(log = vi.fn()) {
   });
   app.post("/v1/partial", (_req, res, next) => {
     res.status(200).setHeader("content-type", "text/event-stream");
-    res.write("event: message_start\ndata: {}\n\n");
-    next(new Error("failed mid-stream"));
+    res.write("event: message_start\ndata: {}\n\n", () => next(new Error("failed mid-stream")));
+  });
+  app.post("/v1/complete", (_req, res, next) => {
+    res.json({ ok: true });
+    next(new Error("failed after the answer"));
   });
   app.use(createJsonErrorMiddleware(log));
   return { app, log };
@@ -31,6 +34,17 @@ async function post(
   path: string,
   body: string,
 ): Promise<{ status: number; contentType: string | null; text: string }> {
+  return request(app, path, body, async res => (
+    { status: res.status, contentType: res.headers.get("content-type"), text: await res.text() }
+  ));
+}
+
+async function request<T>(
+  app: express.Express,
+  path: string,
+  body: string,
+  read: (res: Response) => Promise<T>,
+): Promise<T> {
   const server = createServer(app);
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   try {
@@ -41,7 +55,7 @@ async function post(
       headers: { "content-type": "application/json" },
       body,
     });
-    return { status: res.status, contentType: res.headers.get("content-type"), text: await res.text() };
+    return await read(res);
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close(err => err ? reject(err) : resolve());
@@ -127,11 +141,22 @@ describe("createJsonErrorMiddleware", () => {
     expect(res.contentType).toContain("application/json");
   });
 
-  it("only ends a response whose headers were already sent", async () => {
+  it("breaks the connection of a response under way, so the client cannot take it for complete", async () => {
     const { app } = appWithRoutes();
-    const res = await post(app, "/v1/partial", "{}");
+
+    await request(app, "/v1/partial", "{}", async res => {
+      expect(res.status).toBe(200);
+      const reader = res.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("event: message_start\ndata: {}\n\n");
+      await expect(reader.read()).rejects.toThrow();
+    });
+  });
+
+  it("leaves an answer that is already complete alone", async () => {
+    const { app } = appWithRoutes();
+    const res = await post(app, "/v1/complete", "{}");
 
     expect(res.status).toBe(200);
-    expect(res.text).toBe("event: message_start\ndata: {}\n\n");
+    expect(JSON.parse(res.text)).toEqual({ ok: true });
   });
 });

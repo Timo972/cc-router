@@ -1181,6 +1181,39 @@ describe("mountMessagesCrossProviderRoute crash safety (F1)", () => {
     });
   });
 
+  it("breaks a response under way on an unexpected failure and still records and releases the attempt", async () => {
+    let response: ServerResponse | undefined;
+    const app = express();
+    app.use((_req, res, next) => { response = res; next(); });
+    // The local 502 for a failed forward cannot be sent any more once part of
+    // a response is out, so the ingress itself rejects.
+    const forward: ForwardOpenAI = async () => {
+      await new Promise<void>(resolve => { response!.write("partial", () => resolve()); });
+      throw new Error("socket hang up");
+    };
+    const directory = mkdtempSync(join(tmpdir(), "cc-router-cross-usage-"));
+    const usageRuntime = startUsageRuntime(directory, [{ id: "openai-victor", provider: "openai_subscription" }]);
+    try {
+      const { activity, openAIPool } = mountWithPool([makeRuntimeAccount("openai-victor")], forward, { usageRuntime }, app);
+
+      await withServer(app, async baseUrl => {
+        const res = await postMessages(baseUrl, { stream: true });
+        const reader = res.body!.getReader();
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe("partial");
+        await expect(reader.read()).rejects.toThrow();
+
+        await vi.waitFor(() => expect(openAIPool.getInFlight("openai-victor")).toBe(0));
+      });
+
+      expect(activity).toEqual([expect.objectContaining({ accountId: "openai-victor", type: "error", statusCode: 502 })]);
+      // Settled as an incomplete attempt, not left open until the shutdown.
+      expect(usageRuntime.snapshot().observations).toEqual([expect.objectContaining({ complete: false, settled: true })]);
+    } finally {
+      usageRuntime.close();
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   it("turns an upstream response.failed on a 200 SSE stream into a 502, not an empty success", async () => {
     const forward: ForwardOpenAI = async () => new Response(
       "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\"}}\n\n"
