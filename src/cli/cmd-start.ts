@@ -5,6 +5,7 @@ import { PROXY_PORT, LITELLM_PORT, ACCOUNTS_PATH } from "../config/paths.js";
 import {
   accountsFileExists,
   readConfig,
+  readConfigStrict,
   writeConfig,
   generateProxySecret,
   type RunPreferences,
@@ -95,7 +96,7 @@ export function registerStart(program: Command): void {
       }
 
       // ── Step 2: Resolve run preferences ────────────────────────────────────
-      const cfg = readConfig();
+      const cfg = readConfigStrict();
 
       // --foreground flag overrides everything
       if (opts.foreground) {

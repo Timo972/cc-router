@@ -4,7 +4,7 @@ import chalk from "chalk";
 import { detectPlatform, isMacos } from "../utils/platform.js";
 import { writeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
 import { saveAccounts } from "../proxy/token-refresher.js";
-import { loadAccounts, accountsFileExists, readConfig, writeConfig, generateProxySecret, type ClientConfig } from "../config/manager.js";
+import { loadAccounts, accountsFileExists, readConfig, readConfigStrict, writeConfig, generateProxySecret, type ClientConfig } from "../config/manager.js";
 import { PROXY_PORT } from "../config/paths.js";
 import type { Account } from "../proxy/types.js";
 import { existsSync } from "fs";
@@ -283,14 +283,14 @@ async function runPostSetupFlow(accountCount: number): Promise<void> {
 
       if (pwChoice === "generate") {
         chosenSecret = generateProxySecret();
-        writeConfig({ ...readConfig(), proxySecret: chosenSecret });
+        writeConfig({ ...readConfigStrict(), proxySecret: chosenSecret });
       } else if (pwChoice === "manual") {
         const raw = await password({
           message: "Enter proxy password:",
           validate: (v) => v.trim().length >= 8 || "Minimum 8 characters",
         });
         chosenSecret = raw.trim();
-        writeConfig({ ...readConfig(), proxySecret: chosenSecret });
+        writeConfig({ ...readConfigStrict(), proxySecret: chosenSecret });
       }
 
       writeClaudeSettings(port, proxyHost);
@@ -375,7 +375,7 @@ async function runClientSetupFromWizard(): Promise<void> {
   // Save config
   const clientCfg: ClientConfig = { remoteUrl: url };
   if (secret) clientCfg.remoteSecret = secret;
-  writeConfig({ ...readConfig(), client: clientCfg });
+  writeConfig({ ...readConfigStrict(), client: clientCfg });
 
   // Configure Claude Code
   writeClaudeSettings(0, url, secret ?? "proxy-managed");
@@ -392,7 +392,7 @@ async function runClientSetupFromWizard(): Promise<void> {
     });
     if (wantsDesktop) {
       await setupDesktopFromWizard(url, secret);
-      const current = readConfig();
+      const current = readConfigStrict();
       if (current.client) {
         current.client = { ...current.client, desktopEnabled: true };
         writeConfig(current);

@@ -7,7 +7,7 @@ import { manualStopHint, stopDaemon } from "../daemon/launcher.js";
 import { isProxyRunning } from "../daemon/pid.js";
 import { resolveProxyPort } from "../daemon/proxy-port.js";
 import { isServiceInstalled, uninstallService } from "../daemon/service.js";
-import { readConfig, writeConfig } from "../config/manager.js";
+import { readConfigStrict, writeConfig } from "../config/manager.js";
 
 export function registerStop(program: Command): void {
   program
@@ -76,7 +76,7 @@ async function stopProxy(opts: { keepConfig?: boolean; full?: boolean }): Promis
       await uninstallService();
       console.log(chalk.gray("  To turn it on again: cc-router start --autostart"));
       // The next `start` must not install it again on its own
-      const cfg = readConfig();
+      const cfg = readConfigStrict();
       if (cfg.runPreferences?.mode === "service") {
         cfg.runPreferences.mode = "background";
         writeConfig(cfg);

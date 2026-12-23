@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { describeExpectedCliError, CliUsageError } from "../cli/cli-errors.js";
 import { SetupDiagnosticError } from "../telemetry/setup-diagnostics.js";
+import { ConfigFileError } from "../config/config-file-error.js";
 
 /**
  * Colour is stripped by chalk when the suite runs without a TTY, but a CI that
@@ -54,6 +55,20 @@ describe("describeExpectedCliError", () => {
 
     expect(text(described?.message)).toBe("Cancelled.");
     expect(described?.exitCode).toBe(130);
+  });
+
+  it("describes an accounts or config file that cannot be used as one expected line", () => {
+    const described = describeExpectedCliError(
+      new ConfigFileError("/home/me/.cc-router/accounts.json", "it is not valid JSON (line 3 column 5)", {
+        backupPath: "/home/me/.cc-router/accounts.json.bak",
+      }),
+    );
+
+    expect(text(described?.message)).toBe(
+      "✗ Cannot use /home/me/.cc-router/accounts.json: it is not valid JSON (line 3 column 5). Nothing was changed. "
+      + "Fix the file or restore the last good copy from /home/me/.cc-router/accounts.json.bak, then try again.",
+    );
+    expect(described?.exitCode).toBe(1);
   });
 
   it("leaves an unexpected setup failure to Node, stack and all", () => {

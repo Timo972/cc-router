@@ -35,6 +35,7 @@ cc-router accounts add [claude|openai|grok]    Import credentials that already e
 cc-router accounts reauth <id>  Sign an existing account in again under the same id, email prefilled
 cc-router accounts rename <id> <new-id>  Rename an account
 cc-router accounts remove <id>  Remove a Claude, OpenAI or Grok account
+cc-router accounts remove <id> --provider grok  Pick one when the id exists for more than one provider
 
 cc-router configure          (Re)write ~/.claude/settings.json
 cc-router configure codex    (Re)write ~/.codex/config.toml for Codex CLI
