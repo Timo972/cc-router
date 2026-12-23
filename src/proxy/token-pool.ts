@@ -384,13 +384,14 @@ export class TokenPool implements AccountPool<Account> {
    */
   private readonly globallyBlocked = new WeakSet<Account>();
   /**
-   * Accounts already announced through `onCapBypass` during their current
-   * stretch past a user cap. Without it every request in a capped pool wrote
-   * its own error row. Cleared when the account is seen under its cap again,
-   * so the next stretch is announced afresh. Weak for the same reason as
+   * Accounts already announced through `onCapBypass`, each with the context
+   * of the request that was announced. Without it every request in a capped
+   * pool wrote its own error row. Cleared when the account is seen under its
+   * cap again or the pool routes within caps again (`endCapBypasses`), so the
+   * next bypass is announced afresh. Weak for the same reason as
    * `globallyBlocked`.
    */
-  private readonly capBypassAnnounced = new WeakSet<Account>();
+  private readonly capBypassAnnounced = new WeakMap<Account, RouteContext | undefined>();
   private currentIndex = 0;
   private nextAmbiguousCooldownToken = 1;
 
@@ -432,13 +433,14 @@ export class TokenPool implements AccountPool<Account> {
     if (withinUserCaps.length > 0) {
       const account = this.selectEligible(withinUserCaps, activeSessions, context);
       this.advanceCursor(account);
+      this.endCapBypasses(account);
       return this.createLease(account, false);
     }
 
     if (hardEligible.length > 0) {
       const account = this.selectEligible(hardEligible, activeSessions, context);
       this.advanceCursor(account);
-      this.announceCapBypass(account);
+      this.announceCapBypass(account, context);
       return this.createLease(account, true);
     }
 
@@ -469,12 +471,15 @@ export class TokenPool implements AccountPool<Account> {
     if (!account) return null;
     this.refreshBlockingState(account);
     if (this.hardBlock(account, context)) return null;
-    if (!this.overUserCap(account)) return this.createLease(account, false);
+    if (!this.overUserCap(account)) {
+      this.endCapBypasses(account);
+      return this.createLease(account, false);
+    }
     this.sweepExpiredCooldowns();
     const anyWithinUserCaps = this.accounts.some(candidate =>
       this.hardBlock(candidate, context) === null && !this.overUserCap(candidate));
     if (anyWithinUserCaps) return null;
-    this.announceCapBypass(account);
+    this.announceCapBypass(account, context);
     return this.createLease(account, true);
   }
 
@@ -842,11 +847,26 @@ export class TokenPool implements AccountPool<Account> {
     if (!this.overUserCap(account)) this.capBypassAnnounced.delete(account);
   }
 
-  /** Report a cap bypass once per account and stretch past its cap. */
-  private announceCapBypass(account: Account): void {
+  /** Report a cap bypass once per account until `capBypassAnnounced` is cleared. */
+  private announceCapBypass(account: Account, context?: RouteContext): void {
     if (this.capBypassAnnounced.has(account)) return;
-    this.capBypassAnnounced.add(account);
+    this.capBypassAnnounced.set(account, context);
     this.onCapBypass?.(account);
+  }
+
+  /**
+   * The pool just routed a request to `withinCaps` without bypassing a cap, so
+   * the bypasses this account makes unnecessary are over. One that bypassed
+   * for a model `withinCaps` cannot serve is not: ending it as well would
+   * announce it again on every switch between the two models.
+   */
+  private endCapBypasses(withinCaps: Account): void {
+    for (const account of this.accounts) {
+      if (
+        this.capBypassAnnounced.has(account) &&
+        this.hardBlock(withinCaps, this.capBypassAnnounced.get(account)) === null
+      ) this.capBypassAnnounced.delete(account);
+    }
   }
 
   /**
@@ -1063,8 +1083,8 @@ export class TokenPool implements AccountPool<Account> {
 
   /** Optional listener fired when a request is routed to a capped account
    *  because every account in the pool was over its user-configured cap.
-   *  Fires once per account until it drops back under its cap, not on every
-   *  request routed past it. */
+   *  Fires once per account until it drops back under its cap or the pool
+   *  routes within caps again, not on every request routed past it. */
   public onCapBypass?: (account: Account) => void;
 
   /** Optional listener fired when a rate-limited account's cooldown expires

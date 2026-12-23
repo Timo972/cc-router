@@ -1314,6 +1314,59 @@ describe("TokenPool — user caps", () => {
     expect(bypassed).toEqual(["a", "a"]);
   });
 
+  it.each([
+    ["a new request", (pool: TokenPool) => pool.acquireBest(new Map())],
+    ["a sticky session", (pool: TokenPool) => pool.tryAcquire("b")!],
+  ])("announces a cap bypass again after the pool served %s within caps", (_label, serveWithinCaps) => {
+    // A cap of 0 never lets the account itself drop below its cap, so only
+    // the pool routing within caps again can end its stretch.
+    const a = makeAccount("a");
+    a.sessionLimitPercent = 0;
+    const b = makeAccount("b");
+    b.sessionLimitPercent = 80;
+    b.rateLimits = { ...DEFAULT_RATE_LIMITS, fiveHourUtil: 0.9 };
+    const pool = new TokenPool([a, b]);
+    const bypassed: string[] = [];
+    pool.onCapBypass = acct => { bypassed.push(acct.id); };
+
+    pool.tryAcquire("a")?.release();
+    pool.tryAcquire("a")?.release();
+    expect(bypassed).toEqual(["a"]);
+
+    b.rateLimits.fiveHourUtil = 0.5;
+    const within = serveWithinCaps(pool);
+    expect(within.account).toBe(b);
+    expect(within.fallback).toBe(false);
+    within.release();
+
+    b.rateLimits.fiveHourUtil = 0.9;
+    pool.tryAcquire("a")?.release();
+    pool.tryAcquire("a")?.release();
+    expect(bypassed).toEqual(["a", "a"]);
+  });
+
+  it("does not repeat a cap bypass while only other models are served within caps", () => {
+    const a = makeAccount("a");
+    a.sessionLimitPercent = 80;
+    a.rateLimits = { ...DEFAULT_RATE_LIMITS, fiveHourUtil: 0.9 };
+    const b = makeAccount("b");
+    const pool = new TokenPool([a, b]);
+    pool.setModelCooldownForAccount(b, "opus", 60 * 60_000);
+    const bypassed: string[] = [];
+    pool.onCapBypass = acct => { bypassed.push(acct.id); };
+
+    // Claude Code mixes background Haiku requests into an Opus session.
+    for (let i = 0; i < 5; i++) {
+      const opus = pool.acquireBest(new Map(), { modelFamily: "opus" });
+      expect(opus.account).toBe(a);
+      opus.release();
+      const haiku = pool.acquireBest(new Map(), { modelFamily: "haiku" });
+      expect(haiku.account).toBe(b);
+      haiku.release();
+    }
+    expect(bypassed).toEqual(["a"]);
+  });
+
   it("keeps a capped sticky account only while no account is within its caps", () => {
     const a = makeAccount("a");
     const b = makeAccount("b");

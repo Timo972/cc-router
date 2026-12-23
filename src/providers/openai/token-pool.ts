@@ -41,13 +41,15 @@ export interface OpenAICooldownView {
 export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
   private readonly inFlight = new Map<string, number>();
   private readonly cooldowns = new Map<OpenAIAccount, OpenAICooldowns>();
-  /** Accounts already announced through `onCapBypass` during their current
-   *  stretch past a user cap; cleared once the account is seen under it. */
-  private readonly capBypassAnnounced = new WeakSet<OpenAIAccount>();
+  /** Accounts already announced through `onCapBypass`, each with the context
+   *  of the request that was announced; cleared once the account is seen under
+   *  its cap or the pool routes within caps again (`endCapBypasses`). */
+  private readonly capBypassAnnounced = new WeakMap<OpenAIAccount, RouteContext | undefined>();
   private readonly now: () => number;
   private currentIndex = 0;
 
-  /** Fires once per account and stretch past its cap, not on every request. */
+  /** Fires once per account until it drops back under its cap or the pool
+   *  routes within caps again, not on every request. */
   public onCapBypass?: (account: OpenAIAccount) => void;
   public onCooldownExpired?: (account: OpenAIAccount) => void;
 
@@ -78,13 +80,14 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     if (withinUserCaps.length > 0) {
       const account = this.selectEligible(withinUserCaps, activeSessions, context);
       this.advanceCursor(account);
+      this.endCapBypasses(account);
       return this.createLease(account, false);
     }
 
     if (hardEligible.length > 0) {
       const account = this.selectEligible(hardEligible, activeSessions, context);
       this.advanceCursor(account);
-      this.announceCapBypass(account);
+      this.announceCapBypass(account, context);
       return this.createLease(account, true);
     }
 
@@ -114,21 +117,33 @@ export class OpenAITokenPool implements AccountPool<OpenAIAccount> {
     if (this.hardBlock(account, context)) return null;
     if (!this.overUserCap(account)) {
       this.capBypassAnnounced.delete(account);
+      this.endCapBypasses(account);
       return this.createLease(account, false);
     }
     this.sweepExpiredCooldowns();
     const anyWithinUserCaps = this.accounts.some(candidate =>
       this.hardBlock(candidate, context) === null && !this.overUserCap(candidate));
     if (anyWithinUserCaps) return null;
-    this.announceCapBypass(account);
+    this.announceCapBypass(account, context);
     return this.createLease(account, true);
   }
 
-  /** Report a cap bypass once per account and stretch past its cap. */
-  private announceCapBypass(account: OpenAIAccount): void {
+  /** Report a cap bypass once per account until `capBypassAnnounced` is cleared. */
+  private announceCapBypass(account: OpenAIAccount, context?: RouteContext): void {
     if (this.capBypassAnnounced.has(account)) return;
-    this.capBypassAnnounced.add(account);
+    this.capBypassAnnounced.set(account, context);
     this.onCapBypass?.(account);
+  }
+
+  /** End the bypasses `withinCaps` makes unnecessary, but not one for a model
+   *  it cannot serve, for the reason given at `TokenPool.endCapBypasses`. */
+  private endCapBypasses(withinCaps: OpenAIAccount): void {
+    for (const account of this.accounts) {
+      if (
+        this.capBypassAnnounced.has(account) &&
+        this.hardBlock(withinCaps, this.capBypassAnnounced.get(account)) === null
+      ) this.capBypassAnnounced.delete(account);
+    }
   }
 
   getInFlight(accountId: string): number {
