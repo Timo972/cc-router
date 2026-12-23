@@ -3,6 +3,7 @@ import React, { useState, useEffect, useCallback, useRef } from "react";
 import { Box, Text, useInput, useApp, useStdout, measureElement } from "ink";
 import type { DOMElement } from "ink";
 import type { LogEntry } from "../proxy/stats.js";
+import { describeRateLimitActivity } from "./activity-labels.js";
 import { createAccountsApi, RouterRefusedResetError } from "./accountsApi.js";
 import type { AccountsApi } from "./accountsApi.js";
 import { createModelsApi } from "./modelsApi.js";
@@ -2335,6 +2336,9 @@ function LogRow({ log, selected }: { log: LogEntry; selected: boolean }) {
     : cacheHitPct >= 70 ? "green"
     : cacheHitPct >= 30 ? "yellow"
     : "red";
+  // A 429 reads as "limit reached" instead of its raw routing code.
+  const limitText = describeRateLimitActivity(log);
+  const detailsText = limitText ?? log.details;
 
   return (
     <Box>
@@ -2360,8 +2364,8 @@ function LogRow({ log, selected }: { log: LogEntry; selected: boolean }) {
       {(inputTok > 0 || outputTok > 0) && (
         <Text backgroundColor={bg} color={fg("gray")}> {fmtTok(inputTok)}↑ {fmtTok(outputTok)}↓</Text>
       )}
-      {log.details && (
-        <Text backgroundColor={bg} color={fg("gray")}>  {log.details}</Text>
+      {detailsText && (
+        <Text backgroundColor={bg} color={fg(limitText ? "yellow" : "gray")}>  {detailsText}</Text>
       )}
     </Box>
   );
@@ -2384,6 +2388,9 @@ function DetailPanel({ log }: { log: LogEntry }) {
   const inputTok = (log.cacheReadTokens ?? 0) + (log.cacheCreationTokens ?? 0) + (log.inputTokens ?? 0);
   const outputTok = log.outputTokens ?? 0;
   const hitPct = inputTok > 0 ? Math.round(((log.cacheReadTokens ?? 0) / inputTok) * 100) : null;
+  // The plain-language limit text leads; the raw routing code stays behind
+  // it in parentheses for debugging.
+  const limitText = describeRateLimitActivity(log);
 
   return (
     <Box flexDirection="column" borderStyle="single" borderColor="gray" paddingX={1}>
@@ -2394,7 +2401,8 @@ function DetailPanel({ log }: { log: LogEntry }) {
         {statusLabel !== "" && <Text color={statusColor}>{`  ${statusLabel}`}</Text>}
         {log.durationMs !== undefined && <Text color="gray">{`  ${log.durationMs}ms`}</Text>}
         <Text color="gray">{`  ${sourceFullLabel(log.source)}`}</Text>
-        {log.details && <Text color="gray">{`  ${log.details}`}</Text>}
+        {limitText && <Text color="yellow">{`  ${limitText}`}</Text>}
+        {log.details && <Text color="gray">{limitText ? `  (${log.details})` : `  ${log.details}`}</Text>}
       </Box>
       {(inputTok > 0 || outputTok > 0) && (
         <Text color="gray">
