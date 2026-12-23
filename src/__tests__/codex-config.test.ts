@@ -2,11 +2,13 @@ import { join } from "path";
 import { describe, expect, it, vi } from "vitest";
 import { parse } from "smol-toml";
 import {
+  CODEX_TOKEN_ENV_KEY,
   codexBaseUrlFromRouterUrl,
   writeCodexRouterConfig,
   writeCodexRouterConfigFromClient,
   removeCodexRouterConfig,
   readCodexRouterConfig,
+  syncCodexTokenEnvKey,
 } from "../utils/codex-config.js";
 
 describe("writeCodexRouterConfig", () => {
@@ -88,6 +90,31 @@ describe("writeCodexRouterConfig", () => {
     });
 
     expect(writeFileSync.mock.calls[0][1]).toContain("model = \"openai/gpt-5-codex\"");
+  });
+
+  it("puts env_key into the cc-router provider table of a valid TOML file", () => {
+    const writeFileSync = vi.fn();
+
+    writeCodexRouterConfig({
+      homeDir: "/tmp/home",
+      baseUrl: "http://localhost:3456/v1",
+      tokenEnvKey: CODEX_TOKEN_ENV_KEY,
+      fs: {
+        existsSync: () => true,
+        readFileSync: () => "model = \"gpt-5\"\n\n[profiles.work]\nmodel = \"gpt-5-codex\"\n",
+        writeFileSync,
+        mkdirSync: vi.fn(),
+      },
+    });
+
+    const parsed = parse(String(writeFileSync.mock.calls[0][1])) as {
+      model_providers: Record<string, { env_key?: string; base_url?: string }>;
+    };
+    expect(CODEX_TOKEN_ENV_KEY).toBe("CC_ROUTER_TOKEN");
+    expect(parsed.model_providers["cc-router"]).toMatchObject({
+      base_url: "http://localhost:3456/v1",
+      env_key: "CC_ROUTER_TOKEN",
+    });
   });
 
   it("writes no env_key line when tokenEnvKey is omitted (local routing has no auth)", () => {
@@ -709,6 +736,119 @@ describe("removeCodexRouterConfig", () => {
         mkdirSync: vi.fn(),
       },
     })).toThrow("Malformed cc-router managed block");
+  });
+});
+
+describe("syncCodexTokenEnvKey", () => {
+  function codexFs(initial: string | undefined) {
+    const state = { text: initial, writes: 0 };
+    return {
+      state,
+      opts: {
+        homeDir: "/tmp/home",
+        fs: {
+          existsSync: () => state.text !== undefined,
+          readFileSync: () => state.text!,
+          writeFileSync: (_path: string, data: string) => { state.text = data; state.writes++; },
+          mkdirSync: vi.fn(),
+        },
+      },
+    };
+  }
+
+  // The user's own lines around and inside the block, in their own layout.
+  const block = (envKey: string) => [
+    "# my config",
+    "# cc-router:superseded model_provider = \"openai\"",
+    "since = 2026-01-02T03:04:05Z",
+    "",
+    "",
+    "# cc-router:start",
+    "model = \"openai/gpt-5-codex\"",
+    "model_provider = \"cc-router\"",
+    "",
+    "[model_providers.cc-router]",
+    ...(envKey ? [envKey] : []),
+    "name = \"My router\"",
+    "base_url = \"http://localhost:4567/v1\"",
+    "wire_api = \"responses\"",
+    "request_max_retries = 9 # mine",
+    "",
+    "[model_providers.cc-router.query_params]",
+    "team = \"a\"",
+    "# cc-router:end",
+    "[profiles.work]",
+    "model = \"gpt-5-codex\"",
+    "   ",
+  ].join("\n");
+  const OPEN = block("");
+  const PROTECTED = block("env_key = \"CC_ROUTER_TOKEN\"");
+
+  it.each([["LF", (text: string) => text], ["CRLF", (text: string) => text.replace(/\n/g, "\r\n")]])(
+    "adds and removes only the env_key line (%s)", (_name, eol) => {
+      const { state, opts } = codexFs(eol(OPEN));
+      expect(syncCodexTokenEnvKey(true, opts)).toMatchObject({ changed: true, envKey: "CC_ROUTER_TOKEN" });
+      expect(state.text).toBe(eol(PROTECTED));
+      const parsed = parse(state.text!) as { model_providers: Record<string, { env_key?: string }> };
+      expect(parsed.model_providers["cc-router"]!.env_key).toBe("CC_ROUTER_TOKEN");
+
+      expect(syncCodexTokenEnvKey(false, opts)).toMatchObject({ changed: true, envKey: undefined });
+      expect(state.text).toBe(eol(OPEN));
+    },
+  );
+
+  it("removes the env_key a normal write put at the end of the block", () => {
+    const { state, opts } = codexFs("[profiles.work]\nmodel = \"x\"\n");
+    writeCodexRouterConfig({ ...opts, baseUrl: "http://localhost:3456/v1" });
+    const open = state.text;
+    writeCodexRouterConfig({ ...opts, baseUrl: "http://localhost:3456/v1", tokenEnvKey: CODEX_TOKEN_ENV_KEY });
+    expect(state.text).not.toBe(open);
+    syncCodexTokenEnvKey(false, opts);
+    expect(state.text).toBe(open);
+  });
+
+  it("writes nothing when the block already matches", () => {
+    const withKey = codexFs(PROTECTED);
+    expect(syncCodexTokenEnvKey(true, withKey.opts)).toMatchObject({ changed: false, envKey: "CC_ROUTER_TOKEN" });
+    const without = codexFs(OPEN);
+    expect(syncCodexTokenEnvKey(false, without.opts)).toMatchObject({ changed: false, envKey: undefined });
+    expect(withKey.state.writes + without.state.writes).toBe(0);
+  });
+
+  it("keeps a variable name the user chose", () => {
+    const own = codexFs(block("env_key = \"MY_TOKEN\""));
+    expect(syncCodexTokenEnvKey(true, own.opts)).toMatchObject({ changed: false, envKey: "MY_TOKEN" });
+    expect(syncCodexTokenEnvKey(false, own.opts)).toMatchObject({ changed: false, envKey: "MY_TOKEN" });
+    expect(own.state.writes).toBe(0);
+  });
+
+  it("adds no env_key next to the user's own auth command, which Codex rejects", () => {
+    const own = codexFs(OPEN.replace(
+      "[model_providers.cc-router.query_params]",
+      "[model_providers.cc-router.auth]\ncommand = \"get-token\"\n\n[model_providers.cc-router.query_params]",
+    ));
+    expect(syncCodexTokenEnvKey(true, own.opts)).toMatchObject({ changed: false, envKey: undefined });
+    expect(own.state.writes).toBe(0);
+  });
+
+  it("does nothing without a config file or without a managed block", () => {
+    expect(syncCodexTokenEnvKey(true, codexFs(undefined).opts).changed).toBe(false);
+    const own = codexFs("[model_providers.cc-router]\nbase_url = \"http://localhost:3456/v1\"\n");
+    expect(syncCodexTokenEnvKey(true, own.opts).changed).toBe(false);
+    expect(own.state.writes).toBe(0);
+  });
+
+  it("refuses to write when more than the provider's env_key would change", () => {
+    // The first matching line belongs to another table of the block.
+    const other = codexFs(PROTECTED.replace(
+      "[model_providers.cc-router]",
+      "[mcp_servers.x]\nurl = \"https://x.example\"\nenv_key = \"CC_ROUTER_TOKEN\"\n\n[model_providers.cc-router]",
+    ));
+    expect(() => syncCodexTokenEnvKey(false, other.opts)).toThrow("Your config was NOT modified");
+    expect(other.state.writes).toBe(0);
+    const broken = codexFs(OPEN.replace("[profiles.work]", "[profiles.work"));
+    expect(() => syncCodexTokenEnvKey(true, broken.opts)).toThrow("Your config was NOT modified");
+    expect(broken.state.writes).toBe(0);
   });
 });
 

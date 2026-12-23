@@ -64,12 +64,20 @@ wire_api = "responses"
 env_key = "CC_ROUTER_TOKEN"
 ```
 
-Then run Codex with the proxy secret in `CC_ROUTER_TOKEN` if your router is
-password-protected:
+The `env_key` line is only there when your router is password-protected. Codex
+then reads the proxy secret from `CC_ROUTER_TOKEN` and refuses to start while
+that variable is not set:
 
 ```bash
 CC_ROUTER_TOKEN=cc-rtr-your-secret codex -m openai/gpt-5.5
 ```
+
+Setting or removing the password (`cc-router configure --set-password`,
+`--generate-password`, `--remove-password`, or a new `cc-router client connect`
+on a client machine) adds or removes that line in an existing block and leaves
+the rest of the file alone. If the router already had a password and the block
+has no `env_key`, run `cc-router configure codex` again with the options you
+used before.
 
 ## Model routing
 

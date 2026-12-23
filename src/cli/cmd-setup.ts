@@ -3,6 +3,7 @@ import { select, input, confirm, password } from "@inquirer/prompts";
 import chalk from "chalk";
 import { detectPlatform, isMacos } from "../utils/platform.js";
 import { writeClaudeSettings, readClaudeProxySettings } from "../utils/claude-config.js";
+import { syncCodexAfterSecretChange } from "../utils/cli-routing.js";
 import { saveAccounts } from "../proxy/token-refresher.js";
 import { loadAccounts, accountsFileExists, readConfig, readConfigStrict, writeConfig, generateProxySecret, type ClientConfig } from "../config/manager.js";
 import { PROXY_PORT } from "../config/paths.js";
@@ -290,6 +291,7 @@ async function runPostSetupFlow(accountCount: number): Promise<void> {
         console.log("      " + chalk.bold(chosenSecret));
         console.log(chalk.gray("  Claude Code has been configured to use it automatically."));
         console.log(chalk.gray("  Other machines: cc-router configure --set-password <value>"));
+        syncCodexAfterSecretChange("local");
       } else {
         console.log(chalk.green(`\n  ✓ ~/.claude/settings.json updated`));
         console.log(chalk.gray(`      ANTHROPIC_BASE_URL  = ${proxyHost}`));
@@ -298,8 +300,8 @@ async function runPostSetupFlow(accountCount: number): Promise<void> {
 
       console.log(chalk.cyan(`\n  On the remote machine, start cc-router with:`));
       console.log(chalk.white(`    HOST=0.0.0.0 cc-router start`));
-      console.log(chalk.cyan(`  Or as a service:`));
-      console.log(chalk.white(`    cc-router service install\n`));
+      console.log(chalk.cyan(`  Or to start it on boot (pick background, auto-start and server mode):`));
+      console.log(chalk.white(`    cc-router start --reconfigure\n`));
       // Nothing more to do on this machine
       printDone(accountCount);
       return;
@@ -371,6 +373,7 @@ async function runClientSetupFromWizard(): Promise<void> {
   writeClaudeSettings(0, url, secret ?? "proxy-managed");
   console.log(chalk.green("✓ Claude Code configured"));
   console.log(chalk.gray(`  ANTHROPIC_BASE_URL → ${url}\n`));
+  syncCodexAfterSecretChange("remote");
 
   // ── Claude Desktop (Cowork / Agent mode) ─────────────────────────────────
   const desktopInstalled = isMacos() && existsSync("/Applications/Claude.app");

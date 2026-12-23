@@ -8,6 +8,20 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Codex now sends the proxy secret to a password-protected local router:
+  `configure codex`, `cli codex start` and the dashboard write
+  `env_key = "CC_ROUTER_TOKEN"` into `~/.codex/config.toml` and say to set that
+  variable. **If your router already has a password, run
+  `cc-router configure codex` again**, with the options you used before, to get
+  the line. Setting, generating or removing the password later, or reconnecting
+  a client, updates it in place.
+- On Windows, signing in finds a Claude Code CLI installed with npm or pnpm,
+  both the current `claude.exe` packages and the older `cli.js` ones. An
+  install whose install script was skipped is reported as installed but not
+  starting, instead of as missing.
+
 ---
 
 ## [0.13.1] — 2026-11-06

@@ -11,6 +11,7 @@ import {
   type RunPreferences,
 } from "../config/manager.js";
 import { writeClaudeSettings } from "../utils/claude-config.js";
+import { syncCodexAfterSecretChange } from "../utils/cli-routing.js";
 import { checkForUpdate, performUpdate, PKG_NAME } from "../utils/self-update.js";
 import { launchDaemon, waitForHealth } from "../daemon/launcher.js";
 import { isProxyRunning, managesPidFile } from "../daemon/pid.js";
@@ -195,7 +196,7 @@ async function askRunPreferences(): Promise<RunPreferences> {
   return prefs;
 }
 
-async function maybeSetupPassword(cfg: ReturnType<typeof readConfig>): Promise<void> {
+export async function maybeSetupPassword(cfg: ReturnType<typeof readConfig>): Promise<void> {
   console.log(chalk.yellow(
     "\n  Server mode binds the proxy to the network. A password is REQUIRED —" +
     "\n  without it, anyone who can reach the port could use your accounts.\n",
@@ -217,6 +218,7 @@ async function maybeSetupPassword(cfg: ReturnType<typeof readConfig>): Promise<v
     cfg.proxySecret = raw.trim();
     writeConfig(cfg);
     console.log(chalk.green("  ✓ Password saved.\n"));
+    syncCodexAfterSecretChange("local");
     return;
   }
 
@@ -226,6 +228,7 @@ async function maybeSetupPassword(cfg: ReturnType<typeof readConfig>): Promise<v
   console.log(chalk.yellow("\n  *** Save this password — you cannot recover it later ***"));
   console.log("      " + chalk.bold(secret));
   console.log(chalk.gray("  Clients will need this to connect.\n"));
+  syncCodexAfterSecretChange("local");
 }
 
 async function ensureClaudeCodeConfigured(

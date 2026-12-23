@@ -9,7 +9,7 @@ const routing = vi.hoisted(() => ({
     routing.claude = { ...routing.claude, enabled };
     return { changed: true, enabled };
   }),
-  setCodex: vi.fn((enabled: boolean) => {
+  setCodex: vi.fn((enabled: boolean): { changed: boolean; enabled: boolean; tokenEnvKey?: string } => {
     routing.codex = { ...routing.codex, enabled };
     return { changed: true, enabled };
   }),
@@ -103,6 +103,22 @@ describe("dashboard CLI toggles", () => {
       await dash.waitUntil(() => {
         expect(routing.setCodex).toHaveBeenCalledWith(true);
         expect(dash.lastFrame()).toContain("Codex CLI → proxy");
+      });
+      expect(dash.lastFrame()).not.toContain("CC_ROUTER_TOKEN");
+    } finally {
+      await dash.cleanup();
+    }
+  });
+
+  it("names the variable Codex needs when the router has a password", async () => {
+    routing.setCodex.mockReturnValueOnce({ changed: true, enabled: true, tokenEnvKey: "CC_ROUTER_TOKEN" });
+    const dash = renderDashboard(health(), {}, { rows: 40, columns: 80 });
+    try {
+      await dash.waitUntil(() => expect(dash.lastFrame()).toContain("max-account-1"));
+      await dash.press("x");
+      await dash.waitUntil(() => {
+        // On one line: the layout does not reserve rows for a wrapped banner.
+        expect(dash.lastFrame()).toContain("Codex CLI → proxy  (set CC_ROUTER_TOKEN to the proxy secret, restart Codex)");
       });
     } finally {
       await dash.cleanup();

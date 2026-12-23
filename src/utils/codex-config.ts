@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "fs";
 import { join } from "path";
 import os from "os";
+import { isDeepStrictEqual } from "node:util";
 import { parse as parseToml } from "smol-toml";
 import type { ProxyConfig } from "../config/manager.js";
 import { CODEX_CONFIG_PATH } from "../config/paths.js";
@@ -15,6 +16,12 @@ const END = "# cc-router:end";
  * RouterConfig` strips this exact prefix to hand the line back unchanged.
  */
 const SUPERSEDED_PREFIX = "# cc-router:superseded ";
+
+/** The variable Codex reads the cc-router proxy secret from (`env_key`). */
+export const CODEX_TOKEN_ENV_KEY = "CC_ROUTER_TOKEN";
+
+const PROVIDER_HEADER = /^[ \t]*\[[ \t]*model_providers[ \t]*\.[ \t]*(?:cc-router|"cc-router"|'cc-router')[ \t]*\][^\r\n]*(\r?\n)/m;
+const MANAGED_ENV_KEY_LINE = new RegExp(`^[ \\t]*env_key[ \\t]*=[ \\t]*"${CODEX_TOKEN_ENV_KEY}"[^\\n]*\\n`, "m");
 
 interface CodexConfigFs {
   existsSync: (path: string) => boolean;
@@ -353,6 +360,21 @@ function assertParsesAsToml(next: string): void {
   }
 }
 
+function parseCodexConfig(text: string): { root: unknown; provider: Record<string, unknown> } {
+  let root: { model_providers?: { "cc-router"?: Record<string, unknown> } };
+  try {
+    root = parseToml(text) as typeof root;
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    throw new Error(`~/.codex/config.toml is not valid TOML (${detail}). Your config was NOT modified.`);
+  }
+  const provider = root.model_providers?.["cc-router"];
+  if (typeof provider !== "object") {
+    throw new Error("~/.codex/config.toml has no [model_providers.cc-router] table. Your config was NOT modified.");
+  }
+  return { root, provider };
+}
+
 export interface RemoveCodexRouterConfigOptions {
   homeDir?: string;
   fs?: CodexConfigFs;
@@ -420,6 +442,54 @@ export function removeCodexRouterConfig(
   return { path: configPath, removed };
 }
 
+export interface SyncCodexTokenEnvKeyResult {
+  path: string;
+  changed: boolean;
+  /** The variable Codex reads the secret from afterwards, if any. */
+  envKey?: string;
+}
+
+/**
+ * Adds or removes the `env_key` line of an existing managed block. Only that
+ * line changes: port, model and whatever the user added stay as they are,
+ * which rewriting the block would lose. An `env_key` naming another variable
+ * is the user's and is kept, and none is added next to their own `auth`
+ * table, because Codex rejects a config that has both.
+ */
+export function syncCodexTokenEnvKey(
+  required: boolean,
+  opts: RemoveCodexRouterConfigOptions = {},
+): SyncCodexTokenEnvKeyResult {
+  const { fs, configPath } = resolveCodexFs(opts);
+  if (!fs.existsSync(configPath)) return { path: configPath, changed: false };
+  const existing = fs.readFileSync(configPath, "utf-8");
+  const bounds = managedBlockBounds(existing);
+  if (!bounds) return { path: configPath, changed: false };
+
+  const { root: expected, provider } = parseCodexConfig(existing);
+  const envKey = typeof provider.env_key === "string" ? provider.env_key : undefined;
+  const matches = required
+    ? envKey !== undefined || provider.auth !== undefined
+    : envKey !== CODEX_TOKEN_ENV_KEY;
+  if (matches) return { path: configPath, changed: false, envKey };
+
+  const block = existing.slice(bounds.start, bounds.end);
+  const nextBlock = required
+    ? block.replace(PROVIDER_HEADER, (header, eol: string) => `${header}env_key = "${CODEX_TOKEN_ENV_KEY}"${eol}`)
+    : block.replace(MANAGED_ENV_KEY_LINE, "");
+  const next = existing.slice(0, bounds.start) + nextBlock + existing.slice(bounds.end);
+
+  // The edit works on text, so check with the parser that the provider's
+  // env_key is the only thing that changed.
+  if (required) provider.env_key = CODEX_TOKEN_ENV_KEY;
+  else delete provider.env_key;
+  if (!isDeepStrictEqual(parseCodexConfig(next).root, expected)) {
+    throw new Error("cc-router could not update env_key in ~/.codex/config.toml. Your config was NOT modified.");
+  }
+  fs.writeFileSync(configPath, next, "utf-8");
+  return { path: configPath, changed: true, envKey: required ? CODEX_TOKEN_ENV_KEY : undefined };
+}
+
 /** Read whether Codex CLI is currently pointed at CC-Router. */
 export function readCodexRouterConfig(
   opts: RemoveCodexRouterConfigOptions = {},
@@ -458,7 +528,7 @@ export function writeCodexRouterConfigFromClient(
   const result = writeCodexRouterConfig({
     ...opts,
     baseUrl: codexBaseUrlFromRouterUrl(cfg.client.remoteUrl),
-    tokenEnvKey: hasSecret ? "CC_ROUTER_TOKEN" : undefined,
+    tokenEnvKey: hasSecret ? CODEX_TOKEN_ENV_KEY : undefined,
   });
 
   return {
