@@ -143,6 +143,18 @@ On Windows the entry can also be switched off under Task Manager > Startup apps
 
 ---
 
+## `cc-router stop` takes long
+
+The proxy is waiting for a token refresh, usually because the network or the
+provider is slow. It ends by itself after at most 135 s. Do not kill it: the
+provider may have replaced the refresh token already, and the new one would be
+lost. `cc-router logs` shows "Waiting for a token refresh to finish".
+
+Only if the proxy does not react within that time does `cc-router stop` kill it.
+It then says so, and an account that was refreshing may need a new sign-in.
+
+---
+
 ## `cc-router setup` doesn't find tokens on macOS
 
 Claude Code must be logged in before running setup:

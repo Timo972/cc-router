@@ -113,6 +113,27 @@ cc-router start
 | Native auto-start | `cc-router start --autostart`, or choose it during `start` | launchd (macOS) / systemd (Linux) on boot, a registry Run entry (Windows) at login |
 | Server mode | choose it during `start` | Binds a non-loopback interface; a proxy secret is required |
 
+With auto-start, `--port`, `--accounts` and `--litellm <url>` are remembered
+too: a later plain `cc-router start` uses them again and says so, and
+`cc-router start --reconfigure` forgets them. A proxy already running in the
+background is replaced, so that launchd or systemd supervises the new one. If
+another proxy is in the way (in a terminal, in a container, under PM2),
+`start` says so and exits 1.
+
+#### Stopping
+
+`cc-router stop` asks the proxy to shut down and waits for it. That is usually
+instant. If a token refresh is running, the proxy waits for the answer first
+(up to 135 s in total), because the old refresh token is already invalid by then:
+killing the proxy at that moment logs the account out. The systemd unit, the
+LaunchAgent and `docker-compose.yml` allow for this. If you run cc-router under
+a supervisor of your own, give it the same time:
+
+```bash
+docker stop -t 140 <container>          # default: 10 s
+pm2 start ... --kill-timeout 140000       # default: 1.6 s
+```
+
 ### With LiteLLM (optional — requires Docker)
 
 ```text

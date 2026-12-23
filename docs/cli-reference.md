@@ -6,11 +6,13 @@ cc-router setup --add        Add another account to an existing configuration
 
 cc-router start              Start proxy (asks preferences on first run, then remembers)
 cc-router start --foreground Run in the foreground (stays in terminal)
-cc-router start --autostart  Start now and after every reboot (remembered)
+cc-router start --autostart  Start now and after every reboot (remembered, with --port,
+                             --accounts and --litellm)
 cc-router start --reconfigure  Re-ask run preferences (background/service/server mode)
 cc-router start --litellm    Start with LiteLLM in Docker (advanced mode)
 
-cc-router stop               Stop proxy (offers to remove auto-start / config)
+cc-router stop               Stop proxy (offers to remove auto-start / config). Can wait up to
+                             135 s while a token refresh finishes
 cc-router stop --keep-config Stop proxy only (keep settings.json)
 cc-router stop --full        Stop + remove auto-start + revert Claude Code (no prompts)
 cc-router revert             Same as stop --full

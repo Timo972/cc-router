@@ -8,6 +8,40 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- `cc-router start --autostart` turns auto-start on without the interactive
+  questions. In service mode `--port`, `--accounts` and `--litellm` are now part
+  of the service and remembered, so a later plain `cc-router start` no longer
+  moves it back to the defaults. `cc-router start --reconfigure` forgets them.
+
+### Changed
+
+- `cc-router stop` waits until a running token refresh is finished, up to 135 s
+  in total, instead of killing the proxy after 10 s. Without a running refresh
+  it is as fast as before. The systemd unit, the LaunchAgent and
+  `docker-compose.yml` allow the same time. Existing services get the new
+  limits with the next `cc-router start`.
+- Only one proxy can run per accounts file on a machine. A second one says which
+  proxy is in the way and exits.
+- `cc-router start` exits 1 when the proxy did not come up.
+- The systemd service keeps trying to start (every 10 s) instead of giving up
+  after five attempts.
+
+### Fixed
+
+- A token refresh that was running when the proxy stopped could log the account
+  out: the provider had already replaced the refresh token, and the new one was
+  never saved.
+- `cc-router stop` also stops a proxy that hangs or listens only on a specific
+  `HOST`, and it never signals a process that is not proven to be cc-router.
+- Only `cc-router stop` can shut the proxy down over HTTP. It proves itself with a
+  token that is created for every run.
+- `start --autostart` with a proxy already running in the background reported
+  success although nothing supervised that proxy.
+- launchd and systemd no longer restart the proxy right after `cc-router stop`
+  when saving failed.
+
 ---
 
 ## [0.13.1] — 2026-11-06

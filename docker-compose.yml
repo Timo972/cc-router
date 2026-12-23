@@ -43,6 +43,10 @@ services:
       litellm:
         condition: service_healthy
     restart: unless-stopped
+    # Docker sends SIGKILL 10 s after SIGTERM by default. A shutdown that waits
+    # for a token refresh takes up to 135 s, and killing it logs that account
+    # out. Without a running refresh the container stops at once.
+    stop_grace_period: 140s
     # Least privilege: no capabilities, no privilege escalation.
     cap_drop:
       - ALL
