@@ -701,6 +701,11 @@ describe("applyUpstreamFailureRouting", () => {
 
     expect(pool.isEligible("account-a", OPUS_CONTEXT)).toBe(false);
     expect(pool.isEligible("account-b", OPUS_CONTEXT)).toBe(false);
+    // Answered locally as a 429 with a short Retry-After, which Claude Code
+    // waits out. See ALL_LIMITED_MESSAGE for why it is not a 529.
+    expect(() => pool.acquireBest(new Map(), OPUS_CONTEXT)).toThrow(
+      expect.objectContaining({ reason: "rate_limited", retryAtMs: now + 30_000 }),
+    );
     const sonnet = pool.acquireBest(new Map(), SONNET_CONTEXT);
     expect(sonnet.fallback).toBe(false);
     sonnet.release();

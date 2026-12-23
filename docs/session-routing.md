@@ -95,12 +95,12 @@ mid-stream failures reach the client untouched.
 
 When every account is hard-blocked before forwarding begins, cc-router makes no
 Anthropic Messages request. It returns an Anthropic-shaped local **429** when
-any block is rate-limit or quota related. The 429 includes `Retry-After`, rounded
-up from the earliest trustworthy unblock time, only when that time is known. It
-returns a local **503** only when the accounts are entirely unavailable for
-non-rate-limit reasons, such as all being disabled or unhealthy. A local error
-is distinguishable from an upstream response in recent activity as
-`no-eligible:rate-limited` or `no-eligible:unavailable`.
+any block is a rate limit, a spent quota or a `529` overload hold. The 429
+includes `Retry-After`, rounded up from the earliest trustworthy unblock time,
+only when that time is known. It returns a local **503** only when the accounts
+are entirely unavailable for non-rate-limit reasons, such as all being disabled
+or unhealthy. A local error is distinguishable from an upstream response in
+recent activity as `no-eligible:rate-limited` or `no-eligible:unavailable`.
 
 ---
 
