@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
   accountDrift,
@@ -7,6 +10,7 @@ import {
   mergeAccountInventory,
   removeAccountRuntimeAware,
   renameAccountRuntimeAware,
+  resolveRemovalProvider,
   tryAddAccountToRunningProxy,
   tryRemoveAccountFromRunningProxy,
   tryRenameAccountOnRunningProxy,
@@ -92,9 +96,9 @@ describe("runtime-aware account removal", () => {
     const tryRemoveLive = vi.fn(async () => true);
     const removeStored = vi.fn();
 
-    await expect(removeAccountRuntimeAware("max-1", { tryRemoveLive, removeStored }))
+    await expect(removeAccountRuntimeAware("max-1", "anthropic_subscription", { tryRemoveLive, removeStored }))
       .resolves.toEqual({ mode: "live" });
-    expect(tryRemoveLive).toHaveBeenCalledWith("max-1");
+    expect(tryRemoveLive).toHaveBeenCalledWith("max-1", "anthropic_subscription");
     expect(removeStored).not.toHaveBeenCalled();
   });
 
@@ -109,17 +113,43 @@ describe("runtime-aware account removal", () => {
     };
     const removeStored = vi.fn(() => record);
 
-    await expect(removeAccountRuntimeAware("max-1", {
+    await expect(removeAccountRuntimeAware("max-1", "anthropic_subscription", {
       tryRemoveLive: async () => false,
       removeStored,
     })).resolves.toEqual({ mode: "stored", removed: record });
-    expect(removeStored).toHaveBeenCalledWith("max-1");
+    expect(removeStored).toHaveBeenCalledWith("max-1", "anthropic_subscription");
+  });
+
+  it("offline, removes only the account's own provider record from accounts.json", async () => {
+    // A Claude and an xAI account can share an id. Removing one must leave
+    // the other: the fallback used to delete every record with the id.
+    const record = (provider: AccountRecord["provider"]): AccountRecord => ({
+      id: "shared", provider, accessToken: `${provider}-access`, refreshToken: `${provider}-refresh`,
+      expiresAt: 1999999999000, scopes: [],
+    });
+    const dir = mkdtempSync(join(tmpdir(), "ccr-remove-offline-"));
+    const file = join(dir, "accounts.json");
+    writeFileSync(file, JSON.stringify([record("anthropic_subscription"), record("xai_subscription")]));
+    const saved = process.env.ACCOUNTS_PATH;
+    process.env.ACCOUNTS_PATH = file;
+    try {
+      vi.resetModules();
+      const cli = await import("../cli/cmd-accounts.js");
+      // Only the live call is replaced: removal falls back to the real file.
+      const result = await cli.removeAccountRuntimeAware("shared", "xai_subscription", { tryRemoveLive: async () => false });
+      expect(result).toMatchObject({ mode: "stored", removed: { id: "shared", provider: "xai_subscription" } });
+      expect(JSON.parse(readFileSync(file, "utf-8"))).toEqual([record("anthropic_subscription")]);
+    } finally {
+      if (saved === undefined) delete process.env.ACCOUNTS_PATH; else process.env.ACCOUNTS_PATH = saved;
+      vi.resetModules();
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   it("does not edit stored configuration when the running proxy rejects deletion", async () => {
     const removeStored = vi.fn();
 
-    await expect(removeAccountRuntimeAware("only-account", {
+    await expect(removeAccountRuntimeAware("only-account", "anthropic_subscription", {
       tryRemoveLive: async () => { throw new Error("HTTP 409: last account"); },
       removeStored,
     })).rejects.toThrow("HTTP 409: last account");
@@ -143,6 +173,51 @@ describe("runtime-aware account removal", () => {
         signal: expect.any(AbortSignal),
       }),
     );
+  });
+
+  it("names the provider in the live DELETE so the proxy removes only that account", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }));
+
+    await tryRemoveAccountFromRunningProxy("shared", {
+      baseUrl: "http://router.local",
+      authToken: "secret",
+      fetch,
+      provider: "xai_subscription",
+    });
+
+    expect(fetch).toHaveBeenCalledWith(
+      "http://router.local/cc-router/accounts/shared?provider=xai_subscription",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+});
+
+describe("resolveRemovalProvider", () => {
+  const stored = {
+    anthropic: [{ id: "max-1" }, { id: "shared" }],
+    openai: [{ id: "gpt-1" }],
+    xai: [{ id: "shared" }, { id: "grok" }],
+  };
+
+  it("takes the one provider that holds the id, on disk or in the running proxy", () => {
+    expect(resolveRemovalProvider("max-1", null, stored)).toEqual({ provider: "anthropic_subscription" });
+    expect(resolveRemovalProvider("gpt-1", null, stored)).toEqual({ provider: "openai_subscription" });
+    expect(resolveRemovalProvider("grok", null, stored)).toEqual({ provider: "xai_subscription" });
+    const empty = { anthropic: [], openai: [], xai: [] };
+    expect(resolveRemovalProvider("live-only", [{ id: "live-only", provider: "openai_subscription" }], empty))
+      .toEqual({ provider: "openai_subscription" });
+  });
+
+  it("requires --provider when the id exists under more than one provider", () => {
+    const result = resolveRemovalProvider("shared", null, stored);
+    expect(result).toEqual({ error: expect.stringMatching(/claude and grok.*--provider/) });
+    expect(resolveRemovalProvider("shared", null, stored, "grok")).toEqual({ provider: "xai_subscription" });
+    expect(resolveRemovalProvider("shared", null, stored, "claude")).toEqual({ provider: "anthropic_subscription" });
+  });
+
+  it("refuses a --provider that does not hold the id", () => {
+    expect(resolveRemovalProvider("max-1", null, stored, "openai")).toEqual({ error: expect.stringContaining("openai") });
+    expect(resolveRemovalProvider("nobody", null, stored)).toEqual({ error: expect.stringContaining("not found") });
   });
 });
 
