@@ -10,6 +10,7 @@ import { startServer } from "../../proxy/server.js";
 const backend = http.createServer((req, res) => {
   let body = ""; req.on("data", chunk => { body += chunk; });
   req.on("end", () => {
+    if (req.url === "/v1/messages/count_tokens" && body.includes('"overloaded"')) { res.statusCode = 529; res.setHeader("content-type", "application/json"); res.end('{"type":"error","error":{"type":"overloaded_error"}}'); return; }
     if (req.url === "/v1/messages/count_tokens") { res.setHeader("content-type", "application/json"); res.end('{"input_tokens":123}'); return; }
     if (req.url !== "/v1/messages") { res.statusCode = 404; res.end(); return; }
     res.setHeader("content-type", "text/event-stream");

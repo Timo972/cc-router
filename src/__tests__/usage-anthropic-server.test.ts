@@ -36,6 +36,11 @@ it("excludes count-token preflights and retains exact native Anthropic cumulativ
     await expect.poll(() => UsageStore.read(usageDir).observations.find(o => !o.complete)?.settled).toBe(true);
     expect(UsageStore.read(usageDir).observations.find(o => !o.complete)?.tokens.output).toBe(1);
     await expect.poll(async () => (await health()).totalOutputTokens).toBe(9);
+    // Last, because it holds the only account: a 529 on the generic /v1 proxy has no model, so both logs say the hold is account-wide.
+    const overloaded = await fetch(`${base}/v1/messages/count_tokens`, { method: "POST", headers, body: payload("overloaded") });
+    expect(overloaded.status).toBe(529); await overloaded.text();
+    expect((await health()).recentLogs.some((log: { details?: string }) => log.details?.endsWith(":service-overloaded:global"))).toBe(true);
+    await expect.poll(() => logs).toContain("Service overloaded: 30s cooldown for the whole account");
     await stop();
     const store = UsageStore.open(usageDir); try { store.compact(); } finally { store.close(); }
     const replay = UsageStore.read(usageDir);

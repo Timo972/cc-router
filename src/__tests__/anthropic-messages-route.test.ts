@@ -329,6 +329,8 @@ describe("mountAnthropicMessagesRoute", () => {
     const upstreamPort = await listen(server);
     const accounts = [makeAccount("a"), makeAccount("b"), makeAccount("c")];
     const { app, pool, activity } = mountRoute(accounts, upstreamPort);
+    const consoleLog = vi.spyOn(console, "log").mockImplementation(() => {});
+    let logged = "";
 
     try {
       await withApp(app, async baseUrl => {
@@ -338,6 +340,8 @@ describe("mountAnthropicMessagesRoute", () => {
         expect(await response.json()).toEqual({ type: "error", error: { type: "overloaded_error" } });
       });
     } finally {
+      logged = consoleLog.mock.calls.flat().join("\n");
+      consoleLog.mockRestore();
       await close(server);
     }
 
@@ -347,6 +351,9 @@ describe("mountAnthropicMessagesRoute", () => {
     expect(activity).toHaveLength(2);
     expect(activity[0]!.details).toContain(":will-retry");
     expect(activity[1]!.details).not.toContain(":will-retry");
+    // Both logs name the held model, so the hold does not read as account-wide.
+    for (const entry of activity) expect(entry.details).toContain(":service-overloaded:model:sonnet");
+    expect(logged.match(/Service overloaded: 30s cooldown for model family sonnet/g)).toHaveLength(2);
     const tried = new Set(calls.map(call => call.authorization.slice("Bearer access-".length)));
     expect(tried.size).toBe(2);
     for (const account of accounts) {

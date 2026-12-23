@@ -74,6 +74,7 @@ import { attachAnthropicResponseCapture } from "./anthropic-response-capture.js"
 import { canUseExtraUsage } from "../providers/anthropic/usage.js";
 import {
   applyUpstreamFailureRoutingDetailed,
+  overloadLogMessage,
   reconcileAmbiguousRateLimitCooldown,
   routeFailureDetails,
   routeReasonDetails,
@@ -1848,14 +1849,15 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
             });
           });
         } else if (status === 529) {
-          // Anthropic service overloaded — short cooldown on this account.
+          // Anthropic service overloaded: a short hold on this account for the
+          // requested model's family (the whole account when it is unknown).
           stats.totalErrors++;
           account.errorCount++;
           pendingLog.type = "error";
           pendingLog.details = route
-            ? routeFailureDetails(route, "service-overloaded")
+            ? routeFailureDetails(route, "service-overloaded", failureRouting?.limitingScope)
             : "service-overloaded";
-          logError(account.id, 529, "Service overloaded — cooldown 30s");
+          logError(account.id, 529, overloadLogMessage(failureRouting));
         } else if (status >= 500) {
           // Any other upstream 5xx passes through byte-transparent — but it
           // must not pass through the DIAGNOSTICS silently: an overnight

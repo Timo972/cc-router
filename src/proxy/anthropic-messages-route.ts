@@ -12,6 +12,7 @@ import {
 import {
   acquireRequestRoute,
   applyUpstreamFailureRoutingDetailed,
+  overloadLogMessage,
   routeFailureDetails,
   routeReasonDetails,
 } from "./lease-lifecycle.js";
@@ -469,12 +470,12 @@ export function mountAnthropicMessagesRoute(
         opts.onRateLimited?.(route, failureRouting.ambiguousCooldownToken);
       } else if (status === 529) {
         // Anthropic service overloaded: a short hold on this account for the
-        // requested model (the whole account when the model is unknown).
+        // requested model's family (the whole account when it is unknown).
         stats.totalErrors++;
         account.errorCount++;
         entry.type = "error";
-        entry.details = routeFailureDetails(route, "service-overloaded");
-        logError(account.id, 529, "Service overloaded — cooldown 30s");
+        entry.details = routeFailureDetails(route, "service-overloaded", failureRouting.limitingScope);
+        logError(account.id, 529, overloadLogMessage(failureRouting));
       } else if (status >= 500) {
         // A plain 5xx takes no cooldown: it says nothing about the account's
         // capacity and can even be request-specific, so cooling the account

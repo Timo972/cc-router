@@ -5,6 +5,7 @@ import {
   applyUpstreamFailureRouting,
   applyUpstreamFailureRoutingDetailed,
   attachLeaseLifecycle,
+  overloadLogMessage,
   reconcileAmbiguousRateLimitCooldown,
   routeFailureDetails,
   routeReasonDetails,
@@ -666,7 +667,8 @@ describe("applyUpstreamFailureRouting", () => {
     const pool = cooldowns();
     const { modelFamily: _omitted, ...unscopedRoute } = route;
 
-    expect(applyUpstreamFailureRouting(529, {}, unscopedRoute, { invalidate }, pool)).toBe(30);
+    expect(applyUpstreamFailureRoutingDetailed(529, {}, unscopedRoute, { invalidate }, pool))
+      .toEqual({ cooldownSeconds: 30, limitingScope: "global" });
     // An overload is not a quota limit, so no usage window can release it.
     expect(pool.setGlobalCooldownForAccount)
       .toHaveBeenCalledWith(route.account, 30_000, undefined);
@@ -704,6 +706,15 @@ describe("applyUpstreamFailureRouting", () => {
     sonnet.release();
     const haiku = pool.acquireBest(new Map(), { modelFamily: "haiku" });
     haiku.release();
+  });
+
+  it("says in the 529 log line what the hold covers", () => {
+    expect(overloadLogMessage({ cooldownSeconds: 30, limitingScope: "model:opus" }))
+      .toBe("Service overloaded: 30s cooldown for model family opus");
+    expect(overloadLogMessage({ cooldownSeconds: 30, limitingScope: "global" }))
+      .toBe("Service overloaded: 30s cooldown for the whole account");
+    // No route, so nothing was held back.
+    expect(overloadLogMessage(undefined)).toBe("Service overloaded");
   });
 
   it("does not mutate routing for successful responses", () => {

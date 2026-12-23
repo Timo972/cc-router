@@ -390,9 +390,19 @@ export function applyUpstreamFailureRoutingDetailed<TAccount extends FailureAcco
       return { cooldownSeconds: OVERLOAD_COOLDOWN_MS / 1_000, limitingScope: `model:${family}` };
     }
     setGlobalCooldown(pool, route.account, OVERLOAD_COOLDOWN_MS, false);
-    return { cooldownSeconds: OVERLOAD_COOLDOWN_MS / 1_000 };
+    return { cooldownSeconds: OVERLOAD_COOLDOWN_MS / 1_000, limitingScope: "global" };
   }
   return {};
+}
+
+/** Console text for a 529. Names what the hold covers, because a bare "30s
+ *  cooldown" next to an account id reads as the whole account being held. */
+export function overloadLogMessage(applied: AppliedFailureRouting | undefined): string {
+  if (applied?.cooldownSeconds === undefined) return "Service overloaded";
+  const held = applied.limitingScope?.startsWith("model:")
+    ? `model family ${applied.limitingScope.slice("model:".length)}`
+    : "the whole account";
+  return `Service overloaded: ${applied.cooldownSeconds}s cooldown for ${held}`;
 }
 
 export function applyUpstreamFailureRouting<TAccount extends FailureAccount>(
