@@ -17,6 +17,7 @@ import {
 } from "./lease-lifecycle.js";
 import type { RoutedAccountLease, SessionRouter } from "./session-router.js";
 import { EmptyPoolError, NoEligibleAccountError, type TokenPool } from "./token-pool.js";
+import { accessTokenNeedsReplacement, accessTokenUnusable } from "./token-refresher.js";
 import type { Account } from "./types.js";
 import { applyRateLimitHeaders } from "../providers/anthropic/rate-limit-headers.js";
 import { attachAnthropicResponseCapture } from "./anthropic-response-capture.js";
@@ -515,46 +516,60 @@ export function mountAnthropicMessagesRoute(
           next = undefined;
         }
         if (next && opts.needsRefresh(next.route.account)) {
-          // The held failure is ready to relay RIGHT NOW; preparing a better
-          // answer must not hold it hostage. The refresh fetch carries no
-          // deadline of its own and the pre-response socket timeout was
-          // disarmed when the failure's headers arrived, so an unbounded
-          // await here could withhold a ready 429/5xx for minutes — past a
-          // client disconnect, even. The refresh is not cancelled: a late
-          // success still readies the account for the next request.
           const failoverAccount = next.route.account;
           const refreshOutcome = opts.refresh(failoverAccount).then(
             ok => ok ? "refreshed" as const : "failed" as const,
             () => "failed" as const,
           );
-          // The failure booking hangs off the refresh's own settlement, not
-          // off the bounded wait below: a refresh that fails AFTER the
-          // deadline is the same operational failure as one that fails
-          // inside it, and this single continuation on a once-settling
-          // promise can neither miss it nor report it twice. The callback
-          // owns error stats/logging, exactly as it does for the refresh
-          // middleware on the first attempt; a refresh that eventually
-          // succeeds books nothing.
-          void refreshOutcome.then(settled => {
-            if (settled === "failed") opts.onRefreshFailure(failoverAccount);
-          });
-          const outcome = await boundedWait(
-            refreshOutcome,
-            retryRefreshTimeoutMs,
-            "still-pending" as const,
-            clientGone.signal,
-          );
-          if (outcome === "still-pending" && !clientGone.signal.aborted) {
-            logError(
-              failoverAccount.id,
-              0,
-              `failover token refresh still pending after ${retryRefreshTimeoutMs}ms — relaying held upstream failure`,
+          // As on the first attempt, only a token that cannot go out as it is
+          // (expired, about to, or answered with 401) is worth waiting for.
+          // A refresh is due for the whole 10 minutes before expiry, and
+          // waiting on every one of those held a ready 429 for up to the
+          // deadline and then dropped a failover whose token still worked.
+          // Otherwise the refresh finishes in the background and the
+          // failover goes out at once with the current token.
+          if (accessTokenNeedsReplacement(failoverAccount)) {
+            // The held failure is ready to relay RIGHT NOW; preparing a
+            // better answer must not hold it hostage, so the wait is bounded.
+            // The refresh is not cancelled: a late success still readies the
+            // account for the next request.
+            //
+            // The failure booking hangs off the refresh's own settlement, not
+            // off the bounded wait below: a refresh that fails AFTER the
+            // deadline is the same operational failure as one that fails
+            // inside it, and this single continuation on a once-settling
+            // promise can neither miss it nor report it twice. Like the
+            // first-attempt middleware, it books only an account left without
+            // a usable token. The router's own `refresh` also resolves false
+            // for one that is overdue: this request goes without it.
+            void refreshOutcome.then(settled => {
+              if (settled === "failed" && accessTokenUnusable(failoverAccount)) {
+                opts.onRefreshFailure(failoverAccount);
+              }
+            });
+            const outcome = await boundedWait(
+              refreshOutcome,
+              retryRefreshTimeoutMs,
+              "still-pending" as const,
+              clientGone.signal,
             );
-          }
-          if (outcome !== "refreshed") {
-            discardUsageAttempt(entryFor(next.route));
-            next.release();
-            next = undefined;
+            // A token in its last minute still serves this request; only an
+            // expired or rejected one leaves the held failure to be relayed.
+            const dropFailover = outcome !== "refreshed" && accessTokenUnusable(failoverAccount);
+            if (outcome === "still-pending" && !clientGone.signal.aborted) {
+              logError(
+                failoverAccount.id,
+                0,
+                `failover token refresh still pending after ${retryRefreshTimeoutMs}ms, ${
+                  dropFailover ? "relaying held upstream failure" : "failing over with the current token"
+                }`,
+              );
+            }
+            if (dropFailover) {
+              discardUsageAttempt(entryFor(next.route));
+              next.release();
+              next = undefined;
+            }
           }
         }
         if (clientGone.signal.aborted || res.writableEnded) {

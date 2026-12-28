@@ -13,6 +13,7 @@ import { createLocalRoutingErrorLog } from "../proxy/stats.js";
 import {
   needsRefresh,
   refreshAccountIfCurrent,
+  refreshAfterUpstream401,
 } from "../proxy/token-refresher.js";
 import type { Account } from "../proxy/types.js";
 import { DEFAULT_RATE_LIMITS } from "../proxy/types.js";
@@ -390,7 +391,192 @@ describe("production Anthropic routing middleware", () => {
     }
   });
 
-  it("joins an active forced refresh before forwarding a far-future token retry", async () => {
+  it("forwards at once while a background refresh runs for a token that still works", async () => {
+    const account = makeAccount("a");
+    account.tokens.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+    const pool = new TokenPool([account]);
+    const sessionRouter = new SessionRouter(pool);
+    const refreshResponse = deferred<Response>();
+    vi.stubGlobal("fetch", vi.fn(() => refreshResponse.promise));
+    const persist = vi.fn();
+    // A refresh the loop or an operator started: nothing says the current
+    // token stopped working, so requests must not queue behind it.
+    const backgroundRefresh = refreshAccountIfCurrent(account, pool, { persist });
+    let tokenAtForward = "";
+
+    const app = express();
+    app.use(createAnthropicRoutingMiddleware({ sessionRouter }));
+    app.use(createAnthropicRefreshMiddleware({
+      needsRefresh,
+      refresh: selected => refreshAccountIfCurrent(selected, pool, { persist }),
+      onRefreshFailure: vi.fn(),
+    }));
+    app.use((_req, res) => {
+      tokenAtForward = account.tokens.accessToken;
+      res.end("forwarded");
+    });
+    const server = createServer(app);
+    const port = await listen(server);
+
+    try {
+      const response = await send({
+        host: "127.0.0.1",
+        port,
+        path: "/v1/messages",
+        headers: { "X-Claude-Code-Session-Id": "session-a" },
+      });
+
+      expect(response.status).toBe(200);
+      expect(tokenAtForward).toBe("access-a");
+      expect(fetch).toHaveBeenCalledTimes(1);
+    } finally {
+      refreshResponse.resolve(successfulRefreshResponse());
+      await backgroundRefresh;
+      vi.unstubAllGlobals();
+      await close(server);
+    }
+  });
+});
+
+describe("Anthropic refresh middleware", () => {
+  interface Outcome {
+    status: number;
+    body: string;
+    forwardedWith: string | undefined;
+    inFlightAfter: number;
+  }
+
+  /** Route one request through the refresh middleware for a single account. */
+  async function throughRefresh(
+    account: Account,
+    options: Parameters<typeof createAnthropicRefreshMiddleware>[0],
+  ): Promise<Outcome> {
+    const pool = new TokenPool([account]);
+    const sessionRouter = new SessionRouter(pool);
+    let forwardedWith: string | undefined;
+    const app = express();
+    app.use(createAnthropicRoutingMiddleware({ sessionRouter }));
+    app.use(createAnthropicRefreshMiddleware(options));
+    app.use((_req, res) => {
+      forwardedWith = account.tokens.accessToken;
+      res.end("forwarded");
+    });
+    const server = createServer(app);
+    const port = await listen(server);
+    try {
+      const response = await send({
+        host: "127.0.0.1",
+        port,
+        path: "/v1/messages",
+        headers: { "X-Claude-Code-Session-Id": "session-a" },
+      });
+      await vi.waitFor(() => expect(pool.getInFlight(account.id)).toBe(0));
+      return { status: response.status, body: response.body, forwardedWith, inFlightAfter: pool.getInFlight(account.id) };
+    } finally {
+      await close(server);
+    }
+  }
+
+  it("does not hold a request for the refresh of a token with hours left", async () => {
+    const account = makeAccount("a");
+    account.tokens.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
+    const refresh = vi.fn(() => new Promise<boolean>(() => {}));
+    const onRefreshFailure = vi.fn();
+
+    const outcome = await throughRefresh(account, { needsRefresh: () => true, refresh, onRefreshFailure });
+
+    expect(outcome.status).toBe(200);
+    expect(outcome.forwardedWith).toBe("access-a");
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(onRefreshFailure).not.toHaveBeenCalled();
+  });
+
+  it("waits for the refresh of a token that is about to expire and forwards the new one", async () => {
+    const account = makeAccount("a");
+    account.tokens.expiresAt = Date.now() + 20_000;
+    const refresh = vi.fn(async (selected: Account) => {
+      await new Promise(resolve => setTimeout(resolve, 20));
+      selected.tokens.accessToken = "rotated-access";
+      selected.tokens.expiresAt = Date.now() + 8 * 60 * 60 * 1000;
+      return true;
+    });
+
+    const outcome = await throughRefresh(account, { needsRefresh: () => true, refresh, onRefreshFailure: vi.fn() });
+
+    expect(outcome.status).toBe(200);
+    expect(outcome.forwardedWith).toBe("rotated-access");
+  });
+
+  it("continues with the current token when its refresh fails before it expires", async () => {
+    const account = makeAccount("a");
+    account.tokens.expiresAt = Date.now() + 20_000;
+    const onRefreshFailure = vi.fn();
+
+    const outcome = await throughRefresh(account, {
+      needsRefresh: () => true,
+      refresh: async () => false,
+      onRefreshFailure,
+    });
+
+    expect(outcome.status).toBe(200);
+    expect(outcome.forwardedWith).toBe("access-a");
+    expect(onRefreshFailure).not.toHaveBeenCalled();
+  });
+
+  it("continues with the current token when its refresh throws before it expires", async () => {
+    const account = makeAccount("a");
+    account.tokens.expiresAt = Date.now() + 20_000;
+
+    const outcome = await throughRefresh(account, {
+      needsRefresh: () => true,
+      refresh: async () => { throw new Error("EBUSY"); },
+      onRefreshFailure: vi.fn(),
+    });
+
+    expect(outcome.status).toBe(200);
+    expect(outcome.forwardedWith).toBe("access-a");
+  });
+
+  it("answers 401 when an expired token cannot be refreshed", async () => {
+    const account = makeAccount("a");
+    account.tokens.expiresAt = Date.now() - 1_000;
+    const onRefreshFailure = vi.fn();
+
+    const outcome = await throughRefresh(account, {
+      needsRefresh: () => true,
+      refresh: async () => false,
+      onRefreshFailure,
+    });
+
+    expect(outcome.status).toBe(401);
+    expect(JSON.parse(outcome.body)).toMatchObject({ error: { type: "authentication_error" } });
+    expect(outcome.forwardedWith).toBeUndefined();
+    expect(outcome.inFlightAfter).toBe(0);
+    expect(onRefreshFailure).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops waiting for a stalled refresh of an expired token at the deadline", async () => {
+    const account = makeAccount("a");
+    account.tokens.expiresAt = Date.now() - 1_000;
+    const onRefreshFailure = vi.fn();
+    const started = Date.now();
+
+    const outcome = await throughRefresh(account, {
+      needsRefresh: () => true,
+      refresh: () => new Promise<boolean>(() => {}),
+      onRefreshFailure,
+      refreshTimeoutMs: 50,
+    });
+
+    expect(outcome.status).toBe(401);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect(outcome.inFlightAfter).toBe(0);
+    expect(onRefreshFailure).toHaveBeenCalledTimes(1);
+  }, 10_000);
+});
+
+describe("Anthropic refresh middleware after an upstream 401", () => {
+  it("holds the client's retry until the refresh forced by the 401 lands", async () => {
     const account = makeAccount("a");
     account.tokens.expiresAt = Date.now() + 2 * 60 * 60 * 1000;
     const pool = new TokenPool([account]);
@@ -399,8 +585,8 @@ describe("production Anthropic routing middleware", () => {
     vi.stubGlobal("fetch", vi.fn(() => refreshResponse.promise));
     let persisted = false;
     const persist = vi.fn(() => { persisted = true; });
-    const forcedRefresh = refreshAccountIfCurrent(account, pool, { persist });
-    const preparationCheck = deferred<boolean>();
+    // Anthropic just answered 401 for the current token.
+    const forcedRefresh = refreshAfterUpstream401(account, pool, { persist });
     let joinedRefresh: Promise<boolean> | undefined;
     let tokenAtForward = "";
     let persistedAtForward = false;
@@ -409,11 +595,7 @@ describe("production Anthropic routing middleware", () => {
     const app = express();
     app.use(createAnthropicRoutingMiddleware({ sessionRouter }));
     app.use(createAnthropicRefreshMiddleware({
-      needsRefresh: selected => {
-        const required = needsRefresh(selected);
-        preparationCheck.resolve(required);
-        return required;
-      },
+      needsRefresh,
       refresh: selected => {
         joinedRefresh = refreshAccountIfCurrent(selected, pool, { persist });
         return joinedRefresh;
@@ -436,10 +618,8 @@ describe("production Anthropic routing middleware", () => {
     });
 
     try {
-      const preparationNeeded = await preparationCheck.promise;
+      await vi.waitFor(() => expect(joinedRefresh).toBeDefined());
       await new Promise(resolve => setImmediate(resolve));
-
-      expect(preparationNeeded).toBe(true);
       expect(forwarded).not.toHaveBeenCalled();
       expect(fetch).toHaveBeenCalledTimes(1);
 

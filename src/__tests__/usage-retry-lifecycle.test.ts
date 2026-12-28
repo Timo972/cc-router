@@ -26,7 +26,9 @@ it.each(["failed", "rejected", "timeout", "disconnect"])("discards repeated unse
   });
   const upstreamPort = await listen(upstream);
   for (let iteration = 0; iteration < 2; iteration++) {
-    const pool = new TokenPool(["a", "b"].map((id): Account => ({ id, tokens: { accessToken: `access-${id}`, refreshToken: `refresh-${id}`, expiresAt: Date.now() + 3600000, scopes: ["user:inference"] }, healthy: true, busy: false, enabled: true, requestCount: 0, errorCount: 0, lastUsed: 0, lastRefresh: 0, consecutiveErrors: 0, rateLimits: { ...DEFAULT_RATE_LIMITS }, sessionLimitPercent: 100, weeklyLimitPercent: 100 })));
+    // b's token has expired: a failover only waits for, and is only dropped
+    // over, a refresh its token cannot go out without.
+    const pool = new TokenPool(["a", "b"].map((id): Account => ({ id, tokens: { accessToken: `access-${id}`, refreshToken: `refresh-${id}`, expiresAt: id === "b" ? Date.now() - 1000 : Date.now() + 3600000, scopes: ["user:inference"] }, healthy: true, busy: false, enabled: true, requestCount: 0, errorCount: 0, lastUsed: 0, lastRefresh: 0, consecutiveErrors: 0, rateLimits: { ...DEFAULT_RATE_LIMITS }, sessionLimitPercent: 100, weeklyLimitPercent: 100 })));
     const router = new SessionRouter(pool); const app = express(); const controller = new AbortController();
     let resolveRefresh: ((ok: boolean) => void) | undefined;
     const refresh = vi.fn(() => outcome === "failed" ? Promise.resolve(false) : outcome === "rejected" ? Promise.reject(new Error("fixture refresh failed")) : new Promise<boolean>(resolve => { resolveRefresh = resolve; }));

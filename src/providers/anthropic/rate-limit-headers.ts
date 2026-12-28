@@ -14,15 +14,37 @@ function inferPlan(requestsLimit: number): string {
   return "Max 20x";
 }
 
+/**
+ * Anthropic reports `allowed`, `allowed_warning` or `rejected`. `rejected` is
+ * the limited state; `rate_limited` is kept for older responses and fixtures.
+ * Reading `rejected` as allowed kept a spent account in rotation.
+ */
+function isLimitedStatus(status: string): boolean {
+  return status === "rejected" || status === "rate_limited";
+}
+
+/**
+ * An account on paid extra usage is answered `rejected` together with an
+ * overage status of `allowed` or `allowed_warning` (Claude Code reads that
+ * pair as "using overage"). Its subscription window is spent, but the request
+ * was served, so the account is not limited. Reading the pair as limited
+ * benched an account the pool had routed to on purpose for extra usage.
+ */
+function isUsingOverage(overageStatus: string): boolean {
+  return overageStatus === "allowed" || overageStatus === "allowed_warning";
+}
+
 function extractRateLimits(headers: Record<string, string | string[] | undefined>): AccountRateLimits | null {
   const h = (name: string) => String(headers[name] ?? "");
   const status = h("anthropic-ratelimit-unified-status");
   if (!status) return null; // No unified headers in this response
 
   const requestsLimit = parseInt(h("anthropic-ratelimit-requests-limit"), 10) || 0;
+  const limited = isLimitedStatus(status.trim().toLowerCase()) &&
+    !isUsingOverage(h("anthropic-ratelimit-unified-overage-status").trim().toLowerCase());
 
   return {
-    status: status === "rate_limited" ? "rate_limited" : "allowed",
+    status: limited ? "rate_limited" : "allowed",
     fiveHourUtil: parseFloat(h("anthropic-ratelimit-unified-5h-utilization")) || 0,
     fiveHourReset: parseInt(h("anthropic-ratelimit-unified-5h-reset"), 10) || 0,
     sevenDayUtil: parseFloat(h("anthropic-ratelimit-unified-7d-utilization")) || 0,

@@ -34,8 +34,8 @@ export function isRetryableUpstreamStatus(status: number): boolean {
 /**
  * Longest the retry loop will wait for a failover account's token refresh
  * while an upstream failure response sits ready to relay. Refreshes normally
- * settle within a couple of seconds; the refresh fetch itself carries no
- * deadline, and the pre-response proxy timeout was already disarmed when the
+ * settle within a couple of seconds; the refresh fetch itself may take up to
+ * two minutes, and the pre-response proxy timeout was already disarmed when the
  * failure's headers arrived — so without this bound a stalled OAuth endpoint
  * could withhold a ready 429/5xx for minutes. Generous on purpose: the
  * fallback is relaying a failure the client may not recover from, so a slow
