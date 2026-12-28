@@ -5,9 +5,7 @@ export type CollectedCodexResponse =
   | { kind: "text"; status: number; contentType?: string; body: string };
 
 interface CodexStreamEvent {
-  type?: string;
   response?: unknown;
-  error?: { message?: string };
 }
 
 function upstreamError(message: string): CollectedCodexResponse {
@@ -72,6 +70,33 @@ export function terminalResponsePayload(event: unknown): unknown {
   return payload;
 }
 
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/**
+ * The reason a failure event gives (`response.failed` or `error`), or
+ * `undefined` for any other event. A Responses `error` event carries `message`
+ * at its top level, some backends nest it under `error`.
+ * Shared like `terminalResponsePayload`, so every path names the same reason.
+ */
+export function upstreamFailureMessage(event: unknown): string | undefined {
+  if (typeof event !== "object" || event === null) return undefined;
+  const failure = event as {
+    type?: unknown;
+    message?: unknown;
+    error?: { message?: unknown } | null;
+    response?: { error?: { message?: unknown } | null } | null;
+  };
+  if (failure.type === "response.failed") {
+    return nonEmptyString(failure.response?.error?.message) ?? "Response failed";
+  }
+  if (failure.type === "error") {
+    return nonEmptyString(failure.error?.message) ?? nonEmptyString(failure.message) ?? "Upstream error event";
+  }
+  return undefined;
+}
+
 /**
  * Collapse the Codex backend's forced SSE stream into a single Responses
  * object for callers that did not ask to stream. The backend's terminal
@@ -121,16 +146,10 @@ export async function collectCodexResponseStream(
       terminalResponse = payload;
       return;
     }
-    if (typeof event !== "object" || event === null) return;
-    const e = event as CodexStreamEvent;
-    if (e.type === "response.failed") {
-      const err = (e.response as { error?: { message?: string } } | undefined)?.error;
-      failure = err?.message ?? "Response failed";
-      onUpstreamFailure?.();
-    } else if (e.type === "error") {
-      failure = e.error?.message ?? "Upstream error event";
-      onUpstreamFailure?.();
-    }
+    const announced = upstreamFailureMessage(event);
+    if (announced === undefined) return;
+    failure = announced;
+    onUpstreamFailure?.();
   };
 
   try {
@@ -160,7 +179,8 @@ export interface CodexUsageTotals {
   outputTokens: number;
 }
 
-function usageNumber(value: unknown): number {
+/** A token count as reported, or 0 for anything that is not one. */
+export function usageNumber(value: unknown): number {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0;
 }
 
@@ -230,16 +250,8 @@ export function createCodexUsageObserver(onResponse?: (body: unknown) => void, c
   const applyEvent = (event: unknown): void => {
     if (event && typeof event === "object") onResponse?.((event as CodexStreamEvent).response);
     totals = usageFromTerminalEvent(event) ?? totals;
-    if (typeof event !== "object" || event === null) return;
-    const e = event as CodexStreamEvent;
-    if (e.type === "response.failed") {
-      const err = (e.response as { error?: { message?: string } } | undefined)?.error;
-      failure = err?.message ?? "Response failed";
-    } else if (e.type === "error") {
-      failure = e.error?.message ?? "Upstream error event";
-    } else if (terminalResponsePayload(event) !== undefined) {
-      completed = true;
-    }
+    failure = upstreamFailureMessage(event) ?? failure;
+    if (terminalResponsePayload(event) !== undefined) completed = true;
   };
 
   return {

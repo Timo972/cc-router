@@ -1,5 +1,4 @@
 import type {
-  AnthropicContent,
   AnthropicMessagesRequest,
   AnthropicTextBlock,
   AnthropicToolResultBlock,
@@ -24,10 +23,10 @@ function parseArguments(args: string): unknown {
 }
 
 function textFromOpenAI(block: OpenAIInputContent): string {
-  return block.text;
+  return block.type === "input_image" ? "[image]" : block.text;
 }
 
-function messageContentToAnthropic(message: OpenAIInputMessage): AnthropicContent {
+function messageContentToAnthropic(message: OpenAIInputMessage): string | AnthropicTextBlock[] {
   const blocks = message.content.map((block): AnthropicTextBlock => ({
     type: "text",
     text: textFromOpenAI(block),

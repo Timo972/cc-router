@@ -261,6 +261,37 @@ describe("mountModelsRoute", () => {
     });
     expect(routing).toEqual(body.routing);
   });
+
+  it("answers a JSON 500 when saving the model routing fails", async () => {
+    const app = express();
+    mountModelsRoute(app, {
+      getAnthropicAccounts: () => [],
+      getOpenAIAccounts: () => [],
+      getModelRouting: () => ({}),
+      setModelRouting: async () => {
+        throw Object.assign(new Error("EPERM: operation not permitted, rename 'C:\\Users\\me\\.cc-router\\config.json'"), { code: "EPERM" });
+      },
+    });
+
+    const server = createServer(app);
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") throw new Error("server did not bind to a TCP port");
+      const res = await fetch(`http://127.0.0.1:${address.port}/cc-router/models`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ claudeModel: "claude-sonnet-4-6" }),
+      });
+
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ error: "Failed to save model routing: EPERM" });
+    } finally {
+      await new Promise<void>((resolve, reject) => {
+        server.close(err => err ? reject(err) : resolve());
+      });
+    }
+  });
 });
 
 async function getJson(app: express.Express, path: string): Promise<any> {

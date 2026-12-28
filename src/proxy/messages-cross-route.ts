@@ -2,7 +2,7 @@ import type { UsageRuntime } from "../usage/runtime.js";
 import express from "express";
 import type { Express, NextFunction, Request, Response } from "express";
 import { selectRoute } from "../providers/route-selector.js";
-import { anthropicToOpenAIResponses } from "../protocol/anthropic-to-openai.js";
+import { AnthropicConversionError, anthropicToOpenAIResponses } from "../protocol/anthropic-to-openai.js";
 import { openAIResponseToAnthropicMessage } from "../protocol/openai-response-to-anthropic.js";
 import { OpenAIProtocolError } from "../protocol/openai-function-call.js";
 import { createOpenAIStreamToAnthropicNormalizer } from "../protocol/openai-stream-to-anthropic.js";
@@ -13,9 +13,11 @@ import type {
   OpenAIFunctionCall,
   OpenAIResponseCompleted,
   OpenAIResponseOutputItem,
+  OpenAIResponsesRequest,
 } from "../protocol/openai-responses-types.js";
 import {
   terminalResponsePayload,
+  upstreamFailureMessage,
   usageFromTerminalEvent,
   usageFromResponseBody,
   type CodexUsageTotals,
@@ -39,6 +41,7 @@ import {
   type OpenAIRelayReport,
 } from "./openai-ingress.js";
 import { waitForWritable } from "./transport-timing.js";
+import { logError } from "./logger.js";
 
 declare module "express-serve-static-core" {
   interface Request {
@@ -243,14 +246,12 @@ async function collectOpenAIStreamAsAnthropicMessage(
       delta?: string;
       arguments?: string;
       output_index?: number;
-      error?: { message?: string };
       item?: { type?: string; call_id?: string; name?: string; arguments?: string };
       response?: {
         id?: string;
         model?: string;
         status?: string;
         incomplete_details?: { reason?: string };
-        error?: { message?: string };
         usage?: OpenAIResponseCompleted["usage"];
       };
     };
@@ -259,14 +260,9 @@ async function collectOpenAIStreamAsAnthropicMessage(
     // Reported the moment it is seen, not when this function returns: the
     // read after it can be cut short by a client disconnect, and losing the
     // verdict there turns a real backend failure into a benign cancellation.
-    if (openAIEvent.type === "response.failed") {
-      failure = openAIEvent.response?.error?.message ?? "Response failed";
-      report.upstreamReportedFailure = true;
-      return;
-    }
-
-    if (openAIEvent.type === "error") {
-      failure = openAIEvent.error?.message ?? "Upstream error event";
+    const announced = upstreamFailureMessage(event);
+    if (announced !== undefined) {
+      failure = announced;
       report.upstreamReportedFailure = true;
       return;
     }
@@ -466,16 +462,12 @@ async function sendOpenAIStreamAsAnthropic(
       type?: unknown;
       output_index?: number;
       item?: { type?: string };
-      error?: { message?: string };
-      response?: { error?: { message?: string } };
     };
     // Recorded as observed — an aborted read can reject on the very next
     // chunk, and this verdict has to outlive that.
-    if (typed.type === "response.failed") {
-      failure = typed.response?.error?.message ?? "Response failed";
-      report.upstreamReportedFailure = true;
-    } else if (typed.type === "error") {
-      failure = typed.error?.message ?? "Upstream error event";
+    const announced = upstreamFailureMessage(event);
+    if (announced !== undefined) {
+      failure = announced;
       report.upstreamReportedFailure = true;
     } else if (terminalResponsePayload(event) !== undefined) {
       completed = true;
@@ -571,12 +563,15 @@ export function mountMessagesCrossProviderRoute(
   app.post(
     "/v1/messages",
     express.json({
-      limit: "10mb",
+      // The Anthropic API accepts 32 MB, and this parser also buffers every
+      // Claude-bound request, so a lower cap 413s long sessions with
+      // screenshots. Same limit as /v1/responses.
+      limit: "32mb",
       verify: (req, _res, buf) => {
         (req as Request)._ccRawBody = Buffer.from(buf);
       },
     }),
-    async (req: Request, res: Response, next: NextFunction) => {
+    answerFailuresAsAnthropicErrors(async (req: Request, res: Response, next: NextFunction) => {
       if (!isAnthropicMessagesRequest(req.body)) {
         res.status(400).json({
           type: "error",
@@ -596,7 +591,21 @@ export function mountMessagesCrossProviderRoute(
         return;
       }
 
-      const body = anthropicToOpenAIResponses(req.body, opts.modelRouting);
+      let body: OpenAIResponsesRequest;
+      try {
+        body = anthropicToOpenAIResponses(req.body, opts.modelRouting);
+      } catch (error) {
+        res.status(400).json({
+          type: "error",
+          error: {
+            type: "invalid_request_error",
+            message: error instanceof AnthropicConversionError
+              ? error.message
+              : "The request could not be translated for the OpenAI route",
+          },
+        });
+        return;
+      }
       const requestedStream = req.body.stream === true;
 
       await runOpenAIIngress({
@@ -629,6 +638,30 @@ export function mountMessagesCrossProviderRoute(
         relay: (upstream, res, entry, report) =>
           sendOpenAIAsAnthropic(upstream, res, requestedStream, entry, report, now),
       });
-    },
+    }),
   );
+}
+
+/**
+ * Express 4 drops the promise an async handler returns, so a throw inside one
+ * is an unhandled rejection that ends the whole daemon. Answer it as an
+ * Anthropic `api_error` instead, or break the connection of a response already
+ * under way: ending it would make a truncated answer look complete.
+ */
+function answerFailuresAsAnthropicErrors(
+  handler: (req: Request, res: Response, next: NextFunction) => Promise<void>,
+): (req: Request, res: Response, next: NextFunction) => void {
+  return (req, res, next) => {
+    handler(req, res, next).catch((error: unknown) => {
+      logError("proxy", 500, `${req.path} (OpenAI route) failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      if (res.headersSent) {
+        if (!res.writableEnded) res.destroy();
+        return;
+      }
+      res.status(500).json({
+        type: "error",
+        error: { type: "api_error", message: "Internal proxy error" },
+      });
+    });
+  };
 }

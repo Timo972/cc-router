@@ -1,6 +1,7 @@
-import { anthropicStopReasonForResponse } from "./openai-response-to-anthropic.js";
+import { anthropicStopReasonForResponse, anthropicUsageForResponse } from "./openai-response-to-anthropic.js";
 import { OpenAIProtocolError, parseOpenAIFunctionArguments } from "./openai-function-call.js";
-import { terminalResponsePayload } from "./openai-responses-collect.js";
+import { terminalResponsePayload, upstreamFailureMessage } from "./openai-responses-collect.js";
+import type { OpenAIResponseUsage } from "./openai-responses-types.js";
 
 interface OpenAIStreamEventItem {
   id?: string;
@@ -10,28 +11,49 @@ interface OpenAIStreamEventItem {
   arguments?: string;
 }
 
+interface OpenAIStreamError {
+  type?: string;
+  code?: string;
+  message?: string;
+}
+
 interface OpenAIStreamEvent {
   type?: string;
   delta?: string;
   output_index?: number;
   arguments?: string;
   item?: OpenAIStreamEventItem;
+  /** Top-level `code`/`message` of a Responses `error` event. */
+  code?: string;
+  message?: string;
+  error?: OpenAIStreamError;
   response?: {
     id?: string;
     model?: string;
     incomplete_details?: { reason?: string };
-    usage?: {
-      input_tokens?: number;
-      output_tokens?: number;
-    };
+    error?: OpenAIStreamError;
+    usage?: OpenAIResponseUsage;
   };
 }
 
 
 type AnthropicStreamEvent = Record<string, unknown>;
 
+/** Anthropic error `type` that best fits an upstream Responses failure code. */
+function anthropicErrorTypeForCode(code: unknown): string {
+  if (typeof code !== "string") return "api_error";
+  if (/rate_limit|usage_limit|quota/i.test(code)) return "rate_limit_error";
+  if (/overload|slow_down/i.test(code)) return "overloaded_error";
+  return "api_error";
+}
+
+function anthropicErrorEvent(code: unknown, message: string): AnthropicStreamEvent {
+  return { type: "error", error: { type: anthropicErrorTypeForCode(code), message } };
+}
+
 export interface OpenAIStreamToAnthropicNormalizer {
   convert(event: OpenAIStreamEvent): AnthropicStreamEvent[];
+  /** Start over for a new stream, also after an error ended the last one. */
   reset(): void;
 }
 
@@ -47,6 +69,8 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
   let nextIndex = 0;
   let sawToolUse = false;
   let sawRefusal = false;
+  // Set once an error frame went out. Only reset() clears it.
+  let failed = false;
 
   const openTextBlock = (outputIndex: number): AnthropicStreamEvent[] => {
     if (blocks.has(outputIndex)) return [];
@@ -66,7 +90,7 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
     return [{ type: "content_block_stop", index: block.index }];
   };
 
-  const reset = () => {
+  const clear = () => {
     blocks = new Map();
     nextIndex = 0;
     sawToolUse = false;
@@ -74,12 +98,19 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
   };
 
   return {
-    reset,
+    reset() {
+      clear();
+      failed = false;
+    },
     convert(event: OpenAIStreamEvent): AnthropicStreamEvent[] {
+      // An Anthropic stream ends at its `error` event. Codex often sends
+      // `response.failed` right after an `error`, and a second error frame,
+      // or a message_stop after the first, would confuse the client.
+      if (failed) return [];
       const outputIndex = event.output_index ?? 0;
 
       if (event.type === "response.created") {
-        reset();
+        clear();
         return [
           {
             type: "message_start",
@@ -91,10 +122,25 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
               content: [],
               stop_reason: null,
               stop_sequence: null,
-              usage: { input_tokens: 0, output_tokens: 0 },
+              // OpenAI reports usage only with the terminal event, so the
+              // real numbers follow in message_delta.
+              usage: anthropicUsageForResponse(undefined),
             },
           },
         ];
+      }
+
+      // An upstream failure has to reach the client as an Anthropic `error`
+      // event: emitting nothing just stops the stream, and the client cannot
+      // tell an overloaded backend from a dropped connection.
+      const failure = upstreamFailureMessage(event);
+      if (failure !== undefined) {
+        clear();
+        failed = true;
+        const code = event.type === "error"
+          ? event.error?.code ?? event.error?.type ?? event.code
+          : event.response?.error?.code;
+        return [anthropicErrorEvent(code, failure)];
       }
 
       if (event.type === "response.output_item.added") {
@@ -207,14 +253,13 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
         if ([...blocks.values()].some(block => block.kind === "tool_use")) {
           throw new OpenAIProtocolError("OpenAI function call ended before completion");
         }
-        const usage = event.response?.usage ?? {};
         const prefix = [...blocks.keys()].flatMap(closeBlock);
         const stopReason = sawToolUse
           ? "tool_use"
           : sawRefusal
             ? "refusal"
             : anthropicStopReasonForResponse(event.response);
-        reset();
+        clear();
         return [
           ...prefix,
           {
@@ -222,7 +267,8 @@ export function createOpenAIStreamToAnthropicNormalizer(): OpenAIStreamToAnthrop
             // Same helper the collected-response translator uses, so an
             // incomplete turn reports the same stop reason on both paths.
             delta: { stop_reason: stopReason, stop_sequence: null },
-            usage: { output_tokens: usage.output_tokens ?? 0 },
+            // Cumulative totals that replace those of message_start.
+            usage: anthropicUsageForResponse(event.response?.usage),
           },
           { type: "message_stop" },
         ];

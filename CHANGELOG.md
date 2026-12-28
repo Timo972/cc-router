@@ -67,6 +67,25 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A failed save of refreshed Claude credentials no longer fails requests. It
   is retried in the background, and the health view marks the account.
 - A Claude account that is limited (`rejected`) no longer reads as allowed.
+- A `/v1/messages` request routed to an OpenAI model no longer ends the daemon
+  when it contains images, documents, thinking blocks or an empty tool result.
+  Images and text documents are forwarded, a PDF becomes a placeholder, and a
+  failed tool result is prefixed with `Error: `. See
+  [cross-routing from Claude Code](docs/codex.md#cross-routing-from-claude-code).
+- Streams translated from an OpenAI model name their events, so the Anthropic
+  SDK no longer skips them, and report upstream failures as an `error` event.
+- Translated responses report input and cache tokens the way Anthropic counts
+  them. Streams used to report 0 input tokens, so a client could not tell how
+  full its context was.
+- `/v1/messages` accepts request bodies of up to 32 MB, like the Anthropic API.
+- Invalid JSON, oversized bodies and internal errors are answered as JSON in the
+  format of the API that was called, not as an HTML page with a stack trace.
+  A response that breaks off midway closes the connection instead of looking
+  complete.
+- An unhandled promise rejection in a request no longer ends a running proxy: it
+  is logged and the other requests go on. A start that fails, for example on a
+  port that is already in use, and a shutdown that cannot save the accounts
+  still exit with a non-zero code.
 
 ---
 
