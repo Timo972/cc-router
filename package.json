@@ -50,7 +50,7 @@
     "LICENSE"
   ],
   "dependencies": {
-    "@inquirer/prompts": "^7.0.0",
+    "@inquirer/prompts": "^10.0.2",
     "@opentelemetry/api": "^1.9.1",
     "@opentelemetry/api-logs": "^0.221.0",
     "@opentelemetry/otlp-exporter-base": "^0.221.0",
