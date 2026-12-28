@@ -95,6 +95,8 @@ import {
   createAnthropicRoutingMiddleware,
 } from "./anthropic-routing.js";
 import { createAllowanceView } from "./allowance.js";
+import { createForwardedHeaderFilter, createRequestGuard } from "./request-guard.js";
+import { refreshInstalledAddon } from "../interceptor/mitmproxy-manager.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts, type AccountProvider } from "../config/manager.js";
@@ -825,6 +827,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     return presentedBuf.length === secretBuf.length && timingSafeEqual(presentedBuf, secretBuf);
   };
 
+  // DNS-rebinding and cross-site request guard; runs before everything else.
+  // Without a secret only loopback Host names are served and /v1 refuses web
+  // pages on other sites; /cc-router/* always does. See ./request-guard.ts.
+  app.use(createRequestGuard({ secretConfigured: Boolean(secretBuf), allowedHosts: initialConfig.allowedHosts }));
+  // Without a secret the guard knows Claude Desktop by a header the interceptor sets.
+  if (!secretBuf) refreshInstalledAddon(initialConfig.client);
+
   if (secretBuf) {
     app.use((req, res, next) => {
       if (req.path === "/cc-router/health") return next();
@@ -838,6 +847,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       next();
     });
   }
+
+  // The proxy secret authenticates the client to cc-router only; it must never
+  // reach api.anthropic.com or LiteLLM. Mounted in front of both proxies below.
+  const filterForwardedHeaders = createForwardedHeaderFilter(secretMatches);
 
   app.use("/cc-router/usage", createUsageRouter(usageRuntime));
 
@@ -1975,10 +1988,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     );
 
     next();
-  }, proxy);
+  }, filterForwardedHeaders, proxy);
 
-  // ─── Catch-all — forward everything else (LiteLLM UI, /v1/models, etc.) ──
-  app.use("/", createProxyMiddleware<Request, ServerResponse>({
+  // /cc-router/* is cc-router's own namespace: a path no route above handled
+  // is a 404 here, never a request for the upstream.
+  app.all(/^\/cc-router(\/|$)/i, (_req, res) => {
+    res.status(404).json({ error: "Not found" });
+  });
+
+  // ─── Catch-all: forward everything else (LiteLLM UI, /v1/models, etc.) ──
+  app.use("/", filterForwardedHeaders, createProxyMiddleware<Request, ServerResponse>({
     target,
     changeOrigin: true,
   }));

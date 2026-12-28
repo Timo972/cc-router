@@ -8,6 +8,54 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### ⚠️ Breaking
+
+- Without a proxy secret, CC-Router now answers only requests that name
+  `localhost`, `127.0.0.1` or `[::1]` in their `Host` header; anything else gets
+  `403`. This stops web pages that rebind their hostname to 127.0.0.1. If you
+  reach a passwordless proxy under another name (Caddy, `tailscale serve`,
+  `host.docker.internal`, a `*.local` name), add that name to the new
+  `allowedHosts` setting in `~/.cc-router/config.json`, for example
+  `{ "allowedHosts": ["host.docker.internal"] }`, and restart CC-Router, or
+  configure a proxy secret, which turns this check off. See
+  [security](docs/security.md#browser-and-dns-rebinding-protection).
+- Without a proxy secret, `/v1/*` refuses web pages on other sites (a foreign
+  `Origin`, preflight included), which could run inference on your accounts.
+  Claude Code, Codex, SDKs outside a browser and web UIs on a local port are not
+  affected. Browser extensions and desktop apps with their own origin need an
+  `allowedHosts` entry or a proxy secret.
+- `/cc-router/*` refuses cross-site browser requests, with or without a proxy
+  secret.
+
+### Security
+
+- The proxy secret no longer reaches api.anthropic.com or LiteLLM. Requests
+  outside `/v1` were forwarded with the client's `Authorization` and `x-api-key`.
+  Requests sent with `Expect: 100-continue`, which curl adds to large bodies,
+  leaked it on `/v1/messages/count_tokens`, `/v1/files` and other `/v1` paths too,
+  and arrived there without the account token. If you use a proxy secret, consider
+  changing it.
+- The Claude Desktop interceptor's auto-start entry (LaunchAgent, systemd unit,
+  Windows `Run` value) no longer contains the proxy secret, and `addon.py`, which
+  does, is readable by its owner only. **Entries installed by 0.13.1 or older are
+  not rewritten by the update: run `cc-router client start-desktop` once.**
+  `cc-router client status` tells you when that is still needed.
+- On Windows the mitmproxy CA is trusted for the current user only, without admin
+  rights. `cc-router client disconnect` also removes the machine-wide copy that
+  older versions installed.
+
+### Fixed
+
+- After a proxy password change the interceptor no longer keeps using the old
+  secret from its auto-start entry.
+- The interceptor's auto-start entry works again on Windows with Python 3.12 and
+  newer, and with spaces, `&`, `<` or `%` in paths on macOS and Linux. A proxy
+  secret containing `$&` or `$$` no longer breaks the addon.
+- `cc-router client stop-desktop` no longer stops an unrelated program that got
+  the interceptor's old process ID.
+- Unknown paths under `/cc-router/` answer `404` instead of being forwarded
+  upstream.
+
 ---
 
 ## [0.13.1] — 2026-11-06
