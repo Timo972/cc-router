@@ -1,6 +1,6 @@
 import type { UsageRuntime } from "../usage/runtime.js";
 import express from "express";
-import type { Express, Request, Response } from "express";
+import type { Express, NextFunction, Request, Response } from "express";
 import { selectRoute } from "../providers/route-selector.js";
 import { forwardOpenAICodexResponse } from "../providers/openai/codex-transport.js";
 import type { OpenAIResponsesRequest } from "../protocol/openai-responses-types.js";
@@ -134,7 +134,7 @@ export function mountResponsesRoutes(app: Express, opts: ResponsesRoutesOptions)
   const recordActivity = opts.recordActivity ?? ((entry: LogEntry) => stats.addLog(entry));
   const now = opts.now ?? Date.now;
 
-  app.post("/v1/responses", express.json({ limit: RESPONSES_BODY_LIMIT_BYTES }), async (req: Request, res: Response) => {
+  app.post("/v1/responses", express.json({ limit: RESPONSES_BODY_LIMIT_BYTES }), async (req: Request, res: Response, next: NextFunction) => {
     if (!isResponsesRequest(req.body)) {
       res.status(400).json({
         error: {
@@ -269,6 +269,8 @@ export function mountResponsesRoutes(app: Express, opts: ResponsesRoutesOptions)
         }
         return { statusCode: collected.status };
       },
-    });
+      // Express 4 drops the promise of an async handler, so an unexpected
+      // rejection would only be logged and leave this client waiting.
+    }).catch(next);
   });
 }

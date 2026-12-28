@@ -4,16 +4,18 @@ import type { Response as ExpressResponse } from "express";
 import { createServer, request as httpRequest, type ClientRequest } from "http";
 import type { AddressInfo } from "net";
 import { forwardOpenAICodexResponse, toCodexBackendRequest } from "../providers/openai/codex-transport.js";
+import { createJsonErrorMiddleware } from "../proxy/error-middleware.js";
 import { mountResponsesRoutes } from "../proxy/responses-server.js";
 import type { ResponsesRoutesOptions } from "../proxy/responses-server.js";
-import type { OpenAIResponsesRequest } from "../protocol/openai-responses-types.js";
+import type { OpenAIFunctionCallOutput, OpenAIResponsesRequest } from "../protocol/openai-responses-types.js";
 import { SessionRouter } from "../proxy/session-router.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { applyCodexRateLimits, createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
+import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 import { parseCodexRateLimits } from "../providers/openai/usage.js";
 import { stats, type LogEntry } from "../proxy/stats.js";
 
-type ForwardOpenAI = (opts: { account: OpenAIAccount; body: OpenAIResponsesRequest; stream: boolean; signal?: AbortSignal }) => Promise<Response>;
+type ForwardOpenAI = (opts: { account: OpenAISubscriptionAccount; body: OpenAIResponsesRequest; stream: boolean; signal?: AbortSignal }) => Promise<Response>;
 
 async function withServer(
   app: ReturnType<typeof express>,
@@ -172,8 +174,8 @@ function mountWithPool(
   accounts: OpenAIAccount[],
   forwardOpenAI: ForwardOpenAI,
   extra: Partial<ResponsesRoutesOptions> = {},
+  app = express(),
 ) {
-  const app = express();
   const openAIPool = new OpenAITokenPool(accounts);
   const openAIRouter = new SessionRouter<OpenAIAccount>(openAIPool);
   const activity: LogEntry[] = [];
@@ -314,7 +316,7 @@ describe("mountResponsesRoutes", () => {
     const toolOutput = "x".repeat(11 * 1024 * 1024);
     let forwardedOutputLength = 0;
     const forward: ForwardOpenAI = async ({ body }) => {
-      const output = body.input[0]?.content[0];
+      const output = (body.input[0] as unknown as { content: OpenAIFunctionCallOutput[] } | undefined)?.content[0];
       if (output?.type === "function_call_output") forwardedOutputLength = output.output.length;
       return new Response(JSON.stringify({ id: "resp_large" }), {
         status: 200,
@@ -393,24 +395,28 @@ describe("mountResponsesRoutes", () => {
   });
 
   it("streams upstream Responses SSE chunks without waiting for the full body", async () => {
-    const timers: ReturnType<typeof setTimeout>[] = [];
+    // The upstream sends its first event and then holds the rest of the
+    // stream until the test has read that event. A proxy that buffers the
+    // body, or holds the headers until the body ends, can never deliver it,
+    // so the exchange deadlocks. The guard only turns that hang into a
+    // failure; nothing races the cold first request against a short timer.
+    const firstChunkRead = deferred<void>();
+    let upstreamCancelled = false;
     const forward: ForwardOpenAI = async () => new Response(
       new ReadableStream({
         start(controller) {
           const encoder = new TextEncoder();
           controller.enqueue(encoder.encode("data: {\"type\":\"response.created\"}\n\n"));
-          // The test asserts on the first chunk and returns, so the relay
-          // cancels this reader while the timer is still pending. Enqueuing
-          // into a cancelled controller throws, so stop producing — as a real
-          // upstream body does when its consumer goes away.
-          const pending = setTimeout(() => {
+          void firstChunkRead.promise.then(() => {
+            // Enqueuing into a cancelled controller throws, so stop producing
+            // once the consumer has gone away, as a real upstream body does.
+            if (upstreamCancelled) return;
             controller.enqueue(encoder.encode("data: {\"type\":\"response.completed\"}\n\n"));
             controller.close();
-          }, 100);
-          timers.push(pending);
+          });
         },
         cancel() {
-          for (const timer of timers.splice(0)) clearTimeout(timer);
+          upstreamCancelled = true;
         },
       }) as BodyInit,
       {
@@ -421,28 +427,40 @@ describe("mountResponsesRoutes", () => {
     const { app } = mountWithPool([makeRuntimeAccount("openai-victor")], forward);
 
     await withServer(app, async baseUrl => {
-      const res = await Promise.race([
-        fetch(`${baseUrl}/v1/responses`, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ model: "openai/gpt-5.5", input: [], stream: true }),
+      let guard: ReturnType<typeof setTimeout> | undefined;
+      const { reader, firstChunk } = await Promise.race([
+        (async () => {
+          const res = await fetch(`${baseUrl}/v1/responses`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ model: "openai/gpt-5.5", input: [], stream: true }),
+          });
+          expect(res.status).toBe(200);
+          expect(res.headers.get("content-type")).toContain("text/event-stream");
+          const reader = res.body?.getReader();
+          if (!reader) throw new Error("response body is missing");
+          return { reader, firstChunk: await reader.read() };
+        })(),
+        new Promise<never>((_, reject) => {
+          guard = setTimeout(() => {
+            // Release the upstream so a buffering proxy can finish and the
+            // server can close; the test still fails with this error.
+            firstChunkRead.resolve();
+            reject(new Error("the first chunk never arrived: the proxy buffered the stream"));
+          }, 5_000);
         }),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("response headers were buffered")), 50)),
-      ]);
-
-      expect(res.status).toBe(200);
-      expect(res.headers.get("content-type")).toContain("text/event-stream");
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("response body is missing");
-
-      const firstChunk = await Promise.race([
-        reader.read(),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("first chunk was buffered")), 50)),
-      ]);
+      ]).finally(() => clearTimeout(guard));
       expect(new TextDecoder().decode(firstChunk.value)).toContain("response.created");
-      await reader.cancel();
+
+      firstChunkRead.resolve();
+      const decoder = new TextDecoder();
+      let rest = "";
+      for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) {
+        rest += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(rest).toContain("response.completed");
     });
-  });
+  }, 15_000);
 
   it("warns on an explicit max_output_tokens, then forwards and reconciles", async () => {
     const forward = vi.fn().mockResolvedValue(
@@ -1134,7 +1152,7 @@ describe("mountResponsesRoutes crash safety and relay correctness (F1/F5/F6/F10)
       const original = res.setHeader.bind(res);
       res.setHeader = ((name: string, value: unknown) => {
         if (String(name).toLowerCase() === "x-boom") throw new Error("setHeader boom");
-        return original(name, value);
+        return original(name, value as string | number | readonly string[]);
       }) as typeof res.setHeader;
       next();
     });
@@ -1491,7 +1509,7 @@ describe("mountResponsesRoutes sticky routing", () => {
   it("pins a session to one account across turns while a second session uses the idle account", async () => {
     const accounts = [makeRuntimeAccount("openai-a"), makeRuntimeAccount("openai-b")];
     const seen: string[] = [];
-    const forwardOpenAI = vi.fn(async (opts: { account: OpenAIAccount }) => {
+    const forwardOpenAI = vi.fn(async (opts: { account: OpenAISubscriptionAccount }) => {
       seen.push(opts.account.id);
       return sseResponse();
     });
@@ -1528,7 +1546,7 @@ describe("mountResponsesRoutes sticky routing", () => {
   it("absorbs a 429 by failing over within the request, cools the account, and keeps the rebind", async () => {
     const accounts = [makeRuntimeAccount("openai-a"), makeRuntimeAccount("openai-b")];
     const seen: string[] = [];
-    const forwardOpenAI = vi.fn(async (opts: { account: OpenAIAccount }) => {
+    const forwardOpenAI = vi.fn(async (opts: { account: OpenAISubscriptionAccount }) => {
       seen.push(opts.account.id);
       if (seen.length === 1) {
         return new Response("upstream-429", {
@@ -1776,6 +1794,36 @@ describe("mountResponsesRoutes sticky routing", () => {
       const body = await response.json() as { error: { type: string } };
       expect(body.error.type).toBe("no_accounts");
     });
+  });
+});
+
+describe("an unexpected failure of the ingress", () => {
+  it("breaks a response under way instead of leaving the client waiting", async () => {
+    let response: ExpressResponse | undefined;
+    const app = express();
+    app.use((_req, res, next) => { response = res; next(); });
+    // The local 502 for a failed forward cannot be sent any more once part of
+    // a response is out, so the ingress itself rejects.
+    const forward: ForwardOpenAI = async () => {
+      await new Promise<void>(resolve => { response!.write("partial", () => resolve()); });
+      throw new Error("socket hang up");
+    };
+    const { openAIPool } = mountWithPool([makeRuntimeAccount("openai-victor")], forward, {}, app);
+    const log = vi.fn();
+    app.use(createJsonErrorMiddleware(log));
+
+    await withServer(app, async baseUrl => {
+      const res = await fetch(`${baseUrl}/v1/responses`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "openai/gpt-5.5", input: [], stream: true }),
+      });
+      const reader = res.body!.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe("partial");
+      await expect(reader.read()).rejects.toThrow();
+      await vi.waitFor(() => expect(openAIPool.getInFlight("openai-victor")).toBe(0));
+    });
+    expect(log).toHaveBeenCalledOnce();
   });
 });
 

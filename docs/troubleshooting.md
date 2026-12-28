@@ -56,6 +56,24 @@ cc-router setup --add
 
 ---
 
+## 403 "Host not allowed" or "Origin not allowed"
+
+Without a proxy secret CC-Router answers only to `localhost`, `127.0.0.1` and
+`[::1]`, and refuses requests from web pages on other sites. Clients that reach
+it under another name (Caddy, `tailscale serve`, `host.docker.internal`, a
+`*.local` name) or from a browser extension get a `403`. Either configure a
+proxy secret (`cc-router configure --generate-password`), or add the name to
+`~/.cc-router/config.json`:
+
+```json
+{ "allowedHosts": ["host.docker.internal"] }
+```
+
+Restart CC-Router after either change; it reads the file only at startup. See
+[Browser and DNS-rebinding protection](security.md#browser-and-dns-rebinding-protection).
+
+---
+
 ## 429 Rate limit errors
 
 Do not assume every 429 is a short requests-per-minute throttle. Anthropic can

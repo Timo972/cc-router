@@ -183,7 +183,7 @@ describe("mergeGrokIntoHealth", () => {
       xai: { tier: 1 },
       activeSessions: 2,
     });
-    expect(merged.operational?.providers.xai).toEqual({
+    expect((merged.operational?.providers as { xai?: unknown } | undefined)?.xai).toEqual({
       configured: true, accounts: 1, healthy: 1, enabled: 1,
     });
   });

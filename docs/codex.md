@@ -132,3 +132,17 @@ translates that Anthropic Messages request into an OpenAI Responses request, and
 converts JSON or basic text SSE responses back into Anthropic-shaped message
 responses. Conversion supports text and function tool calls in both streaming and
 non-streaming responses.
+
+What the OpenAI model receives from a Claude Code conversation:
+
+- Text, tool calls, images, plain-text documents and documents made of content
+  blocks are forwarded.
+- A PDF, or a document given by URL or file ID, becomes the text
+  `[document omitted: not supported on the OpenAI route]`.
+- A failed tool result (`is_error`) is prefixed with `Error: `, because a
+  Responses function output has no error flag.
+- Claude's thinking blocks are left out. Their signatures mean nothing to OpenAI.
+
+The response reports usage the way Anthropic counts it: `input_tokens` without
+the cached part, which is in `cache_read_input_tokens`. A stream carries the
+real numbers in `message_delta`, because OpenAI reports usage only at the end.

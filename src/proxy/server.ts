@@ -14,7 +14,7 @@ import type { IncomingMessage } from "http";
 import type { Socket } from "net";
 import type { Request, Response } from "express";
 import { EmptyPoolError, NoEligibleAccountError, TokenPool } from "./token-pool.js";
-import { expireTokenOnlyAccount, needsRefresh, refreshAccountIfCurrent, refreshAccountsOnce, saveAccounts, startRefreshLoop } from "./token-refresher.js";
+import { expireTokenOnlyAccount, hasPendingAnthropicCredentialWrite, needsRefresh, refreshAccountIfCurrent, refreshAccountsOnce, refreshAfterUpstream401, saveAccounts, startRefreshLoop } from "./token-refresher.js";
 import { createAccountRefreshRunner, type AccountRefreshResult } from "./account-refresh.js";
 import { loadAccounts, loadOpenAIAccounts, saveOpenAIAccountsToPath, accountsFileExists, readAccountsFromPath, readConfig, writeConfig, getAutoFailoverEnabled, getProxyRequestTimeoutMs, migrateLegacyAccountProviders, setProviderAccountsEnabled, upsertAccountRecord, removeAccountRecordById } from "../config/manager.js";
 import { createRefreshAllRunner, describeRefreshAll, refreshAllAccounts } from "./pool-refresh.js";
@@ -62,6 +62,8 @@ import type { CodexLimitBucket, CodexRateWindow } from "../providers/openai/usag
 import { mountResponsesRoutes } from "./responses-server.js";
 import { mountMessagesCrossProviderRoute } from "./messages-cross-route.js";
 import { mountModelsRoute } from "./models-server.js";
+import { installProcessGuards } from "./process-guards.js";
+import { createJsonErrorMiddleware } from "./error-middleware.js";
 import type { ModelRoutingConfig } from "../protocol/model-ref.js";
 import chalk from "chalk";
 import { SessionRouter } from "./session-router.js";
@@ -95,6 +97,8 @@ import {
   createAnthropicRoutingMiddleware,
 } from "./anthropic-routing.js";
 import { createAllowanceView } from "./allowance.js";
+import { createForwardedHeaderFilter, createRequestGuard } from "./request-guard.js";
+import { refreshInstalledAddon } from "../interceptor/mitmproxy-manager.js";
 import { AccountInfoCache } from "./account-info-cache.js";
 import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 import { loadXaiAccounts, type AccountProvider } from "../config/manager.js";
@@ -416,6 +420,9 @@ function publicAnthropicAccountView(
     healthy: a.enabled !== false && a.healthy && a.authExpired !== true,
     ...(a.authExpired ? { authExpired: true as const } : {}),
     ...(a.tokens.refreshToken ? {} : { tokenOnly: true as const }),
+    // Rotated credentials in use but not on disk yet: the dashboard shows
+    // "unsaved", the same marker as for OpenAI accounts.
+    ...(hasPendingAnthropicCredentialWrite(a) ? { credentialsPendingWrite: true as const } : {}),
     busy: a.busy || metrics.coolingDown,
     cooldownUntilMs: metrics.cooldownUntilMs ?? 0,
     globalCooldownUntilMs: metrics.globalCooldownUntilMs ?? 0,
@@ -839,6 +846,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     return presentedBuf.length === secretBuf.length && timingSafeEqual(presentedBuf, secretBuf);
   };
 
+  // DNS-rebinding and cross-site request guard; runs before everything else.
+  // Without a secret only loopback Host names are served and /v1 refuses web
+  // pages on other sites; /cc-router/* always does. See ./request-guard.ts.
+  app.use(createRequestGuard({ secretConfigured: Boolean(secretBuf), allowedHosts: initialConfig.allowedHosts }));
+  // Without a secret the guard knows Claude Desktop by a header the interceptor sets.
+  if (!secretBuf) refreshInstalledAddon(initialConfig.client);
+
   if (secretBuf) {
     app.use((req, res, next) => {
       if (req.path === "/cc-router/health") return next();
@@ -852,6 +866,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       next();
     });
   }
+
+  // The proxy secret authenticates the client to cc-router only; it must never
+  // reach api.anthropic.com or LiteLLM. Mounted in front of both proxies below.
+  const filterForwardedHeaders = createForwardedHeaderFilter(secretMatches);
 
   app.use("/cc-router/usage", createUsageRouter(usageRuntime));
 
@@ -950,14 +968,14 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
       {
         provider: "anthropic",
         getAll: () => pool.getAll(),
-        refreshTokens: async () => {
-          let failed = 0;
-          await refreshAccountsOnce(pool.getAll(), {
-            persist: persistAnthropicAccounts,
-            onError: error => { failed++; onError("anthropic", error); },
-          });
-          return { failed };
-        },
+        // The operator asked for this pass, so accounts pausing after a
+        // transient refresh failure are retried as well. The count covers
+        // failed refreshes, not only thrown errors.
+        refreshTokens: () => refreshAccountsOnce(pool.getAll(), {
+          persist: persistAnthropicAccounts,
+          ignoreBackoff: true,
+          onError: error => onError("anthropic", error),
+        }),
         refreshUsage: account => usageRefresher.refreshNow(account as Account),
       },
       {
@@ -1066,7 +1084,9 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     // `authExpired`, which is what the refresh step below does for it — and
     // it stays "due" afterwards so every press reports the same unrefreshable
     // token rather than a first `false` and a silent `null` after that.
-    anthropicTokenDue: account => needsRefresh(account)
+    // An unhealthy account counts as due, and a press is not held back by the
+    // pause that follows a transient refresh failure.
+    anthropicTokenDue: account => needsRefresh(account, { ignoreBackoff: true })
       || (isTokenOnly(account.tokens) && account.tokens.expiresAt <= Date.now()),
     refreshAnthropicToken: async account => {
       if (isTokenOnly(account.tokens)) {
@@ -1652,11 +1672,13 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     getOpenAIAccounts: () => openAIAccounts,
     getModelRouting: () => modelRouting,
     setModelRouting: async (next) => {
+      // Save first: if the write throws, the live routing must stay what is
+      // on disk, so the caller's 500 does not hide a half-applied change.
+      writeConfig({ ...readConfig(), modelRouting: next });
       Object.keys(modelRouting).forEach(key => {
         delete modelRouting[key as keyof typeof modelRouting];
       });
       Object.assign(modelRouting, next);
-      writeConfig({ ...readConfig(), modelRouting: next });
     },
     prepareOpenAIAccount: (account) => prepareOpenAIAccountForRequest(account, openAIAccounts, persistOpenAIAccounts),
   });
@@ -1731,10 +1753,11 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     onRefreshFailure: onAnthropicRefreshFailure,
     onEmptyPool: onAnthropicEmptyPool,
     onNoEligibleAccount: onAnthropicNoEligibleAccount,
-    // A relayed 401 means the token is stale — refresh in the background so
-    // the next request succeeds without making this client wait on it.
+    // A relayed 401 means the token is stale: refresh in the background so
+    // the next request succeeds without making this client wait on it. A 401
+    // right after a refresh does not rotate again (no refresh storm).
     onUpstream401: account => {
-      void refreshAccountIfCurrent(account, pool, { persist: persistAnthropicAccounts }).catch(console.error);
+      void refreshAfterUpstream401(account, pool, { persist: persistAnthropicAccounts }).catch(console.error);
     },
     // Refresh in the background to narrow only ambiguity-owned global state
     // when fresh usage proves a requested-model exhaustion.
@@ -1834,7 +1857,8 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
             : "token-invalid";
           logError(account.id, 401, "Token invalid — scheduling background refresh");
 
-          void refreshAccountIfCurrent(account, pool, { persist: persistAnthropicAccounts }).catch(console.error);
+          // Skipped within a minute of the last successful refresh.
+          void refreshAfterUpstream401(account, pool, { persist: persistAnthropicAccounts }).catch(console.error);
         } else if (status === 429) {
           // Rate limited — put account on cooldown for Retry-After seconds.
           stats.totalErrors++;
@@ -1989,13 +2013,21 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     );
 
     next();
-  }, proxy);
+  }, filterForwardedHeaders, proxy);
 
-  // ─── Catch-all — forward everything else (LiteLLM UI, /v1/models, etc.) ──
-  app.use("/", createProxyMiddleware<Request, ServerResponse>({
+  // /cc-router/* is cc-router's own namespace: a path no route above handled
+  // is a 404 here, never a request for the upstream.
+  app.all(/^\/cc-router(\/|$)/i, (_req, res) => {
+    res.status(404).json({ error: "Not found" });
+  });
+
+  // ─── Catch-all: forward everything else (LiteLLM UI, /v1/models, etc.) ──
+  app.use("/", filterForwardedHeaders, createProxyMiddleware<Request, ServerResponse>({
     target,
     changeOrigin: true,
   }));
+  // Last: body-parser and handler errors answer JSON, never the HTML stack page.
+  app.use(createJsonErrorMiddleware());
 
   // ─── Graceful shutdown ────────────────────────────────────────────────────
   let shuttingDown = false;
@@ -2150,8 +2182,16 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     for (const s of extraServers) s.close();
   });
 
-  process.on("SIGTERM", () => { void shutdown(); });
-  process.on("SIGINT", () => { void shutdown(); });
+  const onSignal = (): void => {
+    shutdown().catch((error: unknown) => {
+      // The process guard would log this and keep a proxy that no longer
+      // refreshes anything and ignores every further signal.
+      logError("proxy", 0, `Shutdown failed: ${error instanceof Error ? error.stack ?? error.message : String(error)}`);
+      process.exit(1);
+    });
+  };
+  process.on("SIGTERM", onSignal);
+  process.on("SIGINT", onSignal);
 
   {
     // Write PID for daemon/service process management
@@ -2175,4 +2215,10 @@ export async function startServer(opts: ServerOptions = {}): Promise<void> {
     startProxyHeartbeat(() => pool.getAll().length + openAIPool.getAll().length);
   }
   server.once("close", () => usageRuntime.close());
+
+  // Last on purpose. Until here a rejection means the start failed, and the CLI
+  // relies on it going unhandled to exit non-zero, which is what makes launchd
+  // and systemd restart the proxy. Guarded any earlier, a busy port would leave
+  // a process that the refresh loop keeps alive and that never serves.
+  installProcessGuards();
 }

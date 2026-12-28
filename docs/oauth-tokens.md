@@ -116,6 +116,10 @@ Content-Type: application/json
 
 The refresh loop runs every 5 minutes and refreshes any token expiring within 10 minutes. New tokens are written atomically (write to `.tmp`, rename) to prevent file corruption.
 
+A request waits for a refresh only when its token cannot be sent as it is (expired, in its last minute, or answered with 401), and never past 15 seconds after that refresh started. The refresh itself keeps running for up to 2 minutes, because the old refresh token may already be invalid by then: a late answer is still saved. Until it arrives, an account without a usable token is out of rotation.
+
+After a successful refresh, the same account is not refreshed again for 4 minutes. A token that cannot be sent as it is, and a refresh you start yourself (dashboard or API), are exempt.
+
 ## OpenAI ChatGPT/Codex subscription tokens
 
 Codex subscription auth is a separate provider path from Claude auth. OpenAI subscription records in CC-Router are tagged with:

@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import { AccountInfoCache } from "../proxy/account-info-cache.js";
+import type { AccountInfoSource } from "../providers/account-info-fetch.js";
 
 describe("AccountInfoCache scopes", () => {
   it("never fetches identity for an anthropic source without user:profile", async () => {
-    const fetchInfo = vi.fn(async () => ({ accountType: "personal" as const, fetchStatus: "fresh" as const, fetchedAt: 1 }));
+    const fetchInfo = vi.fn(async (_source: AccountInfoSource) => ({ accountType: "personal" as const, fetchStatus: "fresh" as const, fetchedAt: 1 }));
     const cache = new AccountInfoCache(() => [
       { id: "long", provider: "anthropic_subscription", accessToken: "a", expiresAt: 2_000, scopes: ["user:inference"] },
       { id: "full", provider: "anthropic_subscription", accessToken: "b", expiresAt: 2_000, scopes: ["user:inference", "user:profile"] },
@@ -14,7 +15,7 @@ describe("AccountInfoCache scopes", () => {
   });
 
   it("does not gate OpenAI or xAI sources on scopes", async () => {
-    const fetchInfo = vi.fn(async () => ({ accountType: "personal" as const, fetchStatus: "fresh" as const, fetchedAt: 1 }));
+    const fetchInfo = vi.fn(async (_source: AccountInfoSource) => ({ accountType: "personal" as const, fetchStatus: "fresh" as const, fetchedAt: 1 }));
     const cache = new AccountInfoCache(() => [
       { id: "openai", provider: "openai_subscription", accessToken: "a", expiresAt: 2_000, scopes: ["openid"] },
       { id: "xai", provider: "xai_subscription", accessToken: "b", expiresAt: 2_000 },
@@ -32,7 +33,7 @@ describe("AccountInfoCache.refreshOne", () => {
   ];
 
   it("fetches identity for that account only and makes it readable", async () => {
-    const fetchInfo = vi.fn(async () => ({ accountType: "personal" as const, email: "a@example.com", fetchStatus: "fresh" as const, fetchedAt: 1 }));
+    const fetchInfo = vi.fn(async (_source: AccountInfoSource) => ({ accountType: "personal" as const, email: "a@example.com", fetchStatus: "fresh" as const, fetchedAt: 1 }));
     const cache = new AccountInfoCache(sources, { now: () => 1, fetchInfo });
     await cache.refreshOne({ id: "a", provider: "anthropic_subscription" });
     expect(fetchInfo.mock.calls.map(([source]) => source.id)).toEqual(["a"]);
@@ -43,7 +44,7 @@ describe("AccountInfoCache.refreshOne", () => {
   it("joins an in-flight fetch for the same account instead of issuing a second request", async () => {
     let release!: () => void;
     const gate = new Promise<void>(resolve => { release = resolve; });
-    const fetchInfo = vi.fn(async () => {
+    const fetchInfo = vi.fn(async (_source: AccountInfoSource) => {
       await gate;
       return { accountType: "personal" as const, email: "a@example.com", fetchStatus: "fresh" as const, fetchedAt: 1 };
     });

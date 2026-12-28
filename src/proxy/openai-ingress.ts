@@ -222,6 +222,18 @@ export interface OpenAIIngressOptions {
  * an unhandled rejection behind.
  */
 export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void> {
+  const attempts: LogEntry[] = [];
+  try {
+    await runIngressAttempts(opts, attempts);
+  } catch (error) {
+    // The lease follows the response, which the caller ends or breaks, but a
+    // usage attempt stays open until it is told to settle (a no-op if it was).
+    for (const entry of attempts) finishUsageAttempt(entry, false);
+    throw error;
+  }
+}
+
+async function runIngressAttempts(opts: OpenAIIngressOptions, attempts: LogEntry[]): Promise<void> {
   const {
     res, sessionKey, path, openAIRouter, openAIPool,
     prepareOpenAIAccount, forwardOpenAI, forwardBody, recordActivity, now,
@@ -333,6 +345,7 @@ export async function runOpenAIIngress(opts: OpenAIIngressOptions): Promise<void
     if (!entry) {
       entry = { ts: now(), accountId: routed.route.account.id, model: requestedModel, type: "route", path };
       opts.usageRuntime?.bind(entry, "openai_subscription");
+      attempts.push(entry);
       attemptEntries.set(routed, entry);
     }
     return entry;

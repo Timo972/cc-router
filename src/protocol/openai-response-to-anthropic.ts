@@ -1,5 +1,6 @@
-import type { OpenAIResponseCompleted } from "./openai-responses-types.js";
+import type { OpenAIResponseCompleted, OpenAIResponseUsage } from "./openai-responses-types.js";
 import { OpenAIProtocolError, parseOpenAIFunctionArguments } from "./openai-function-call.js";
+import { usageNumber } from "./openai-responses-collect.js";
 
 export type AnthropicStopReason = "end_turn" | "max_tokens" | "tool_use" | "refusal";
 
@@ -25,6 +26,32 @@ export function anthropicStopReasonForResponse(
   return response?.incomplete_details?.reason === "max_output_tokens" ? "max_tokens" : "end_turn";
 }
 
+export interface AnthropicMessageUsage {
+  input_tokens: number;
+  cache_creation_input_tokens: number;
+  cache_read_input_tokens: number;
+  output_tokens: number;
+}
+
+/**
+ * Responses usage in Anthropic's terms, for both translation paths. The two
+ * APIs count input differently: OpenAI's `input_tokens` includes cached and
+ * cache-written tokens, Anthropic's excludes them and a client adds the three
+ * fields up for its context size. Passing the OpenAI number on next to a cache
+ * field would count the cached part twice.
+ */
+export function anthropicUsageForResponse(usage: OpenAIResponseUsage | null | undefined): AnthropicMessageUsage {
+  const total = usageNumber(usage?.input_tokens);
+  const cacheRead = Math.min(total, usageNumber(usage?.input_tokens_details?.cached_tokens));
+  const cacheWrite = Math.min(total - cacheRead, usageNumber(usage?.input_tokens_details?.cache_write_tokens));
+  return {
+    input_tokens: total - cacheRead - cacheWrite,
+    cache_creation_input_tokens: cacheWrite,
+    cache_read_input_tokens: cacheRead,
+    output_tokens: usageNumber(usage?.output_tokens),
+  };
+}
+
 export interface AnthropicMessageResponse {
   id: string;
   type: "message";
@@ -33,10 +60,7 @@ export interface AnthropicMessageResponse {
   content: AnthropicResponseContentBlock[];
   stop_reason: AnthropicStopReason;
   stop_sequence: null;
-  usage: {
-    input_tokens: number;
-    output_tokens: number;
-  };
+  usage: AnthropicMessageUsage;
 }
 
 export function openAIResponseToAnthropicMessage(response: OpenAIResponseCompleted): AnthropicMessageResponse {
@@ -82,9 +106,6 @@ export function openAIResponseToAnthropicMessage(response: OpenAIResponseComplet
     content,
     stop_reason: stopReason,
     stop_sequence: null,
-    usage: {
-      input_tokens: response.usage?.input_tokens ?? 0,
-      output_tokens: response.usage?.output_tokens ?? 0,
-    },
+    usage: anthropicUsageForResponse(response.usage),
   };
 }
