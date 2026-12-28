@@ -16,6 +16,8 @@ import {
   writeAddonScript,
   getNetworkExtensionStatus,
   openNetworkExtensionSettings,
+  caTrustPrivilegeNote,
+  manualCaInstallCommand,
 } from "../interceptor/mitmproxy-manager.js";
 import { printDesktopSupportExplainer, printNetworkExtensionInstructions } from "./cmd-client.js";
 import { collectClaudeAccount } from "./account-flows.js";
@@ -432,16 +434,16 @@ async function setupDesktopFromWizard(target: string, secret?: string): Promise<
     console.log(chalk.green("✓ CA certificate already present"));
   }
 
-  console.log(chalk.yellow("\nThe CA certificate must be installed in your OS trust store (requires admin)."));
-  const doInstall = await confirm({ message: "Install CA certificate now?", default: true });
+  console.log(chalk.yellow("\nThe CA certificate must be installed in your OS trust store."));
+  const doInstall = await confirm({ message: `Install CA certificate now? (${caTrustPrivilegeNote()})`, default: true });
   if (doInstall) {
     const ok = await installCaCert();
     if (ok) {
-      console.log(chalk.green("✓ CA certificate installed in system trust store"));
+      console.log(chalk.green("✓ CA certificate installed in the trust store"));
     } else {
       console.log(chalk.red("✗ CA install failed."));
-      console.log(chalk.gray("  Install manually: sudo security add-trusted-cert -d -r trustRoot \\"));
-      console.log(chalk.gray("    -k /Library/Keychains/System.keychain ~/.mitmproxy/mitmproxy-ca-cert.pem"));
+      console.log(chalk.gray("  Install manually:"));
+      for (const line of manualCaInstallCommand()) console.log(chalk.gray(`    ${line}`));
     }
   }
 

@@ -18,7 +18,7 @@ import {
   type CodexRateLimitsView,
 } from "../ui/Dashboard.js";
 
-function chatgpt(id: string, weekly: number, resetAt = 1_700_000_000) {
+function chatgpt(id: string, weekly = 0, resetAt = 1_700_000_000) {
   const limits: CodexRateLimitsView = {
     status: "ok",
     plan: "team",
@@ -217,7 +217,7 @@ describe("resetCreditsColumnLabel", () => {
 });
 
 describe("Claude limit resets in the dashboard", () => {
-  const withResets = (limitResets: object) => ({
+  const withResets = (limitResets: Parameters<typeof claudeResetConfirmText>[1]) => ({
     ...claude("max-1"),
     rateLimits: { ...claude("max-1").rateLimits!, usage: { modelLimits: [], fetchedAt: 1, fetchStatus: "fresh" as const, limitResets } },
   });

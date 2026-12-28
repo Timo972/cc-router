@@ -629,7 +629,7 @@ export class TokenPool implements AccountPool<Account> {
       timedBlockers.push(cooldownExpiry);
     }
 
-    if (account.rateLimits.status === "rate_limited" && !modelScopedClaim(account.rateLimits.claim)) {
+    if (this.headerStatusBlocks(account)) {
       rateLimited = true;
       const resetAt = trustworthyResetMs(limitingReset(account), nowMs);
       if (resetAt !== undefined) timedBlockers.push(resetAt);
@@ -720,6 +720,18 @@ export class TokenPool implements AccountPool<Account> {
     return usage?.fetchStatus === "fresh" && canUseExtraUsage(usage.extraUsage);
   }
 
+  /**
+   * Whether the last response's `rate_limited` status benches the account for
+   * every model. Not when paid extra usage covers it: like a spent window, the
+   * status only says the subscription quota is used up, and a 200 that carries
+   * it must not bench an account the pool routes to on purpose for extra
+   * usage. A 429 still benches it through its cooldown.
+   */
+  private headerStatusBlocks(account: Account): boolean {
+    const r = account.rateLimits;
+    return r.status === "rate_limited" && !modelScopedClaim(r.claim) && !this.canUsePaidExtra(account);
+  }
+
   private usesPaidExtra(account: Account, context?: RouteContext): boolean {
     if (!this.canUsePaidExtra(account)) return false;
     return [...this.globalWindows(account), ...this.matchingModelWindows(account, context)]
@@ -791,8 +803,7 @@ export class TokenPool implements AccountPool<Account> {
    * an account spent on one family but serving another has not left rotation.
    */
   private accountGloballyBlocked(account: Account): boolean {
-    const r = account.rateLimits;
-    if (r.status === "rate_limited" && !modelScopedClaim(r.claim)) return true;
+    if (this.headerStatusBlocks(account)) return true;
     // Compared against the clock rather than swept first, so this reads
     // correctly both before and after the state is rolled forward.
     if ((this.cooldowns.get(account)?.globalUntil ?? 0) > this.now()) return true;

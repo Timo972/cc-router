@@ -54,7 +54,7 @@ it.skipIf(!posix)("syncs the accounts directory after publication and before ret
   // accounts.json rename volatile. Retiring the sidecar before the directory is durable lets a
   // power loss keep the new alias while accounts.json reverts, splitting the account from its history.
   const { file, usage, store } = fixture(); store.close(); const events: string[] = []; const realOpen = vi.mocked(openSync).getMockImplementation()!; const realUnlink = vi.mocked(unlinkSync).getMockImplementation()!;
-  vi.mocked(openSync).mockImplementation(((path: Parameters<typeof openSync>[0], flags?: Parameters<typeof openSync>[1], mode?: Parameters<typeof openSync>[2]) => { if (path === dirname(file) && flags === "r") events.push("sync-accounts-dir"); return realOpen(path, flags, mode); }) as typeof openSync);
+  vi.mocked(openSync).mockImplementation(((path: Parameters<typeof openSync>[0], flags?: Parameters<typeof openSync>[1], mode?: Parameters<typeof openSync>[2]) => { if (path === dirname(file) && flags === "r") events.push("sync-accounts-dir"); return realOpen(path, flags!, mode); }) as typeof openSync);
   vi.mocked(unlinkSync).mockImplementation(path => { if (String(path).endsWith("account-transition.json")) events.push("clear-transition"); return realUnlink(path); });
   withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, () => { writeFileSync(file, JSON.stringify(after)); events.push("publish"); }));
   expect(events).toEqual(["publish", "sync-accounts-dir", "clear-transition"]); expect(UsageStore.read(usage).accounts[0]?.alias).toBe("new"); expect(existsSync(join(usage, "account-transition.json"))).toBe(false);
@@ -63,7 +63,7 @@ it.skipIf(!posix)("rolls back when the accounts directory sync fails after publi
   const { file, usage, store } = fixture(); store.close(); let published = false; const realOpen = vi.mocked(openSync).getMockImplementation()!;
   vi.mocked(openSync).mockImplementation(((path: Parameters<typeof openSync>[0], flags?: Parameters<typeof openSync>[1], mode?: Parameters<typeof openSync>[2]) => {
     if (published && path === dirname(file) && flags === "r") { published = false; throw new Error("directory sync failure"); }
-    return realOpen(path, flags, mode);
+    return realOpen(path, flags!, mode);
   }) as typeof openSync);
   expect(() => withUsageRename(file, "old", "new", () => coordinateAccountWrite(file, before, after, () => { writeFileSync(file, JSON.stringify(after)); published = true; }))).toThrow("directory sync failure");
   expect(UsageStore.read(usage).accounts[0]?.alias).toBe("old"); expect(JSON.parse(readFileSync(file, "utf8"))).toEqual(before); expect(existsSync(join(usage, "account-transition.json"))).toBe(false);

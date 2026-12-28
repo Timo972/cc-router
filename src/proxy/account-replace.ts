@@ -49,6 +49,8 @@ export interface ReplaceAnthropicAccountOptions {
  * would let that completion land after the swap and put dead credentials back
  * over the ones just installed. `reserveAccountForDeletion` both waits for
  * that work and blocks new refreshes for the old object, so the window closes.
+ * It stops waiting for an overdue refresh, whose late result is dropped
+ * because the pool no longer owns the old object.
  */
 export async function replaceAnthropicAccountTransaction(
   options: ReplaceAnthropicAccountOptions,

@@ -17,6 +17,7 @@ import type { OpenAISubscriptionAccount } from "../providers/openai/token-refres
 import { applyCodexRateLimits, createOpenAIAccount } from "../providers/openai/account-state.js";
 import { prepareOpenAIAccountForRequest } from "../providers/openai/token-refresher.js";
 import { parseCodexRateLimits } from "../providers/openai/usage.js";
+import { markAnthropicCredentialsPersisted, refreshAccountIfCurrent } from "../proxy/token-refresher.js";
 
 function makeAnthropicAccount(): Account {
   return {
@@ -170,6 +171,37 @@ describe("createHealthAccountViews", () => {
     const views = createHealthAccountViews([makeAnthropicAccount()], []);
 
     expect(views[0]).not.toHaveProperty("authExpired");
+  });
+
+  it("flags an Anthropic account whose rotated credentials have not reached disk", async () => {
+    const account = makeAnthropicAccount();
+    const pool = new TokenPool([account]);
+    expect(createHealthAccountViews([account], [])[0]?.credentialsPendingWrite).toBeUndefined();
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        access_token: "ant-access-rotated",
+        refresh_token: "ant-refresh-rotated",
+        expires_in: 28800,
+        scope: "user:inference",
+        token_type: "Bearer",
+      }),
+    } as Response);
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      // The rotation is live, but a restart would lose it until a save lands.
+      expect(await refreshAccountIfCurrent(account, pool, {
+        persist: () => { throw new Error("disk full"); },
+      })).toBe(true);
+    } finally {
+      fetchSpy.mockRestore();
+      consoleSpy.mockRestore();
+    }
+    expect(createHealthAccountViews([account], [])[0]?.credentialsPendingWrite).toBe(true);
+
+    markAnthropicCredentialsPersisted([account]);
+    expect(createHealthAccountViews([account], [])[0]?.credentialsPendingWrite).toBeUndefined();
   });
 
   it("redacts arbitrary representative claims to bounded public categories", () => {
