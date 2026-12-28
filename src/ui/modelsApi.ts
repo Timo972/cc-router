@@ -61,10 +61,13 @@ export function createModelsApi(baseUrl: string, authToken?: string): ModelsApi 
       throw new Error(`HTTP ${res.status}${detail}`);
     }
 
-    const data = await res.json() as Partial<ModelsStatus>;
+    // Shape-check the body like accountsApi does: a model entry without a
+    // string id used to reach the Ink render and crash the whole dashboard.
+    const data: unknown = await res.json();
+    const payload = isRecord(data) ? data : {};
     return {
-      routing: data.routing ?? {},
-      models: data.models ?? [],
+      routing: publicRouting(payload.routing),
+      models: Array.isArray(payload.models) ? payload.models.flatMap(publicModelEntry) : [],
     };
   }
 
@@ -75,5 +78,33 @@ export function createModelsApi(baseUrl: string, authToken?: string): ModelsApi 
     setDefaults(patch) {
       return send("PATCH", patch);
     },
+  };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function publicModelEntry(value: unknown): ModelEntry[] {
+  if (!isRecord(value) || typeof value.id !== "string" || value.id === "") return [];
+  return [{
+    id: value.id,
+    ...(typeof value.object === "string" ? { object: value.object } : {}),
+    ...(typeof value.owned_by === "string" ? { owned_by: value.owned_by } : {}),
+  }];
+}
+
+function publicRouting(value: unknown): ModelRoutingView {
+  if (!isRecord(value)) return {};
+  const aliases = (raw: unknown): Record<string, string> | undefined => isRecord(raw)
+    ? Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+    : undefined;
+  const anthropicAliases = aliases(value.anthropicAliases);
+  const openAIAliases = aliases(value.openAIAliases);
+  return {
+    ...(typeof value.anthropicDefaultModel === "string" ? { anthropicDefaultModel: value.anthropicDefaultModel } : {}),
+    ...(typeof value.openAIDefaultModel === "string" ? { openAIDefaultModel: value.openAIDefaultModel } : {}),
+    ...(anthropicAliases ? { anthropicAliases } : {}),
+    ...(openAIAliases ? { openAIAliases } : {}),
   };
 }

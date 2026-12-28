@@ -53,7 +53,7 @@ function makeHealth(version?: string) {
 async function renderUntil(
   health: unknown,
   assertion: (output: string) => void,
-  props: { baseUrl?: string } = {},
+  props: { baseUrl?: string; clientMode?: boolean } = {},
 ): Promise<string> {
   // A fresh Response per call: a body is single-use, and the dashboard polls —
   // a shared Response would flip the second poll into the error screen.
@@ -133,6 +133,17 @@ describe("Dashboard version-mismatch banner", () => {
     );
 
     expect(output).toContain("update and restart the daemon on http://192.168.1.10:3456");
+    expect(output).not.toContain("cc-router stop");
+  });
+
+  it("does not advise a local restart to a client on a localhost tunnel", async () => {
+    const output = await renderUntil(
+      makeHealth("9.9.9-test"),
+      out => { expect(out).toContain("VERSION MISMATCH"); },
+      { baseUrl: "http://localhost:3456", clientMode: true },
+    );
+
+    expect(output).toContain("update and restart the daemon on http://localhost:3456");
     expect(output).not.toContain("cc-router stop");
   });
 

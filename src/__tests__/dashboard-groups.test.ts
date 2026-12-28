@@ -4,6 +4,7 @@ import {
   claudeResetBlocker,
   claudeResetConfirmText,
   earliestWeeklyReset,
+  fitCapacityRows,
   grokQuotaNote,
   isClaudeAccount,
   isLimitedAccount,
@@ -104,6 +105,25 @@ describe("visibleCapacityRows", () => {
 
   it("shows every row when selected", () => {
     expect(visibleCapacityRows(rows, true)).toEqual(rows);
+  });
+});
+
+describe("fitCapacityRows", () => {
+  const row = (label: string, color: AccountCapacityRow["color"]): AccountCapacityRow => ({ label, state: "", color });
+  const rows = [row("inactive", "gray"), row("fine", "green"), row("cooling", "yellow"), row("spent", "red"), row("fine-2", "green")];
+  const fit = (visible: number) => {
+    const { shown, hidden } = fitCapacityRows(rows, visible);
+    return [shown.map(r => r.label), hidden];
+  };
+
+  it("keeps every row while they fit", () => {
+    expect(fit(5)).toEqual([["inactive", "fine", "cooling", "spent", "fine-2"], 0]);
+  });
+
+  it("keeps the most urgent rows in their usual order and counts the rest", () => {
+    expect(fit(1)).toEqual([["spent"], 4]);
+    expect(fit(2)).toEqual([["cooling", "spent"], 3]);
+    expect(fit(3)).toEqual([["fine", "cooling", "spent"], 2]);
   });
 });
 
