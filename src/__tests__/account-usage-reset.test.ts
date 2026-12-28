@@ -5,8 +5,8 @@ import type { CodexRateLimitsUpdate } from "../providers/openai/usage.js";
 import express from "express";
 import { createServer, type Server } from "node:http";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createUsageResetHandler } from "../proxy/account-usage-reset.js";
-import { createOpenAIAccount } from "../providers/openai/account-state.js";
+import { createUsageResetHandler, type UsageResetOptions } from "../proxy/account-usage-reset.js";
+import { createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
 import { ResetNotSubmittedError } from "../proxy/reset-errors.js";
 
 const servers: Server[] = [];
@@ -14,7 +14,7 @@ afterEach(async () => { for (const s of servers.splice(0)) await new Promise<voi
 const requestId = "12345678-1234-4234-8234-123456789abc";
 const account = () => createOpenAIAccount({ id: "chatgpt-1", provider: "openai_subscription", enabled: true, accessToken: "secret", refreshToken: "refresh", expiresAt: Date.now() + 60_000 });
 
-async function setup(overrides: Partial<Parameters<typeof createUsageResetHandler>[0]> = {}) {
+async function setup(overrides: Partial<UsageResetOptions<OpenAIAccount, { code: string }>> = {}) {
   const a = account();
   a.rateLimits.resetCredits = { available: 2 };
   const consume = vi.fn().mockResolvedValue({ code: "reset" });

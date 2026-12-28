@@ -2,7 +2,7 @@ import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { isEscapeKey, withEscapeCancel } from "../cli/prompt-cancel.js";
 
-const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
 
 /** A stdin stand-in that readline can decode keypresses from. */
 function fakeStdin(): NodeJS.ReadStream {

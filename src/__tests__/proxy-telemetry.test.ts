@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TelemetrySnapshot } from "../config/telemetry.js";
 import type { OpenAIResponsesRequest } from "../protocol/openai-responses-types.js";
 import { createOpenAIAccount, type OpenAIAccount } from "../providers/openai/account-state.js";
+import type { OpenAISubscriptionAccount } from "../providers/openai/token-refresher.js";
 import { OpenAITokenPool } from "../providers/openai/token-pool.js";
 import { gzipSync } from "node:zlib";
 import { mountAnthropicMessagesRoute } from "../proxy/anthropic-messages-route.js";
@@ -159,7 +160,7 @@ function openAIAccount(id: string): OpenAIAccount {
 }
 
 type ForwardOpenAI = (opts: {
-  account: OpenAIAccount;
+  account: OpenAISubscriptionAccount;
   body: OpenAIResponsesRequest;
   stream: boolean;
   signal?: AbortSignal;

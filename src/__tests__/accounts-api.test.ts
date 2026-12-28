@@ -244,7 +244,7 @@ describe("createAccountsApi", () => {
   });
 
   it("posts /cc-router/accounts/:id/refresh and parses the result", async () => {
-    const fetchMock = vi.fn(async () => Response.json({ refresh: { id: "a b", tokenRefreshed: null, usageRefreshed: true, durationMs: 12 } }));
+    const fetchMock = vi.fn(async (_url: string | URL | Request) => Response.json({ refresh: { id: "a b", tokenRefreshed: null, usageRefreshed: true, durationMs: 12 } }));
     vi.stubGlobal("fetch", fetchMock);
     const api = createAccountsApi("http://x", "s");
     await expect(api.refreshAccount("a b")).resolves.toEqual({ id: "a b", tokenRefreshed: null, usageRefreshed: true, durationMs: 12 });

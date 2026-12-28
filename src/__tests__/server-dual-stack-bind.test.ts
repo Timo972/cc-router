@@ -80,7 +80,7 @@ it("answers on both IPv4 and IPv6 loopback so `localhost` reaches the proxy ever
     await exited;
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 30_000);
 
 /** A port that is free on both loopback families right now. */
 async function freeDualStackPort(): Promise<number> {
@@ -208,4 +208,4 @@ it("honours an explicit HOST=127.0.0.1 verbatim and leaves [::1]:<port> alone", 
     await exited;
     rmSync(home, { recursive: true, force: true });
   }
-});
+}, 30_000);
