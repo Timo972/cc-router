@@ -1,4 +1,4 @@
-import { createServer, request, type ClientRequest, type Server } from "node:http";
+import { createServer, request, type ClientRequest, type RequestOptions, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
 import { describe, expect, it, vi } from "vitest";
@@ -80,7 +80,7 @@ function successfulRefreshResponse(): Response {
   } as Response;
 }
 
-function send(options: Parameters<typeof request>[0]): Promise<{
+function send(options: RequestOptions): Promise<{
   status: number;
   headers: Record<string, string | string[] | undefined>;
   body: string;
@@ -374,7 +374,7 @@ describe("production Anthropic routing middleware", () => {
 
       await refreshStarted.promise;
       expect(pool.getInFlight("a")).toBe(1);
-      client.destroy();
+      client!.destroy();
       await clientClosed;
       await vi.waitFor(() => expect(pool.getInFlight("a")).toBe(0));
 

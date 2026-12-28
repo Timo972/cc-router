@@ -47,9 +47,14 @@ npm test
 
 ## Releasing (maintainers)
 
-```bash
-# Bump version in package.json, then:
-git tag v0.2.0
-git push origin v0.2.0
-# GitHub Actions will build, test and publish to npm automatically
-```
+1. Bump the version in `package.json` and merge that commit to `main`.
+2. Tag the merged commit on `main` and push the tag:
+
+   ```bash
+   git switch main && git pull
+   git tag v0.2.0
+   git push origin v0.2.0
+   ```
+
+GitHub Actions rejects a tag that is not on `main`. It then tests the tagged
+commit on Linux, macOS and Windows, and publishes it to npm.

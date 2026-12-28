@@ -14,6 +14,7 @@ import {
   CODEX_USAGE_ENDPOINT,
   fetchCodexUsage,
   OpenAIUsageRefresher,
+  type CodexUsageFetchResult,
 } from "../providers/openai/usage-fetch.js";
 import { createOpenAIAccount } from "../providers/openai/account-state.js";
 import type { OpenAIAccount } from "../providers/openai/account-state.js";
@@ -279,7 +280,7 @@ describe("OpenAIUsageRefresher", () => {
     const account = makeAccount("quarantined");
     account.authState = "quarantined";
     account.authFailure = "permanent";
-    let result = { ok: false, reason: "auth" } as const;
+    let result: CodexUsageFetchResult = { ok: false, reason: "auth" } as const;
     const refresher = new OpenAIUsageRefresher(poolOf(account), {
       fetchUsage: async () => result,
     });

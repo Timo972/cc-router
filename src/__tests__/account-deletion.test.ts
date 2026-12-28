@@ -74,7 +74,7 @@ describe("deleteAnthropicAccountTransaction", () => {
     const openLease = router.acquire("session-a");
     expect(openLease.account).toBe(first);
     pool.setCooldownForAccount(first, 60_000);
-    const persist = vi.fn(() => { throw new Error("disk full"); });
+    const persist = vi.fn((_prospective: Account[]) => { throw new Error("disk full"); });
 
     await expect(deleteAnthropicAccountTransaction({
       id: "a",
@@ -245,7 +245,7 @@ describe("deleteAnthropicAccountTransaction", () => {
     const p1Gate = deferred<boolean>();
     const p2Refresh = vi.fn(async () => true);
     const events: string[] = [];
-    let persistedRotatedToken = "";
+    let persistedRotatedToken: string | undefined = "";
 
     const p1 = refreshAccountIfCurrent(first, pool, {
       refresh: async (account) => {
